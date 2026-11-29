@@ -1,0 +1,22 @@
+# Workflow trợ giúp AI và ánh xạ danh mục
+
+Nhận mục đích VI/EN, binding, policy chia sẻ và scope đang làm việc. Trả ứng viên, quyết định còn thiếu hoặc local fallback. [Hợp đồng gateway](../contracts/interfaces.md) định nghĩa DTO, vận chuyển và giới hạn.
+
+## 1. Gợi ý tại máy
+
+1. Chuẩn hóa intent chip, menu, recipe hoặc câu VI/EN thành enum mục tiêu và binding. Prompt nguyên văn chỉ xử lý tại máy. Khi nhiều cột phù hợp hoặc câu hỏi không chuyển được sang tập mục tiêu, hiện lựa chọn scope, loại thao tác hoặc chuyển sang editor.
+2. Dùng role và lineage state để kiểm tiền đề khi kéo, bật/tắt hoặc sửa node. Chỉ tính lại preview theo phụ thuộc bị ảnh hưởng. Các alternatives typed còn hợp lệ có thể được giữ từ lần PLAN đã đồng ý. Thao tác editor tự động dùng 0 gateway.
+3. Với danh mục, group exact toàn cột trên scope tiền tố. Giữ tag phân biệt text `0` và number `0`. Chuẩn hóa NFC, trim, casing theo locale và tra alias versioned. Ambiguous/unmatched cần người dùng chọn. Dùng toàn bộ scope để hiện count và alias hiếm. Sau xác nhận tạo membership typed, chịu trần plan.
+
+## 2. Adaptive coverage
+
+1. Hỏi người dùng xác nhận cột phù hợp với catalog công khai đã đăng ký. Loại cột định danh, PII, liên hệ, text tự do hoặc quyền chia sẻ chưa rõ. Giá trị chỉ đủ điều kiện nếu có đúng một token trong catalog và nằm trong scope. Bảo toàn quyền bỏ phần sample trước consent.
+2. Đặt N bằng số dòng không thiếu trong scope, gồm cả giá trị không được chọn để gửi. Gộp các alias của cùng token, đếm theo dòng, sắp tần suất giảm dần rồi token ASCII tăng dần. Chọn token tới khi tổng đếm / N ≥ 0,95 hoặc đủ 25 token. Nếu N = 0 không có sample. Báo chính xác coverage và phần chưa phủ tại máy; DTO chỉ gồm token và coverageBand. Thiếu token đủ điều kiện giữ coverage thấp và vẫn gợi ý cục bộ.
+3. Xem payload đúng byte, scope và endpoint; đồng ý theo lượt. Đổi selection, dữ liệu, plan hoặc payload trước gửi yêu cầu đồng ý lại. Từ chối thông tin mẫu vẫn có thể dùng local hoặc xem DTO rút gọn cho một lượt đồng ý mới.
+
+## 3. Tích hợp phản hồi
+
+- PLAN đầy đủ tạo đề xuất và alternatives. SUGGEST theo nút người dùng, gửi delta mục tiêu hoặc summary cho [ngoại lệ](outlier-advice.md). Không tự động bắn request khi chỉnh graph hay chạy engine.
+- Kiểm scope request, generation, epoch, revision, digest, proposal version và alias map. Phản hồi stale hoặc hint thiếu quyền chuyển thành local fallback hoặc yêu cầu xác nhận. Đưa ứng viên hợp lệ vào draft, validate, preview và approve. Provider output không cấp quyền ghi.
+- Khi fetch/timeout/quota/schema lỗi, phân loại theo [workflow lỗi](error-handling.md). Đếm một lượt gateway trên dispatch và số phụ gọi ở edge. Retry do người dùng khởi tạo, xem và đồng ý cho đúng payload của lượt mới. Giữ bản nháp; không reset dataset.
+- Kiểm T11, T15, T16 và T20. Trước P4, làm việc với fixture an toàn và adapter test. Nghiệm thu triển khai qua gateway và đường offline thật.
