@@ -1,6 +1,8 @@
 # BÁO CÁO HOÀN THIỆN SẢN PHẨM & KIẾN TRÚC THỰC TẾ: **KNdataflow**
 
-> **Cơ sở lập báo cáo:** Tổng hợp từ [KNdataflow_Y_Tuong_San_Pham_NonTech.md](file:///home/antigravity/KNdataflow_Y_Tuong_San_Pham_NonTech.md), [KNdataflow_Bao_Cao_Tom_Tat_De_Tai.md](file:///home/antigravity/KNdataflow_Bao_Cao_Tom_Tat_De_Tai.md), và các chốt định hướng mới: **(1) Tiếp nhận đa dạng bảng tính**, **(2) Trọng số sức khỏe ở mức tham khảo**, **(3) Triển khai Live URL dùng qua Internet nhưng dữ liệu xử lý 100% tại máy người dùng**. Các ngưỡng hiệu năng chưa đo trên bộ file mẫu thực tế được đánh dấu rõ là **`[Mục tiêu đề xuất — cần benchmark]`**.
+> **Vai trò tài liệu:** Báo cáo này ghi lại định hướng sản phẩm ngày 29/11/2026, gồm phương án và các ước tính tại thời điểm lập. Yêu cầu triển khai nằm trong [đặc tả kỹ thuật](docs/product/requirements.md). Trạng thái dự án nằm trong [README](README.md).
+
+> **Cơ sở lập báo cáo:** Tổng hợp từ hai tài liệu nguồn bên ngoài repository, `KNdataflow_Y_Tuong_San_Pham_NonTech.md` và `KNdataflow_Bao_Cao_Tom_Tat_De_Tai.md`, và các chốt định hướng mới: **(1) Tiếp nhận đa dạng bảng tính**, **(2) Trọng số sức khỏe ở mức tham khảo**, **(3) Triển khai Live URL dùng qua Internet nhưng dữ liệu xử lý 100% tại máy người dùng**. Các ngưỡng hiệu năng chưa đo trên bộ file mẫu thực tế được đánh dấu rõ là **`[Mục tiêu đề xuất — cần benchmark]`**.
 
 > **🔥 ĐIỂM NHẤN CẬP NHẬT MỚI (UPDATES — 29/11/2026):**
 > 1. **Tải về 100% dữ liệu sạch (Full Export):** Tách biệt luồng xem trước trên màn hình (giới hạn `1,000` dòng để UI mượt) với luồng **Export `.xlsx`/`.csv`** (truy vấn xuất đủ **100% số dòng sạch** từ DuckDB-WASM).
