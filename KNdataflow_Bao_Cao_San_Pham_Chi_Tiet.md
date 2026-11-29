@@ -1,6 +1,12 @@
 # BÁO CÁO HOÀN THIỆN SẢN PHẨM & KIẾN TRÚC THỰC TẾ: **KNdataflow**
 
-> **Cơ sở lập báo cáo:** Tổng hợp từ [KNdataflow_Y_Tuong_San_Pham_NonTech.md](file:///Users/khainguyen/Downloads/KNdataflow_Y_Tuong_San_Pham_NonTech.md), [KNdataflow_Bao_Cao_Tom_Tat_De_Tai.md](file:///Users/khainguyen/Downloads/KNdataflow_Bao_Cao_Tom_Tat_De_Tai.md), và các chốt định hướng mới: **(1) Tiếp nhận đa dạng bảng tính**, **(2) Trọng số sức khỏe ở mức tham khảo**, **(3) Triển khai Live URL dùng qua Internet nhưng dữ liệu xử lý 100% tại máy người dùng**. Các ngưỡng hiệu năng chưa đo trên bộ file mẫu thực tế được đánh dấu rõ là **`[Mục tiêu đề xuất — cần benchmark]`**.
+> **Cơ sở lập báo cáo:** Tổng hợp từ [KNdataflow_Y_Tuong_San_Pham_NonTech.md](file:///home/antigravity/KNdataflow_Y_Tuong_San_Pham_NonTech.md), [KNdataflow_Bao_Cao_Tom_Tat_De_Tai.md](file:///home/antigravity/KNdataflow_Bao_Cao_Tom_Tat_De_Tai.md), và các chốt định hướng mới: **(1) Tiếp nhận đa dạng bảng tính**, **(2) Trọng số sức khỏe ở mức tham khảo**, **(3) Triển khai Live URL dùng qua Internet nhưng dữ liệu xử lý 100% tại máy người dùng**. Các ngưỡng hiệu năng chưa đo trên bộ file mẫu thực tế được đánh dấu rõ là **`[Mục tiêu đề xuất — cần benchmark]`**.
+
+> **🔥 ĐIỂM NHẤN CẬP NHẬT MỚI (UPDATES — 29/11/2026):**
+> 1. **Tải về 100% dữ liệu sạch (Full Export):** Tách biệt luồng xem trước trên màn hình (giới hạn `1,000` dòng để UI mượt) với luồng **Export `.xlsx`/`.csv`** (truy vấn xuất đủ **100% số dòng sạch** từ DuckDB-WASM).
+> 2. **Bảng Ánh Xạ Ngữ Nghĩa Cục Bộ (Semantic Value Mapping Table — Không gửi giá trị mẫu lên AI):** Bác bỏ phương án gửi 5 giá trị mẫu lên LLM để tránh *narrow-treating* và giữ nguyên tắc **0 giá trị ô thật rời máy**. Thay vào đó, AI trả về **ý định/nhãn chuẩn** (ví dụ `CANCELLED`), trình duyệt tự ánh xạ cục bộ với toàn bộ biến thể đồng nghĩa thực tế trong cột (`"Đã hủy"`, `"Hủy"`, `"Cancelled"`, `"Canceled"`, `"VOID"`).
+> 3. **Chốt bộ 9 Allowlist Operations & Tư vấn Ngoại lai 2 tầng:** Khóa 9 thao tác chuẩn hóa cho Compiler/Zod/PBT và bổ sung cơ chế thảo luận ngưỡng lọc ngoại lai (tại máy `0` token + hỏi model theo ngữ cảnh kinh doanh).
+> 4. **`[Cần Quang Khải thảo luận & chốt UX]` — Bố cục Giao diện:** Đánh dấu mở để **Quang Khải** thảo luận & chốt giữa *Cuộn dọc theo bước* vs *App Workspace 4 chặng + Split-Pane 3 cột* (chi tiết tại Mục 3.2).
 
 ---
 
@@ -65,6 +71,9 @@ flowchart TD
 
 #### Tầng 1: Presentation & Interactive UX (Main Thread)
 - **Framework:** React 19 + TypeScript + Tailwind CSS.
+- **`[Cần Quang Khải thảo luận & chốt UX]` — Bố cục tổng thể ứng dụng:**
+  - *Phương án A (Cuộn dọc truyền thống):* Dễ theo dõi tuần tự từ trên xuống, nhưng phải cuộn nhiều giữa phần lỗi, AI, sơ đồ và biểu đồ.
+  - *Phương án B (App Workspace 4 chặng + Split-Pane 3 cột):* Thanh chuyển 4 chặng (`1. Nạp & Khám` → `2. AI & Sơ đồ` → `3. Đối chiếu & Biểu đồ` → `4. Tải báo cáo`); riêng chặng 2 chia 3 khung (Trái: AI & Gợi ý | Giữa: React Flow | Phải: Chỉnh tham số & Preview) giúp thao tác gọn trong 1 màn hình, nâng tầm cảm giác sản phẩm Costume Contest.
 - **Song ngữ Anh – Việt (`i18n`):** Chuyển đổi 1-click toàn bộ giao diện, mô tả lỗi, tooltip giải thích và bộ câu gợi ý mẫu.
 - **Dual-Theme (costume & thực dụng):** *Haunting Mode (Data Exorcist)* hỗ trợ nhận diện lỗi trực quan bằng ẩn dụ và *Daylight Office Mode* cho môi trường văn phòng.
 - **Khung nhập yêu cầu chống nhiễu:** Hỗ trợ gõ tự nhiên cả tiếng Việt lẫn tiếng Anh, kết hợp **Intent Chips** (bấm chọn nhanh tác vụ phổ biến như xóa trùng, chuẩn hóa ngày, tính tổng theo nhóm, tìm top) để người dùng không phải viết câu dài dễ mơ hồ.
@@ -74,13 +83,19 @@ flowchart TD
 #### Tầng 2: Client Compute Worker (Web Worker — Cô lập khỏi UI)
 Toàn bộ tác vụ nặng chạy trong **Web Worker riêng** để giao diện không bị đứng khi xử lý file lớn:
 1. **Input Gate 4 lớp:** Kiểm tra magic bytes, phát hiện file rỗng, nhận diện schema đa dạng bảng tính (chi tiết tại Mục 4).
-2. **DuckDB-WASM Dual-Table Storage:**
-   - `raw_table`: Đọc vào một lần và khóa **Read-Only** suốt phiên.
+2. **DuckDB-WASM Dual-Table Storage (In-Memory mặc định):**
+   - `raw_table`: Đọc vào một lần và khóa **Read-Only** suốt phiên (chạy mượt cả chế độ Ẩn danh/Safari).
    - `working_table`: Bản sao thực thi các bước biến đổi.
 3. **Single-Pass Columnar Profiler:** Trong 1 lượt quét theo cột, tính đồng thời tỷ lệ Null, Duplicate (dùng Row Hash / `GROUP BY` độ phức tạp $O(N)$), định dạng sai (Regex), và phân vị $Q_1, Q_3$ (phát hiện ngoại lệ bằng IQR / MAD).
 4. **Formula Re-evaluator (Kiểm chứng công thức Excel):** Đọc công thức/giá trị trong `.xlsx` (qua SheetJS), tự động tính lại các cột dẫn xuất phổ biến (như `số lượng × đơn giá`, tổng theo nhóm) bằng biểu thức SQL xác định để phát hiện ô lỗi (`#VALUE!`, `#REF!`) hoặc giá trị bị sửa tay lệch công thức.
-5. **Allowlist SQL Compiler:** Không cho phép AI sinh câu lệnh SQL tự do. Compiler chỉ nhận danh sách bước thuộc **Allowlist Operations** đã được Zod kiểm tra kiểu chặt chẽ (ví dụ: `deduplicate`, `trim_and_case`, `normalize_date`, `parse_currency`, `fill_missing`, `filter_rows`, `derive_formula_check`, `extract_code_pattern`, `aggregate_group`), rồi tự sinh SQL chuẩn hóa tên cột/kiểu dữ liệu an toàn.
-6. **Invariant Diff Verifier (Double-Check) & Exporter:** Đối chiếu `working_table` với `raw_table` trước khi mở khóa nút tải về; xuất `.xlsx` / `.csv` (UTF-8 BOM) và sinh file `.html` độc lập bằng **Template + JSON Injection** trong `< 50ms`.
+5. **Bảng Ánh Xạ Ngữ Nghĩa Cục Bộ (Local Semantic Value Mapping Table — `NEW`):**
+   - **Không gửi giá trị ô thật lên AI** (tránh *narrow-treating* khi chỉ lấy mẫu 5 giá trị và bảo toàn quyền riêng tư tuyệt đối).
+   - Khi AI trả về ý định lọc theo ngữ nghĩa (ví dụ `semantic_target: "CANCELLED"` hoặc `"EMPTY_OR_NA"`), bộ ánh xạ song ngữ tại máy đối chiếu với từ điển đồng nghĩa mở rộng (`["Cancelled", "Canceled", "Hủy", "Đã hủy", "Huỷ đơn", "VOID", "0"]`, v.v.) và khớp với **toàn bộ giá trị thực tế** đang có trong cột của DuckDB-WASM, kèm hiển thị cho người dùng xác nhận các giá trị sẽ bị lọc.
+6. **Allowlist SQL Compiler (Đã chốt bộ 9 Operations chuẩn hóa):**
+   - Không cho phép AI sinh SQL tự do. Compiler chỉ nhận danh sách bước thuộc **9 Allowlist Operations** đã được Zod kiểm tra chặt chẽ: (1) `load_data`, (2) `remove_duplicates`, (3) `handle_missing`, (4) `fix_data_type`, (5) `trim_and_case`, (6) `filter_rows`, (7) `create_calculated_column`, (8) `extract_code_pattern`, (9) `group_and_aggregate`.
+7. **Invariant Diff Verifier (Double-Check) & Full Exporter (`UPDATED`):**
+   - Đối chiếu `working_table` với `raw_table` trước khi mở khóa nút tải về.
+   - **Tách luồng Preview vs Full Export:** Màn hình UI chỉ hiển thị tối đa `1,000` dòng để giữ mượt, nhưng khi xuất `.xlsx` / `.csv` (UTF-8 BOM) hệ thống truy vấn xuất **100% toàn bộ dòng sạch** từ `working_table`; đồng thời sinh file `.html` độc lập bằng **Template + JSON Injection** trong `< 50ms`.
 
 #### Tầng 3: Local Persistence (IndexedDB)
 - Lưu lại cấu hình các bước xử lý (**Workflow Recipe**) dưới dạng JSON trên máy người dùng để tháng sau có file mới cùng cấu trúc chỉ cần nạp vào chạy lại trong vài giây.
@@ -157,6 +172,9 @@ $$\text{Health Score (Tham khảo)} = w_1 \cdot S_{\text{Completeness}} + w_2 \c
 3. **Mã đơn hàng / Mã định danh:**
    - Mặc định **giữ nguyên kiểu chuỗi (String)** để không mất số `0` ở đầu, loại khoảng trắng thừa, kiểm tra rỗng/trùng.
    - **Không áp quy ước cố định ý nghĩa ký tự** cho mọi hệ thống; cung cấp thao tác tùy chọn **"Tách thông tin từ mã theo mẫu"** để người dùng tự định nghĩa (hoặc chọn mẫu gợi ý) khi cần tách mã chi nhánh/năm/loại đơn.
+4. **Tư vấn & Thảo luận ngưỡng xử lý Ngoại lai (2 Tầng):**
+   - **Tầng 1 (`0` token, tại máy):** DuckDB-WASM tính sẵn phân phối (`Min`, `Median`, `P95`, `P99`, `IQR`, `Max`) và hiển thị 3 lựa chọn (Giữ nguyên / Lọc theo IQR hoặc P99 / Thanh trượt tự chọn ngưỡng) kèm số dòng bị ảnh hưởng tức thì.
+   - **Tầng 2 (`1` Delta call khi cần):** Người dùng có thể chat hỏi trực tiếp model theo ngữ cảnh kinh doanh (chỉ gửi tóm tắt phân phối + câu hỏi, 0 dòng thô) để được giải thích đánh đổi (giữ vs bỏ) và gợi ý nút bấm `filter_rows` (hoặc dùng `median` thay `mean`). Tuyệt đối không tự xóa ngoại lai nếu người dùng chưa chủ động duyệt.
 
 ---
 
