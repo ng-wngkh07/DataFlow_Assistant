@@ -4,7 +4,7 @@
 
 > **🔥 ĐIỂM NHẤN CẬP NHẬT MỚI (UPDATES — 29/11/2026):**
 > 1. **Tải về 100% dữ liệu sạch (Full Export):** Tách biệt luồng xem trước trên màn hình (giới hạn `1,000` dòng để UI mượt) với luồng **Export `.xlsx`/`.csv`** (truy vấn xuất đủ **100% số dòng sạch** từ DuckDB-WASM).
-> 2. **Bảng Ánh Xạ Ngữ Nghĩa Cục Bộ (Semantic Value Mapping Table — Không gửi giá trị mẫu lên AI):** Bác bỏ phương án gửi 5 giá trị mẫu lên LLM để tránh *narrow-treating* và giữ nguyên tắc **0 giá trị ô thật rời máy**. Thay vào đó, AI trả về **ý định/nhãn chuẩn** (ví dụ `CANCELLED`), trình duyệt tự ánh xạ cục bộ với toàn bộ biến thể đồng nghĩa thực tế trong cột (`"Đã hủy"`, `"Hủy"`, `"Cancelled"`, `"Canceled"`, `"VOID"`).
+> 2. **Gửi Giá trị Mẫu Đủ Bao Phủ (Adaptive Coverage) + Bảng Ánh Xạ Cục Bộ:** Khắc phục tình trạng *narrow-treating* khi giới hạn quá ít (chỉ 5 giá trị). Với các cột danh mục **không chứa PII** (loại trừ tên, SĐT, email, địa chỉ, mã định danh), cho phép gửi **đủ số lượng giá trị đại diện đạt ngưỡng bao phủ ~95% tần suất hoặc tối đa 25–30 giá trị phân biệt/cột**, kết hợp **Bảng Ánh Xạ Ngữ Nghĩa Cục Bộ** tại máy để không bỏ sót biến thể hiếm.
 > 3. **Chốt bộ 9 Allowlist Operations & Tư vấn Ngoại lai 2 tầng:** Khóa 9 thao tác chuẩn hóa cho Compiler/Zod/PBT và bổ sung cơ chế thảo luận ngưỡng lọc ngoại lai (tại máy `0` token + hỏi model theo ngữ cảnh kinh doanh).
 > 4. **`[Cần Quang Khải thảo luận & chốt UX]` — Bố cục Giao diện:** Đánh dấu mở để **Quang Khải** thảo luận & chốt giữa *Cuộn dọc theo bước* vs *App Workspace 4 chặng + Split-Pane 3 cột* (chi tiết tại Mục 3.2).
 
@@ -88,9 +88,9 @@ Toàn bộ tác vụ nặng chạy trong **Web Worker riêng** để giao diện
    - `working_table`: Bản sao thực thi các bước biến đổi.
 3. **Single-Pass Columnar Profiler:** Trong 1 lượt quét theo cột, tính đồng thời tỷ lệ Null, Duplicate (dùng Row Hash / `GROUP BY` độ phức tạp $O(N)$), định dạng sai (Regex), và phân vị $Q_1, Q_3$ (phát hiện ngoại lệ bằng IQR / MAD).
 4. **Formula Re-evaluator (Kiểm chứng công thức Excel):** Đọc công thức/giá trị trong `.xlsx` (qua SheetJS), tự động tính lại các cột dẫn xuất phổ biến (như `số lượng × đơn giá`, tổng theo nhóm) bằng biểu thức SQL xác định để phát hiện ô lỗi (`#VALUE!`, `#REF!`) hoặc giá trị bị sửa tay lệch công thức.
-5. **Bảng Ánh Xạ Ngữ Nghĩa Cục Bộ (Local Semantic Value Mapping Table — `NEW`):**
-   - **Không gửi giá trị ô thật lên AI** (tránh *narrow-treating* khi chỉ lấy mẫu 5 giá trị và bảo toàn quyền riêng tư tuyệt đối).
-   - Khi AI trả về ý định lọc theo ngữ nghĩa (ví dụ `semantic_target: "CANCELLED"` hoặc `"EMPTY_OR_NA"`), bộ ánh xạ song ngữ tại máy đối chiếu với từ điển đồng nghĩa mở rộng (`["Cancelled", "Canceled", "Hủy", "Đã hủy", "Huỷ đơn", "VOID", "0"]`, v.v.) và khớp với **toàn bộ giá trị thực tế** đang có trong cột của DuckDB-WASM, kèm hiển thị cho người dùng xác nhận các giá trị sẽ bị lọc.
+5. **Gửi Mẫu Đủ Bao Phủ (Adaptive Coverage) & Bảng Ánh Xạ Ngữ Nghĩa Cục Bộ (`UPDATED`):**
+   - **Với cột danh mục không chứa PII** (như `status`, `region`, `category`, `channel`; tự động loại trừ cột tên, SĐT, email, địa chỉ, ID và văn bản dài): Thay vì khóa cứng 5 giá trị gây *narrow-treating*, hệ thống lấy **đủ các giá trị phân biệt theo thứ tự tần suất giảm dần cho tới khi đạt ~95% độ bao phủ dữ liệu của cột (tối đa 25–30 giá trị/cột)** để AI nắm trọn ngữ cảnh phân loại.
+   - **Bảng Ánh Xạ Ngữ Nghĩa Cục Bộ:** Kết hợp thêm từ điển đồng nghĩa song ngữ tại máy (`"Cancelled"`, `"Canceled"`, `"Đã hủy"`, `"VOID"`, v.v.) như lớp bảo vệ thứ hai để khớp cả những biến thể hiếm nằm ngoài ngưỡng 95%.
 6. **Allowlist SQL Compiler (Đã chốt bộ 9 Operations chuẩn hóa):**
    - Không cho phép AI sinh SQL tự do. Compiler chỉ nhận danh sách bước thuộc **9 Allowlist Operations** đã được Zod kiểm tra chặt chẽ: (1) `load_data`, (2) `remove_duplicates`, (3) `handle_missing`, (4) `fix_data_type`, (5) `trim_and_case`, (6) `filter_rows`, (7) `create_calculated_column`, (8) `extract_code_pattern`, (9) `group_and_aggregate`.
 7. **Invariant Diff Verifier (Double-Check) & Full Exporter (`UPDATED`):**
@@ -102,7 +102,7 @@ Toàn bộ tác vụ nặng chạy trong **Web Worker riêng** để giao diện
 - Lưu cache ngắn hạn cho các kế hoạch đã lập theo chữ ký `{schema_hash, prompt, language}` để giảm thời gian chờ và tiết kiệm quota AI.
 
 #### Tầng 4: Thin AI Gateway (Serverless Edge trên Internet)
-- **Endpoint `/api/plan`:** Nhận payload siêu nhẹ gồm `{ columns: [{ name, inferred_type, null_rate, sample_patterns }], user_prompt, ui_language }` — **tuyệt đối không gửi dữ liệu thô hay PII** (tên khách, SĐT, email, giá trị giao dịch cụ thể).
+- **Endpoint `/api/plan`:** Nhận payload siêu nhẹ gồm `{ columns: [{ name, inferred_type, null_rate, sample_patterns, categorical_values_non_pii? }], user_prompt, ui_language }` — **tuyệt đối không gửi dữ liệu thô từng dòng hay PII** (tên khách, SĐT, email, địa chỉ, số tiền giao dịch cụ thể).
 - **Định tuyến mô hình & An toàn:** Gọi mô hình LLM chính (ví dụ Gemini) với `Structured Output / JSON Schema`, tự động fallback sang mô hình dự phòng (Groq) hoặc bộ quy tắc cục bộ khi timeout/hết quota. Áp dụng rate-limit theo IP/session để giữ ổn định hệ thống khi có nhiều người dùng truy cập Live URL cùng lúc.
 
 ---
