@@ -197,3 +197,67 @@ Thay vì chỉ cố định 2 biểu đồ, dashboard hỗ trợ **6 nhóm biể
 - **Quản lý Capacity:**
   - **Trên máy người dùng:** Mỗi user tự dùng CPU/RAM trình duyệt của mình nên **không ảnh hưởng lẫn nhau**; trong 1 tab chỉ cho chạy **1 job tại 1 thời điểm** qua hàng đợi Web Worker.
   - **Trên AI Gateway (Internet):** Chỉ đây là tài nguyên dùng chung; bảo vệ bằng **rate-limit theo phiên**, **cache kế hoạch theo schema + prompt**, và **fallback offline theo quy tắc** khi API chạm ngưỡng miễn phí.
+
+---
+
+## 9. Chiến lược API Gateway, Chi phí, Ngưỡng Ổn định & Gợi ý Lai 3 Lớp
+
+### 9.1. Nguyên tắc cốt lõi: "Lập Plan 1 lần — Thực thi cục bộ 0 API Call"
+Vì **KNdataflow** chạy thuần web theo mô hình **Client-Heavy**, toàn bộ thao tác thực thi các bước nhỏ không bao giờ gọi lại AI:
+- **Mở file & Quét chất lượng:** `0` API call (100% tại DuckDB-WASM).
+- **Lập kế hoạch tổng (Plan):** **`1` API call** duy nhất trả về toàn bộ chuỗi bước JSON theo Allowlist.
+- **Thực thi N bước nhỏ, Preview từng bước, Double-Check, Dashboard & Xuất Excel/HTML:** **`0` API call** (trình duyệt tự biên dịch JSON Plan thành truy vấn DuckDB chạy ngay trên máy — có thể chạy lại nhiều lần hoặc khi mất mạng).
+- **Chỉ gọi thêm API (tối đa 1–2 lần/phiên)** khi người dùng chủ động gõ câu hỏi phân tích mới hoặc bấm nút *"Nhờ AI tối ưu/sửa bước này"*.
+
+### 9.2. Kiến trúc Gợi ý Lai 3 Lớp khi chỉnh sửa Workflow (Tiết kiệm 85–90% Token)
+Để người dùng nhận được gợi ý thông minh ngay trên từng cú click sửa sơ đồ mà **không bắn API mỗi lần thao tác**, hệ thống kết hợp 3 lớp:
+
+1. **Lớp 1 — Local Micro-Profiling & Lineage Advisor (Chạy tự động trên mọi thao tác — `0` token, `< 30ms`):**
+   - **Pre-computed Branch Hints:** Ngay từ lần gọi `/api/plan` đầu tiên, AI trả kèm phương án thay thế (`alternatives`) và gợi ý kế tiếp theo ngữ nghĩa bài toán ngay trong cùng JSON Plan.
+   - **Live Micro-Profiling trên DuckDB-WASM:** Mỗi khi người dùng bật/tắt/sửa/kéo node, Web Worker chạy nháp nhanh trên `working_table` để phát hiện chính xác lỗi mới phát sinh (ví dụ: tắt bước làm sạch tiền tệ sẽ làm hỏng phép tính phía sau), thay đổi tỷ lệ ô trống sau khi lọc, hoặc cột bị mất do sai thứ tự bước.
+   - **Column Role State Machine:** Dựa vào vai trò cột (`Time`, `Category`, `Metric`, `ID`) đã gắn ở Lớp 3 Input Gate để tự bật nút gợi ý bước kế tiếp chuẩn theo dữ liệu thật.
+2. **Lớp 2 — On-Demand Delta AI Suggest (Gọi theo chủ đích):**
+   - Gom các thay đổi liên tiếp và chỉ gọi `/api/suggest` khi người dùng chủ động bấm nút *"Hỏi thêm AI ✨"* (hoặc debounce ≥ 6–8 giây nếu bật Auto-Assist).
+   - Chỉ gửi **Schema nén + Danh sách bước rút gọn + Thay đổi gần nhất (Delta)** và khóa `max_output_tokens = 250` (~500–650 tokens/lượt).
+3. **Lớp 3 — Phân tuyến Model & Khóa Ngân sách Phiên:**
+   - `/api/plan` dùng model mạnh (`Gemini 3.x Flash` → `Groq gpt-oss-120b`); `/api/suggest` dùng model nhẹ phản hồi `< 0.5s` (`Groq gpt-oss-20b` hoặc `Flash-Lite`).
+   - Giới hạn mềm mỗi phiên **≤ 3 lượt Full Plan + ≤ 5 lượt Suggest**; vượt ngưỡng sẽ tự động duy trì bằng Lớp 1 tại máy mà không gián đoạn trải nghiệm.
+
+### 9.3. Ngưỡng Vận hành & Chống Quá tải cho `/api/plan`
+
+| Tham số bảo vệ API | Ngưỡng khuyến nghị | Mục đích |
+| :--- | :--- | :--- |
+| **Kích thước payload `/api/plan`** | **≤ 16 KB** | Chặn gửi dữ liệu lớn hoặc payload spam |
+| **Độ dài `user_prompt`** | **≤ 500 ký tự** | Ngăn nhồi text dài gây tốn token |
+| **Số cột gửi lên LLM** | **≤ 40 cột ưu tiên** | Nén bảng metadata; giữ file 50–100 cột dưới trần 8,000 TPM của Groq |
+| **Timeout phân tầng** | Tier 1 (Gemini): **5.5s** → Tier 2 (Groq): **4.5s** → Client: **12s** | Đảm bảo kịp chuyển sang Tier 2 nếu Tier 1 chậm/treo |
+| **Validate phía Server** | Zod Schema + Kiểm tra cột tồn tại | Nếu Tier 1 bịa tên cột/lệch schema → tự nhảy Tier 2 ngay trên server |
+| **Rate-limit theo IP/Session** | **5 req / phút**, **30 req / ngày** | Bảo vệ Live URL khỏi bot đốt sạch quota miễn phí |
+| **Cache cục bộ (IndexedDB)** | **TTL 24 giờ** *(không cache bản `offline-fallback`)* | Tránh kẹt ở chế độ offline khi mạng chập chờn tạm thời |
+
+### 9.4. Tối ưu Giảm 70–90% Lượt gọi & Dự toán Chi phí
+
+- **5 Tối ưu kỹ thuật bổ sung:** (1) **Bypass LLM hoàn toàn cho Intent Chips & 2 bộ dữ liệu mẫu** (biên dịch trực tiếp tại máy `< 5ms`), (2) **Nén metadata dạng bảng gọn** (giảm ~50% input tokens), (3) **Kiểm tra `Origin` + Rate-limiter miễn phí** (Upstash Redis Free Tier / Cloudflare Workers), (4) **Tùy chọn BYOK** (người dùng tự điền API key vào `sessionStorage` nếu muốn vượt ngưỡng), (5) **Bọc `<user_goal>` + truyền `ui_language` (`vi`/`en`)** để chống prompt injection và đồng bộ ngôn ngữ.
+
+| Giai đoạn / Quy mô | Lưu lượng ước tính | Cấu hình AI Gateway | Chi phí AI / tháng |
+| :--- | :---: | :--- | :---: |
+| **Thi đấu Kiroween & Mở rộng ban đầu** | 50 – 500 lượt/ngày | Gemini Free Tier → Groq Free Tier → Local Fallback | **\$0** |
+| **Nhiều người dùng thường xuyên** | ~1,000 lượt/ngày | Groq Paid (`gpt-oss-20b` / `120b`) + Cache + Hybrid Advisor | **~\$8 – \$16 / tháng** |
+| **Lưu lượng cộng đồng lớn** | ~5,000 lượt/ngày | Hybrid Routing (`20b` cho suggest, `120b`/Gemini Flash cho plan) | **~\$40 – \$85 / tháng** |
+
+---
+
+## 10. Vai trò của Email Sinh viên & Định hướng Xây dựng Sản phẩm Hữu ích
+
+### 10.1. Giá trị thực tế của Email Sinh viên (`.edu`)
+- **Trong cuộc thi Kiroween 2026:**
+  - Là điều kiện xác minh hợp lệ cho giải phụ **Best Student Project** (`$1,500 USD + 1-Year Kiro Pro Max`), yêu cầu cung cấp email sinh viên, LinkedIn, năm học/bằng cấp và tên trường cho toàn bộ thành viên.
+- **Hỗ trợ xây dựng & hoàn thiện sản phẩm với chi phí `$0`:**
+  - **GitHub Student Developer Pack:** Mở khóa GitHub Pro, GitHub Copilot Student, tên miền miễn phí năm đầu (`.me`/`.tech`/`.live`) để Live URL gọn đẹp, công cụ thiết kế/tài liệu (Figma Education, Notion Education), và công cụ phát triển (JetBrains, v.v.).
+  - **Hạ tầng thử nghiệm nội bộ:** **Azure for Students** (`$100` credit/năm, không cần thẻ tín dụng) giúp thử nghiệm, benchmark hoặc học tập các dịch vụ cloud/AI mà không tốn chi phí cá nhân.
+
+### 10.2. Nguyên tắc giữ sản phẩm bền vững & hữu ích lâu dài
+1. **Không phụ thuộc vào gói ưu đãi sinh viên cho phần lõi người dùng:** Vì quyền lợi sinh viên có thời hạn (hết khi ra trường) và giới hạn cho mục đích học tập/phi thương mại, toàn bộ luồng vận hành chính của KNdataflow được đặt trên nền **tính toán tại trình duyệt (DuckDB-WASM) + Free Tier phổ thông (Vercel/Cloudflare + Gemini/Groq) + Offline Fallback** để sản phẩm luôn chạy ổn định lâu dài cho người dùng thật.
+2. **Tập trung vào giá trị thực cho người không chuyên:** Ưu tiên giải quyết trọn vẹn nỗi đau hàng ngày (nhận đa dạng bảng tính, không mất số `0` đầu, phát hiện lệch công thức, Double-Check không sửa nhầm cột, xuất Excel/HTML sạch đẹp), thay vì chạy theo các tính năng phức tạp.
+
+
