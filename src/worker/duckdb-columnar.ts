@@ -1,5 +1,6 @@
 import * as duckdb from "@duckdb/duckdb-wasm";
 import { inferColumnRoleAndType, inferTableContext } from "../adapters/csv.ts";
+import { evaluateRoundedDecimal } from "../domain/decimal-formula.ts";
 import {
 	BUDGET_LIMITS,
 	type CanonicalCell,
@@ -23,9 +24,26 @@ import {
 	type StepEffectSummary,
 } from "../domain/index.ts";
 import {
+	type ColumnarReadback,
+	decodeColumnarCell,
+	type PhysicalRow,
+	verifyColumnarReadback,
+} from "../verifier/columnar.ts";
+import {
+	quoteCsvField,
+	rejectedCsvColumns,
+	startsWithFormulaTrigger,
+} from "../views/export-csv.ts";
+import {
 	createLocalDuckDbRuntime,
 	type DuckDbRuntime,
 } from "./duckdb-runtime.ts";
+
+type ReadbackMetadata = Pick<
+	ColumnarReadback,
+	"columns" | "rowCount" | "stepEffects" | "aggregateViews"
+>;
+type StepReadback = (prefix: Plan, metadata: ReadbackMetadata) => Promise<void>;
 
 function quoteIdent(id: string): string {
 	return `"${id.replace(/"/g, '""')}"`;
@@ -43,6 +61,7 @@ export class DuckDbColumnarSession {
 	private runtime: DuckDbRuntime | null = null;
 	private descriptor: SnapshotDescriptor | null = null;
 	private registeredFileName: string | null = null;
+	private importDiagnostics: DiagnosticRecord[] = [];
 
 	async ensureRuntime(): Promise<DuckDbRuntime> {
 		if (!this.runtime) {
@@ -59,6 +78,7 @@ export class DuckDbColumnarSession {
 		if (this.runtime) {
 			try {
 				await this.runtime.conn.query("DROP TABLE IF EXISTS working_table;");
+				await this.runtime.conn.query("DROP TABLE IF EXISTS verified_table;");
 				await this.runtime.conn.query("DROP TABLE IF EXISTS raw_table;");
 				if (this.registeredFileName) {
 					await this.runtime.db.dropFile(this.registeredFileName);
@@ -68,6 +88,7 @@ export class DuckDbColumnarSession {
 			}
 		}
 		this.descriptor = null;
+		this.importDiagnostics = [];
 		this.registeredFileName = null;
 	}
 
@@ -237,7 +258,23 @@ export class DuckDbColumnarSession {
 
 			const importDiagnostics: DiagnosticRecord[] = [];
 			const labelCounts = new Map<string, number>();
-			const columns: ColumnDescriptor[] = rawCols.map(
+			// DuckDB's physical names are unique/non-empty. Read the actual header
+			// record separately to preserve empty and duplicated source labels.
+			const header =
+				options.hasHeader === false
+					? null
+					: (
+							await rt.conn.query(
+								`SELECT * FROM read_csv_auto(${quoteLiteral(vfile)}, all_varchar=true, header=false${delimClause}) LIMIT 1;`,
+							)
+						).toArray()[0];
+			const sourceLabels = header
+				? Object.values(header.toJSON()).map((value) =>
+						value == null ? "" : String(value),
+					)
+				: rawCols;
+
+			const columns: ColumnDescriptor[] = sourceLabels.map(
 				(sourceLabel, ordinal) => {
 					const columnId = `c${ordinal + 1}`;
 					const trimmed = sourceLabel.trim();
@@ -312,6 +349,7 @@ export class DuckDbColumnarSession {
 				inferredContext: inferTableContext(columns),
 			};
 
+			this.importDiagnostics = importDiagnostics;
 			return { kind: "ok", descriptor: this.descriptor, importDiagnostics };
 		} catch (err) {
 			return {
@@ -370,7 +408,7 @@ export class DuckDbColumnarSession {
 			`SELECT COUNT(*)::BIGINT AS c FROM ${tableName};`,
 		);
 		const totalRows = Number(cntRes.toArray()[0]?.toJSON().c ?? 0);
-		const diagnostics: DiagnosticRecord[] = [];
+		const diagnostics: DiagnosticRecord[] = [...this.importDiagnostics];
 		const columnProfiles: ColumnProfileStats[] = [];
 
 		let totalNonMissing = 0;
@@ -691,7 +729,12 @@ export class DuckDbColumnarSession {
 				} else {
 					const s = String(v);
 					values[c.columnId] = s;
-					tags[c.columnId] = s.trim().length === 0 ? "blank" : c.inferredType;
+					tags[c.columnId] =
+						c.derivedFromStepId && s === "#CALC!"
+							? "error"
+							: s.trim().length === 0
+								? "blank"
+								: c.inferredType;
 				}
 			}
 			return {
@@ -714,11 +757,11 @@ export class DuckDbColumnarSession {
 		const safeLimit = Math.min(200, Math.max(1, limit));
 		const safeOffset = Math.max(0, offset);
 		const cntRes = await rt.conn.query(
-			"SELECT COUNT(*)::BIGINT AS c FROM working_table;",
+			"SELECT COUNT(*)::BIGINT AS c FROM verified_table;",
 		);
 		const total = Number(cntRes.toArray()[0]?.toJSON().c ?? 0);
 		const res = await rt.conn.query(
-			`SELECT * FROM working_table ORDER BY _rid LIMIT ${safeLimit} OFFSET ${safeOffset};`,
+			`SELECT * FROM verified_table ORDER BY _rid LIMIT ${safeLimit} OFFSET ${safeOffset};`,
 		);
 		const rows: PreviewRowSample[] = res.toArray().map((r) => {
 			const obj = r.toJSON() as Record<string, unknown>;
@@ -733,7 +776,12 @@ export class DuckDbColumnarSession {
 				} else {
 					const s = String(v);
 					values[c.columnId] = s;
-					tags[c.columnId] = s.trim().length === 0 ? "blank" : c.inferredType;
+					tags[c.columnId] =
+						c.derivedFromStepId && s === "#CALC!"
+							? "error"
+							: s.trim().length === 0
+								? "blank"
+								: c.inferredType;
 				}
 			}
 			return {
@@ -747,34 +795,97 @@ export class DuckDbColumnarSession {
 		return { total, rows };
 	}
 
-	async verifyProtectedColumns(plan: Plan): Promise<boolean> {
-		const rt = await this.ensureRuntime();
+	async verifyWorkingTable(
+		plan: Plan,
+		policy: PolicySnapshot,
+		metadata: ReadbackMetadata,
+		checkCancelled: () => void,
+	): Promise<Fault | null> {
 		const desc = this.descriptor;
-		if (!desc) return true;
-		const writtenCols = new Set<string>();
-		for (const s of plan.steps) {
-			if (s.enabled === false) continue;
-			if ("columnId" in s && typeof s.columnId === "string")
-				writtenCols.add(s.columnId);
+		if (!desc)
+			return createFault({
+				code: "UNVERIFIABLE",
+				reason: "raw_snapshot_missing",
+				phase: "VERIFY",
+			});
+		const { conn } = await this.ensureRuntime();
+
+		const readRows = async (
+			sql: string,
+			columns: readonly ColumnDescriptor[],
+		): Promise<PhysicalRow[]> => {
+			const batch = await conn.query(sql);
+			return Array.from(batch, (row) => ({
+				rid: Number(row._rid),
+				values: columns.map(({ columnId }) =>
+					row[columnId] === null ? null : String(row[columnId]),
+				),
+			}));
+		};
+		const schema = await conn.query("DESCRIBE working_table;");
+		const physicalColumns = schema.toArray();
+		if (
+			physicalColumns.some(
+				(field, index) =>
+					field.column_type !== (index === 0 ? "BIGINT" : "VARCHAR"),
+			)
+		) {
+			return createFault({
+				code: "VERIFY_FAILED",
+				phase: "VERIFY",
+				reason: "physical_column_type_mismatch",
+			});
 		}
-		const protectedCols = desc.columns.filter(
-			(c) =>
-				(c.hasLeadingZeroEvidence || c.inferredRole === "id") &&
-				!writtenCols.has(c.columnId),
+		const rowCount = await conn.query(
+			"SELECT count(*) AS c FROM working_table;",
 		);
-		for (const col of protectedCols) {
-			const cid = quoteIdent(col.columnId);
-			const res = await rt.conn.query(`
-        SELECT COUNT(*)::BIGINT AS diff_cnt
-        FROM working_table w
-        JOIN raw_table r ON w._rid = r._rid
-        WHERE COALESCE(w.${cid}, '__NULL__') <> COALESCE(r.${cid}, '__NULL__');
-      `);
-			if (Number(res.toArray()[0]?.toJSON().diff_cnt ?? 0) > 0) {
-				return false;
-			}
+		const { columns } = metadata;
+		const fault = await verifyColumnarReadback(
+			desc,
+			plan,
+			policy,
+			{
+				columnNames: physicalColumns.map((field) => String(field.column_name)),
+				columns,
+				rowCount: Number(rowCount.toArray()[0]?.c ?? 0),
+				stepEffects: metadata.stepEffects,
+				aggregateViews: metadata.aggregateViews,
+				readRaw: (afterRid, limit) =>
+					readRows(
+						`SELECT * FROM raw_table WHERE _rid > ${afterRid} ORDER BY _rid LIMIT ${limit};`,
+						desc.columns,
+					),
+				readStage: (afterRid, throughRid) =>
+					readRows(
+						`SELECT * FROM working_table WHERE _rid > ${afterRid} AND _rid <= ${throughRid} ORDER BY _rid LIMIT ${throughRid - afterRid + 1};`,
+						columns,
+					),
+			},
+			checkCancelled,
+		);
+		if (fault) return fault;
+		if (metadata.rowCount !== Number(rowCount.toArray()[0]?.c ?? 0)) {
+			return createFault({
+				code: "VERIFY_FAILED",
+				reason: "reported_row_count_mismatch",
+				phase: "VERIFY",
+			});
 		}
-		return true;
+		return null;
+	}
+
+	async discardWorkingTable(): Promise<void> {
+		const { conn } = await this.ensureRuntime();
+		await conn.query(
+			"DROP TABLE IF EXISTS working_table; DROP TABLE IF EXISTS working_next;",
+		);
+	}
+
+	async publishVerifiedTable(): Promise<void> {
+		const rt = await this.ensureRuntime();
+		await rt.conn.query(
+			"CREATE OR REPLACE TABLE verified_table AS SELECT * FROM working_table;",
+		);
 	}
 
 	/**
@@ -784,6 +895,8 @@ export class DuckDbColumnarSession {
 		plan: Plan,
 		policy: PolicySnapshot,
 		draftSeq: number,
+		checkCancelled: () => void = () => {},
+		verifyStep?: StepReadback,
 	): Promise<{
 		report: PreviewReport;
 		verifiedRowCount: number;
@@ -794,6 +907,7 @@ export class DuckDbColumnarSession {
 				stepId: string;
 				columns: string[];
 				rows: Record<string, string | number | null>[];
+				unit?: string;
 			}
 		>;
 	}> {
@@ -806,6 +920,25 @@ export class DuckDbColumnarSession {
 		);
 
 		const activeSteps = plan.steps.filter((s) => s.enabled !== false);
+		const prefixes = Math.max(
+			1,
+			(activeSteps.length * (activeSteps.length + 1)) / 2,
+		);
+		const maxColumns =
+			desc.columns.length +
+			activeSteps.filter(
+				(step) =>
+					step.op === "extract_code_pattern" ||
+					(step.op === "derive_formula_check" && step.mode === "create"),
+			).length;
+		if (verifyStep && desc.rowCount * maxColumns * prefixes > 80_000_000) {
+			throw createFault({
+				code: "UNVERIFIABLE",
+				phase: "VERIFY",
+				reason: "verifier_budget_exhausted",
+			});
+		}
+
 		const stepEffects: StepEffectSummary[] = [];
 		const columns = desc.columns.map((c) => ({ ...c }));
 		const aggregateViews: Record<
@@ -814,6 +947,7 @@ export class DuckDbColumnarSession {
 				stepId: string;
 				columns: string[];
 				rows: Record<string, string | number | null>[];
+				unit?: string;
 			}
 		> = {};
 
@@ -839,12 +973,15 @@ export class DuckDbColumnarSession {
 		};
 
 		for (const step of activeSteps) {
+			checkCancelled();
 			const beforeCntRes = await rt.conn.query(
 				"SELECT COUNT(*)::BIGINT AS c FROM working_table;",
 			);
 			const inputRowCount = Number(beforeCntRes.toArray()[0]?.toJSON().c ?? 0);
 			let writtenColumns: string[] = [];
 			let modifiedCellCount = 0;
+			let flaggedCellCount = 0;
+			let unknownCount = 0;
 
 			if (step.op === "trim_and_case") {
 				const cid = quoteIdent(step.columnId);
@@ -854,6 +991,9 @@ export class DuckDbColumnarSession {
 					expr = `regexp_replace(${expr}, '\\s+', ' ', 'g')`;
 				if (step.casing === "lower") expr = `LOWER(${expr})`;
 				else if (step.casing === "upper") expr = `UPPER(${expr})`;
+				else if (step.casing === "title") {
+					expr = `array_to_string(list_transform(regexp_extract_all(${expr}, '\\s+|\\S+'), word -> upper(substr(word, 1, 1)) || lower(substr(word, 2))), '')`;
+				}
 				const diffRes = await rt.conn.query(
 					`SELECT COUNT(*)::BIGINT AS m FROM working_table WHERE ${cid} IS NOT NULL AND ${cid} <> (${expr});`,
 				);
@@ -940,13 +1080,17 @@ export class DuckDbColumnarSession {
 			} else if (step.op === "filter_rows") {
 				const predSql = this.compilePredicateSql(
 					step.predicate,
-					step.unknownPolicy,
+					columns,
+					policy,
 				);
+				const unknown = await rt.conn.query(
+					`SELECT count(*) AS c FROM working_table WHERE (${predSql}) IS NULL;`,
+				);
+				unknownCount = Number(unknown.toArray()[0]?.c ?? 0);
 				await rt.conn.query(
-					`DELETE FROM working_table WHERE NOT (${predSql});`,
+					`DELETE FROM working_table WHERE NOT COALESCE((${predSql}), ${step.unknownPolicy === "keep"});`,
 				);
 			} else if (step.op === "derive_formula_check") {
-				const exprSql = this.compileFormulaExprSql(step.expression);
 				if (step.mode === "create") {
 					await ensureDerivedCol(
 						step.targetColumnId,
@@ -954,30 +1098,60 @@ export class DuckDbColumnarSession {
 						"decimal",
 					);
 					const outCid = quoteIdent(step.targetColumnId);
-					await rt.conn.query(
-						`UPDATE working_table SET ${outCid} = CAST(ROUND(${exprSql}, ${step.scale}) AS VARCHAR);`,
+					const column = columns.find(
+						(c) => c.columnId === step.targetColumnId,
 					);
-					modifiedCellCount = inputRowCount;
+					if (column) {
+						column.derivedFromStepId = step.id;
+						column.inferredRole = "metric";
+					}
+					let afterRid = 0;
+					while (true) {
+						checkCancelled();
+						const batch = await rt.conn.query(
+							`SELECT * FROM working_table WHERE _rid > ${afterRid} ORDER BY _rid LIMIT 4096;`,
+						);
+						if (batch.numRows === 0) break;
+						const ids: number[] = [];
+						const values: string[] = [];
+						for (const row of batch) {
+							const output = evaluateRoundedDecimal(
+								step.expression,
+								(id) => {
+									const raw = row[id];
+									const type = columns.find(
+										(c) => c.columnId === id,
+									)?.inferredType;
+									return typeof raw === "string" &&
+										(type === "integer" || type === "decimal")
+										? raw
+										: undefined;
+								},
+								step.scale,
+							);
+							afterRid = Number(row._rid);
+							ids.push(afterRid);
+							values.push(quoteLiteral(output.ok ? output.value : "#CALC!"));
+							if (!output.ok) flaggedCellCount += 1;
+						}
+						await rt.conn.query(`
+							UPDATE working_table SET ${outCid} = patch.value
+							FROM (SELECT unnest([${ids}]) AS rid, unnest([${values}]) AS value) patch
+							WHERE working_table._rid = patch.rid;
+						`);
+					}
+					modifiedCellCount = inputRowCount - flaggedCellCount;
 					writtenColumns = [step.targetColumnId];
 				} else {
-					const checkColId = `${step.targetColumnId}_check`;
-					await ensureDerivedCol(
-						checkColId,
-						step.targetLabel ?? checkColId,
-						"text",
-					);
-					const outCid = quoteIdent(checkColId);
+					const exprSql = this.compileFormulaExprSql(step.expression);
 					const t = `TRY_CAST(${quoteIdent(step.targetColumnId)} AS DOUBLE)`;
-					await rt.conn.query(`
-            UPDATE working_table
-            SET ${outCid} = CASE
-              WHEN ${exprSql} IS NULL OR ${t} IS NULL THEN 'UNAVAILABLE'
-              WHEN ABS(${t} - (${exprSql})) <= ${Number(step.tolerance)} THEN 'MATCH'
-              ELSE 'MISMATCH'
-            END;
+					const flagged = await rt.conn.query(`
+            SELECT COUNT(*)::BIGINT AS c
+            FROM working_table
+            WHERE NOT COALESCE(isfinite(${exprSql}) AND isfinite(${t})
+              AND ABS(${t} - (${exprSql})) <= ${Number(step.tolerance)}, FALSE);
           `);
-					modifiedCellCount = inputRowCount;
-					writtenColumns = [checkColId];
+					flaggedCellCount = Number(flagged.toArray()[0]?.toJSON().c ?? 0);
 				}
 			} else if (step.op === "extract_code_pattern") {
 				await ensureDerivedCol(
@@ -985,31 +1159,42 @@ export class DuckDbColumnarSession {
 					step.targetLabel ?? step.targetColumnId,
 					"text",
 				);
+				const target = columns.find((c) => c.columnId === step.targetColumnId);
+				if (target) {
+					target.inferredRole = "category";
+					target.derivedFromStepId = step.id;
+				}
 				const cid = quoteIdent(step.sourceColumnId);
 				const outCid = quoteIdent(step.targetColumnId);
+				const present = `${cid} IS NOT NULL AND trim(${cid}) <> ''`;
+				let extracted: string;
 				if (step.strategy.kind === "split") {
 					const delim = quoteLiteral(step.strategy.delimiter);
 					const idx = step.strategy.index + 1;
-					await rt.conn.query(
-						`UPDATE working_table SET ${outCid} = NULLIF(split_part(COALESCE(${cid}, ''), ${delim}, ${idx}), '');`,
-					);
-				} else if (step.strategy.kind === "prefix") {
-					const len = step.strategy.length;
-					await rt.conn.query(
-						`UPDATE working_table SET ${outCid} = CASE WHEN LENGTH(COALESCE(${cid}, '')) >= ${len} THEN SUBSTRING(${cid}, 1, ${len}) ELSE NULL END;`,
-					);
+					const parts = `string_split(${cid}, ${delim})`;
+					extracted = `CASE WHEN len(${parts}) > 1 THEN list_extract(${parts}, ${idx}) END`;
 				} else {
-					const start1 = step.strategy.start + 1;
-					const len = Math.max(1, step.strategy.end - step.strategy.start);
-					await rt.conn.query(
-						`UPDATE working_table SET ${outCid} = NULLIF(SUBSTRING(COALESCE(${cid}, ''), ${start1}, ${len}), '');`,
-					);
+					const start =
+						step.strategy.kind === "prefix" ? 0 : step.strategy.start;
+					const end =
+						step.strategy.kind === "prefix"
+							? step.strategy.length
+							: step.strategy.end;
+					extracted = `CASE WHEN ${end} > ${start} AND length(${cid}) >= ${end} THEN substring(${cid}, ${start + 1}, ${end - start}) END`;
 				}
-				modifiedCellCount = inputRowCount;
+				await rt.conn.query(
+					`UPDATE working_table SET ${outCid} = ${extracted} WHERE ${present};`,
+				);
+				const counters = await rt.conn.query(`
+					SELECT count(${outCid}) AS modified, count(*) FILTER (WHERE ${present} AND ${outCid} IS NULL) AS flagged
+					FROM working_table;
+				`);
+				modifiedCellCount = Number(counters.toArray()[0]?.modified ?? 0);
+				flaggedCellCount = Number(counters.toArray()[0]?.flagged ?? 0);
 				writtenColumns = [step.targetColumnId];
 			} else if (step.op === "aggregate_group") {
 				const grpCols = step.groupColumnIds.map(quoteIdent).join(", ");
-				const aggAlias = step.aggregation;
+				const aggAlias = `${step.aggregation}${step.measureColumnId ? `_${step.measureColumnId}` : ""}`;
 				let aggExpr = `COUNT(*)::BIGINT AS ${quoteIdent(aggAlias)}`;
 				if (step.measureColumnId) {
 					const mCid = quoteIdent(step.measureColumnId);
@@ -1038,6 +1223,7 @@ export class DuckDbColumnarSession {
 				aggregateViews[step.id] = {
 					stepId: step.id,
 					columns: viewCols,
+					unit: step.unit,
 					rows: aggRes.toArray().map((row) => {
 						const rawObj = row.toJSON() as Record<string, unknown>;
 						const clean: Record<string, string | number | null> = {};
@@ -1067,17 +1253,30 @@ export class DuckDbColumnarSession {
 				outputRowCount,
 				removedRowCount: Math.max(0, inputRowCount - outputRowCount),
 				modifiedCellCount,
-				flaggedCellCount: 0,
-				unknownCount: 0,
+				flaggedCellCount,
+				unknownCount,
 				writtenColumns,
 				warnings: [],
 			});
+			await verifyStep?.(
+				{ ...plan, steps: activeSteps.slice(0, stepEffects.length) },
+				{ columns, rowCount: outputRowCount, stepEffects, aggregateViews },
+			);
 		}
 
+		checkCancelled();
 		const finalCntRes = await rt.conn.query(
 			"SELECT COUNT(*)::BIGINT AS c FROM working_table;",
 		);
 		const outputRowCount = Number(finalCntRes.toArray()[0]?.toJSON().c ?? 0);
+		if (activeSteps.length === 0) {
+			await verifyStep?.(plan, {
+				columns,
+				rowCount: outputRowCount,
+				stepEffects,
+				aggregateViews,
+			});
+		}
 
 		const sampleRes = await rt.conn.query(
 			`SELECT * FROM working_table ORDER BY _rid LIMIT ${BUDGET_LIMITS.maxPreviewRows};`,
@@ -1118,7 +1317,9 @@ export class DuckDbColumnarSession {
 						? "null"
 						: afterStr.trim() === ""
 							? "blank"
-							: c.inferredType;
+							: c.derivedFromStepId && afterStr === "#CALC!"
+								? "error"
+								: c.inferredType;
 
 				if (!rawColIds.has(c.columnId)) {
 					diffs[c.columnId] = { before: "", after: afterStr, kind: "created" };
@@ -1188,64 +1389,122 @@ export class DuckDbColumnarSession {
 				return `((${l}) ${expr.op} (${r}))`;
 			}
 			case "sum": {
-				const parts = expr.args.map(
-					(a) => `COALESCE(${this.compileFormulaExprSql(a)}, 0)`,
-				);
+				const parts = expr.args.map((a) => this.compileFormulaExprSql(a));
 				return `(${parts.join(" + ")})`;
 			}
 		}
 	}
 
+	private missingSql(columnId: string, policy: PolicySnapshot): string {
+		const col = quoteIdent(columnId);
+		const tokens = policy.missingTokensByColumn[columnId] ?? [];
+		const trimmed = `regexp_replace(${col}, '^\\s+|\\s+$', '', 'g')`;
+		const matchesToken = tokens.length
+			? ` OR lower(${trimmed}) IN (${tokens.map((value) => quoteLiteral(value.toLowerCase()))})`
+			: "";
+		return `(${col} IS NULL OR ${trimmed} = ''${matchesToken})`;
+	}
+
 	private compilePredicateSql(
 		pred: Extract<PlanStep, { op: "filter_rows" }>["predicate"],
-		unknownPolicy: "keep" | "drop",
+		columns: readonly ColumnDescriptor[],
+		policy: PolicySnapshot,
 	): string {
-		const unkBool = unknownPolicy === "keep" ? "TRUE" : "FALSE";
+		const compile = (child: typeof pred): string =>
+			this.compilePredicateSql(child, columns, policy);
 		switch (pred.kind) {
 			case "null_check": {
-				const cid = quoteIdent(pred.columnId);
-				return pred.op === "is_null"
-					? `(${cid} IS NULL OR TRIM(${cid}) = '')`
-					: `(${cid} IS NOT NULL AND TRIM(${cid}) <> '')`;
+				const missing = this.missingSql(pred.columnId, policy);
+				return pred.op === "is_null" ? missing : `(NOT ${missing})`;
 			}
 			case "compare": {
 				const cid = quoteIdent(pred.columnId);
-				const sqlOp =
-					pred.op === "eq"
-						? "="
-						: pred.op === "neq"
-							? "<>"
-							: pred.op === "lt"
-								? "<"
-								: pred.op === "lte"
-									? "<="
-									: pred.op === "gt"
-										? ">"
-										: ">=";
-				if (pred.value.tag === "integer" || pred.value.tag === "decimal") {
-					return `COALESCE(TRY_CAST(${cid} AS DOUBLE) ${sqlOp} ${Number(pred.value.value)}, ${unkBool})`;
+				const type = columns.find(
+					(col) => col.columnId === pred.columnId,
+				)?.inferredType;
+				const op = {
+					eq: "=",
+					neq: "<>",
+					lt: "<",
+					lte: "<=",
+					gt: ">",
+					gte: ">=",
+				}[pred.op];
+				const missing = this.missingSql(pred.columnId, policy);
+				const { value } = pred;
+				if (
+					(value.tag === "integer" || value.tag === "decimal") &&
+					(type === "integer" || type === "decimal")
+				) {
+					const numeric = `TRY_CAST(${cid} AS DOUBLE)`;
+					return `(CASE WHEN NOT ${missing} AND isfinite(${numeric}) THEN ${numeric} ${op} ${Number(value.value)} END)`;
 				}
-				if (pred.value.tag === "text" || pred.value.tag === "date") {
-					return `COALESCE(${cid} ${sqlOp} ${quoteLiteral(pred.value.value)}, ${unkBool})`;
+				if (value.tag === "text" && type !== "integer" && type !== "decimal") {
+					return `(CASE WHEN NOT ${missing} THEN ${cid} ${op} ${quoteLiteral(value.value)} END)`;
 				}
-				return unkBool;
+				if (value.tag === "date" && type === "date") {
+					return `(CASE WHEN NOT ${missing} AND regexp_full_match(${cid}, '[0-9]{4}-[0-9]{2}-[0-9]{2}') AND try_cast(${cid} AS DATE) IS NOT NULL THEN ${cid} ${op} ${quoteLiteral(value.value)} END)`;
+				}
+				return "NULL";
 			}
-			case "in": {
-				const cid = quoteIdent(pred.columnId);
-				const lits = pred.values
-					.filter((v) => v.tag !== "null")
-					.map((v) => quoteLiteral(String(v.value)))
-					.join(", ");
-				return lits.length > 0
-					? `COALESCE(${cid} IN (${lits}), ${unkBool})`
-					: unkBool;
-			}
+			case "in":
+				return `(${pred.values.map((value) => compile({ kind: "compare", columnId: pred.columnId, op: "eq", value })).join(" OR ") || "FALSE"})`;
 			case "not":
-				return `(NOT (${this.compilePredicateSql(pred.child, unknownPolicy)}))`;
+				return `(NOT ${compile(pred.child)})`;
 			case "and":
-				return `(${pred.children.map((c) => this.compilePredicateSql(c, unknownPolicy)).join(" AND ")})`;
+				return `(${pred.children.map(compile).join(" AND ")})`;
 			case "or":
-				return `(${pred.children.map((c) => this.compilePredicateSql(c, unknownPolicy)).join(" OR ")})`;
+				return `(${pred.children.map(compile).join(" OR ")})`;
+		}
+	}
+
+	async exportRejectedRows(
+		plan: Plan,
+		policy: PolicySnapshot,
+		stepId: string,
+		checkCancelled: () => void,
+	) {
+		const idx = plan.steps.findIndex(
+			(step) => step.id === stepId && step.enabled !== false,
+		);
+		const step = plan.steps[idx];
+		if (!step || (step.op !== "filter_rows" && step.op !== "deduplicate")) {
+			throw new Error("NO_REJECTED_STEP");
+		}
+
+		const rt = await this.ensureRuntime();
+		try {
+			const before = await this.executePlanSql(
+				{ ...plan, steps: plan.steps.slice(0, idx) },
+				policy,
+				0,
+				checkCancelled,
+			);
+			await rt.conn.query(
+				"CREATE TEMP TABLE rejected_input AS SELECT * FROM working_table;",
+			);
+			await this.executePlanSql(
+				{ ...plan, steps: plan.steps.slice(0, idx + 1) },
+				policy,
+				0,
+				checkCancelled,
+			);
+			const reason =
+				step.op === "deduplicate" ? "duplicate_removed" : "filtered_out";
+			await rt.conn.query(`
+				CREATE TEMP TABLE rejected_table AS
+				SELECT i.*, '${reason}' AS _reason FROM rejected_input i
+				ANTI JOIN working_table w USING (_rid);
+			`);
+			return await this.exportWorkingTableCsvBytes(
+				true,
+				rejectedCsvColumns(before.report.columns),
+				"rejected_table",
+				checkCancelled,
+			);
+		} finally {
+			await rt.conn.query("DROP TABLE IF EXISTS rejected_table;");
+			await rt.conn.query("DROP TABLE IF EXISTS rejected_input;");
 		}
 	}
 
@@ -1255,6 +1514,8 @@ export class DuckDbColumnarSession {
 	async exportWorkingTableCsvBytes(
 		formulaEscape: boolean,
 		exportColumns?: readonly ColumnDescriptor[],
+		table: "verified_table" | "rejected_table" = "verified_table",
+		checkCancelled: () => void = () => {},
 	): Promise<{
 		bytes: Uint8Array;
 		writtenDataRows: number;
@@ -1265,18 +1526,21 @@ export class DuckDbColumnarSession {
 		const cols =
 			exportColumns && exportColumns.length > 0 ? exportColumns : desc.columns;
 
-		const chunks: string[] = ["\uFEFF"];
-		chunks.push(
-			`${cols.map((c) => `"${c.displayLabel.replace(/"/g, '""')}"`).join(",")}\r\n`,
-		);
+		const protect = (text: string) =>
+			formulaEscape && startsWithFormulaTrigger(text) ? `'${text}` : text;
+		const chunks = [
+			"\uFEFF",
+			`${cols.map((c) => quoteCsvField(protect(c.displayLabel), ",")).join(",")}\r\n`,
+		];
 
 		const batchSize = 10_000;
 		let offset = 0;
 		let writtenDataRows = 0;
 
 		while (true) {
+			checkCancelled();
 			const res = await rt.conn.query(
-				`SELECT * FROM working_table ORDER BY _rid LIMIT ${batchSize} OFFSET ${offset};`,
+				`SELECT * FROM ${table} WHERE _rid > ${offset} ORDER BY _rid LIMIT ${batchSize};`,
 			);
 			const arr = res.toArray();
 			if (arr.length === 0) break;
@@ -1285,29 +1549,18 @@ export class DuckDbColumnarSession {
 			for (const r of arr) {
 				const obj = r.toJSON() as Record<string, unknown>;
 				const fields = cols.map((c) => {
-					let val = obj[c.columnId] == null ? "" : String(obj[c.columnId]);
-					if (
-						formulaEscape &&
-						c.inferredType === "text" &&
-						/^[=+\-@]/.test(val.trimStart())
-					) {
-						val = `'${val}`;
-					}
-					if (
-						val.includes('"') ||
-						val.includes(",") ||
-						val.includes("\n") ||
-						val.includes("\r")
-					) {
-						return `"${val.replace(/"/g, '""')}"`;
-					}
-					return val;
+					const value = obj[c.columnId] == null ? "" : String(obj[c.columnId]);
+					const numeric =
+						(c.inferredType === "integer" || c.inferredType === "decimal") &&
+						value.trim() !== "" &&
+						Number.isFinite(Number(value));
+					return quoteCsvField(numeric ? value : protect(value), ",");
 				});
 				lines.push(fields.join(","));
 				writtenDataRows += 1;
 			}
 			chunks.push(`${lines.join("\r\n")}\r\n`);
-			offset += arr.length;
+			offset = Number(arr.at(-1)?.toJSON()._rid ?? offset);
 			if (arr.length < batchSize) break;
 		}
 
@@ -1315,38 +1568,49 @@ export class DuckDbColumnarSession {
 		return { bytes, writtenDataRows };
 	}
 
+	async readRawSampleCanonicalRows(limit: number): Promise<CanonicalRow[]> {
+		return this.readCanonicalRows(
+			"raw_table",
+			limit,
+			this.descriptor?.columns ?? [],
+			0,
+		);
+	}
+
 	async readSampleCanonicalRows(
 		limit = 5_000,
 		exportColumns?: readonly ColumnDescriptor[],
+		afterRid = 0,
 	): Promise<CanonicalRow[]> {
-		const rt = await this.ensureRuntime();
-		const desc = this.descriptor;
-		if (!desc) return [];
-		const cols =
-			exportColumns && exportColumns.length > 0 ? exportColumns : desc.columns;
-		const res = await rt.conn.query(
-			`SELECT * FROM working_table ORDER BY _rid LIMIT ${limit};`,
+		return this.readCanonicalRows(
+			"verified_table",
+			limit,
+			exportColumns ?? this.descriptor?.columns ?? [],
+			afterRid,
+		);
+	}
+
+	private async readCanonicalRows(
+		table: "raw_table" | "verified_table",
+		limit: number,
+		cols: readonly ColumnDescriptor[],
+		afterRid: number,
+	): Promise<CanonicalRow[]> {
+		if (!this.descriptor) return [];
+		const { conn } = await this.ensureRuntime();
+		const res = await conn.query(
+			`SELECT * FROM ${table} WHERE _rid > ${afterRid} ORDER BY _rid LIMIT ${limit};`,
 		);
 		return res.toArray().map((r) => {
 			const obj = r.toJSON() as Record<string, unknown>;
 			const rid = Number(obj._rid ?? 1);
 			const cells: Record<string, CanonicalCell> = {};
 			for (const c of cols) {
-				const v = obj[c.columnId];
-				if (v == null) {
-					cells[c.columnId] = { tag: "null" };
-				} else {
-					const s = String(v);
-					if (s.trim() === "") cells[c.columnId] = { tag: "blank", lexeme: s };
-					else if (
-						(c.inferredType === "integer" || c.inferredType === "decimal") &&
-						Number.isFinite(Number(s))
-					) {
-						cells[c.columnId] = { tag: c.inferredType, value: s, lexeme: s };
-					} else {
-						cells[c.columnId] = { tag: "text", value: s, lexeme: s };
-					}
-				}
+				const value = obj[c.columnId];
+				cells[c.columnId] = decodeColumnarCell(
+					value == null ? null : String(value),
+					c,
+				);
 			}
 			return {
 				rid,

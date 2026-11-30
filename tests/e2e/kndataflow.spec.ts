@@ -1,22 +1,13 @@
 import { readFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
+import { attachNetworkAndErrorGuards } from "./helpers/ui-locators";
 
 test.describe("KNdataflow Real Browser E2E (T01, T05, T08, T09, T13, T14, T21 & 5-Round Visual Flow Studio)", () => {
 	test("T01 + T05 + T08 + T09 + T14 + T21: Offline flow after bootstrap, 1,250->1,200 full CSV/XLSX/HTML export, themes & VI/EN", async ({
 		page,
 		context,
 	}) => {
-		const externalRequests: string[] = [];
-		page.on("request", (req) => {
-			const url = req.url();
-			if (
-				!url.startsWith("http://localhost:") &&
-				!url.startsWith("blob:") &&
-				!url.startsWith("data:")
-			) {
-				externalRequests.push(url);
-			}
-		});
+		const { externalRequests } = attachNetworkAndErrorGuards(page);
 
 		await page.goto("/");
 		await expect(page.getByText("KNdataflow")).toBeVisible();

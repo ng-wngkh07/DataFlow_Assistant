@@ -38,8 +38,14 @@ import { PlanFlowCanvas } from "./PlanFlowCanvas.tsx";
 import { RecipeGalleryPanel } from "./RecipeGalleryPanel.tsx";
 import { SuggestionHub } from "./SuggestionHub.tsx";
 
+type LeftTab = "advisor" | "palette" | "gallery" | "tools";
+
 interface PlanStageProps {
+	initialPrompt: string;
+	leftTab: LeftTab;
+	onLeftTabChange: (tab: LeftTab) => void;
 	locale: Locale;
+	busy: boolean;
 	descriptor: SnapshotDescriptor | null;
 	profile: ProfileReport | null;
 	verifiedManifest: VerifiedRunManifest | null;
@@ -80,6 +86,7 @@ interface PlanStageProps {
 	onRedo: () => void;
 	onToggleAutoPreview: () => void;
 	onOpenAiConsent: (optInCategoryCols: string[]) => void;
+	onOpenOutlierAiConsent: () => void;
 	onSaveRecipe: () => void;
 	onApplyRecipe: (recipe: Recipe) => void;
 	onSelectOutlierColumn: (columnId: string) => void;
@@ -205,7 +212,11 @@ const NODE_PALETTE_GROUPS: {
 ];
 
 export function PlanStage({
+	initialPrompt,
+	leftTab,
+	onLeftTabChange,
 	locale,
+	busy,
 	descriptor,
 	profile,
 	verifiedManifest,
@@ -240,6 +251,7 @@ export function PlanStage({
 	onRedo,
 	onToggleAutoPreview,
 	onOpenAiConsent,
+	onOpenOutlierAiConsent,
 	onSaveRecipe,
 	onApplyRecipe,
 	onSelectOutlierColumn,
@@ -249,9 +261,6 @@ export function PlanStage({
 	onRunVerify,
 	onConfirmEmptyChange,
 }: PlanStageProps) {
-	const [leftTab, setLeftTab] = useState<
-		"advisor" | "palette" | "gallery" | "tools"
-	>("advisor");
 	const [previewPage, setPreviewPage] = useState(0);
 
 	if (!descriptor) {
@@ -501,6 +510,7 @@ export function PlanStage({
 					<button
 						type="button"
 						data-testid="btn-preview"
+						disabled={busy}
 						className="df-btn-secondary px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5"
 						onClick={() => {
 							setPreviewPage(0);
@@ -525,7 +535,11 @@ export function PlanStage({
 					<button
 						type="button"
 						data-testid="btn-approve"
-						disabled={!preview}
+						disabled={
+							busy ||
+							!preview ||
+							(preview.requiresEmptyConfirm && !confirmEmpty)
+						}
 						className="df-btn-secondary px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5"
 						style={{
 							borderColor: approval
@@ -542,7 +556,7 @@ export function PlanStage({
 					<button
 						type="button"
 						data-testid="btn-run-verify"
-						disabled={!approval}
+						disabled={busy || !approval}
 						className="df-btn-primary px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5"
 						onClick={onRunVerify}
 					>
@@ -599,7 +613,7 @@ export function PlanStage({
 											? "var(--accent-contrast)"
 											: "var(--text-primary)",
 									}}
-									onClick={() => setLeftTab(id)}
+									onClick={() => onLeftTabChange(id)}
 								>
 									<Icon className="w-3.5 h-3.5 shrink-0" />
 									<span className="truncate">{label}</span>
@@ -610,6 +624,7 @@ export function PlanStage({
 
 					{leftTab === "advisor" && (
 						<SuggestionHub
+							initialPrompt={initialPrompt}
 							locale={locale}
 							columns={cols}
 							profile={profile}
@@ -740,6 +755,7 @@ export function PlanStage({
 											sortedFinite={outlierData.sortedFinite}
 											unknownCount={outlierData.unknownCount}
 											onApplyFilter={onApplyOutlierFilter}
+											onAiSuggest={onOpenOutlierAiConsent}
 										/>
 									)}
 								</div>
@@ -853,6 +869,7 @@ export function PlanStage({
 				{/* RIGHT PANE: 4-Tab Node Inspector Drawer (Config / Data at Node / SQL & JSON / Lineage) */}
 				<div className="xl:col-span-3">
 					<NodeInspectorDrawer
+						samples={rawSampleRows}
 						locale={locale}
 						selectedNodeId={selectedStepId}
 						steps={planSteps}

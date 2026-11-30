@@ -122,16 +122,27 @@ test.describe("Ingestion, Canonical Fidelity, Draft/Approval, Independent Verifi
 	test("@tier1 @upgraded T1-DFR01-05: Raw file bytes and cell values remain browser-local across DuckDB columnar run", async ({
 		page,
 		context,
-	}) => {
+	}, testInfo) => {
 		test.setTimeout(60_000);
 		const guards = attachNetworkAndErrorGuards(page);
 		await page.goto("/");
 		const paymentsPath = await resolveKaggleCsv(
 			"olist_order_payments_dataset.csv",
 		);
+		const bootstrap = await writeTempFixtureFile(
+			testInfo,
+			"bootstrap.csv",
+			buildBoundaryRowsCsv(25_000),
+		);
+		await uploadLocalFile(page, bootstrap);
+		await waitForProfileReady(page);
 		await context.setOffline(true);
 		await uploadLocalFile(page, paymentsPath);
 		await waitForProfileReady(page, 45_000);
+		await expect(page.getByText(/103,?886 rows/i).first()).toBeVisible();
+		await goToStage(page, 2);
+		await runPreviewApproveVerify(page);
+		await expect(page.getByTestId("verified-row-count")).toHaveText("103886");
 		expect(guards.externalRequests).toEqual([]);
 		expect(guards.apiCalls).toEqual([]);
 	});
@@ -155,7 +166,9 @@ test.describe("Ingestion, Canonical Fidelity, Draft/Approval, Independent Verifi
 		const grid = getDataGridRoot(page);
 		await expect(grid.getByText("0012").first()).toBeVisible();
 		await expect(grid.getByText("0013").first()).toBeVisible();
-		await expect(grid.getByText(/line one[\s\S]*line two/i).first()).toBeVisible();
+		await expect(
+			grid.getByText(/line one[\s\S]*line two/i).first(),
+		).toBeVisible();
 	});
 
 	test("@tier1 @upgraded T1-DFR02-02: UTF-8 BOM is stripped cleanly from column headers on import", async ({
@@ -222,14 +235,18 @@ test.describe("Ingestion, Canonical Fidelity, Draft/Approval, Independent Verifi
 		);
 		await uploadLocalFile(page, xlsxPath);
 		await waitForProfileReady(page);
-		await expect(page.getByRole("button", { name: "HiddenRaw" })).toHaveCount(0);
+		await expect(page.getByRole("button", { name: "HiddenRaw" })).toHaveCount(
+			0,
+		);
 		await expect(page.getByRole("button", { name: "Blank" })).toHaveCount(0);
 		await expect(page.getByText(/2\s*rows\s*×\s*4\s*cols/i)).toBeVisible();
 		await expect(page.getByText(/IMP10/).first()).toBeVisible();
 		await page
 			.getByRole("button", { name: /Bảng dữ liệu gốc|Raw Data Grid/i })
 			.click();
-		await expect(getDataGridRoot(page).getByText("ORD-100").first()).toBeVisible();
+		await expect(
+			getDataGridRoot(page).getByText("ORD-100").first(),
+		).toBeVisible();
 	});
 
 	// --- DF-R03: Canonical Fidelity, Health Score & Lineage (5) ---
@@ -337,14 +354,14 @@ test.describe("Ingestion, Canonical Fidelity, Draft/Approval, Independent Verifi
 		page,
 	}) => {
 		await page.goto("/");
-		await page.getByTestId("load-sample-f04").click();
+		await page.getByTestId("load-sample-f06").click();
 		await waitForProfileReady(page);
 		await goToStage(page, 2);
-		await page.getByTestId("nl-intent-input").fill("Lọc luong > 999999999");
+		await page.getByTestId("nl-intent-input").fill("Lọc seq > 999999999");
 		await page.getByTestId("nl-analyze-btn").click();
 		await page.getByTestId("nl-apply-all-btn").click();
 		await page.getByTestId("btn-preview").click();
-		await expect(page.getByTestId("preview-counts")).toContainText("0 / 4");
+		await expect(page.getByTestId("preview-counts")).toContainText("0 / 1,250");
 
 		const emptyCheckbox = page.getByRole("checkbox", {
 			name: /empty|0 dòng|confirm/i,
@@ -732,10 +749,13 @@ test.describe("Ingestion, Canonical Fidelity, Draft/Approval, Independent Verifi
 		context,
 	}) => {
 		const guards = attachNetworkAndErrorGuards(page);
-		await page.goto("/");
-		await context.setOffline(true);
-		await page.getByTestId("load-sample-f06").click();
-		await waitForProfileReady(page);
+		for (const sample of ["f06", "f04", "retail", "hotel"]) {
+			await page.goto("/");
+			await context.setOffline(true);
+			await page.getByTestId(`load-sample-${sample}`).click();
+			await waitForProfileReady(page);
+			await context.setOffline(false);
+		}
 		expect(guards.externalRequests).toEqual([]);
 	});
 
@@ -785,9 +805,11 @@ test.describe("Ingestion, Canonical Fidelity, Draft/Approval, Independent Verifi
 		context,
 	}) => {
 		await page.goto("/");
+		await page.getByTestId("load-sample-f06").click();
+		await waitForProfileReady(page);
 		await context.setOffline(true);
 		await page.getByTestId("load-sample-f04").click();
-		await waitForProfileReady(page);
+		await expect(page.getByText(/^4 rows × /i)).toBeVisible();
 		await context.setOffline(false);
 		await goToStage(page, 2);
 		await runPreviewApproveVerify(page);
@@ -877,9 +899,7 @@ test.describe("Ingestion, Canonical Fidelity, Draft/Approval, Independent Verifi
 			"archive (10).zip",
 		] as const) {
 			await uploadLocalFile(page, getGate1KaggleZipPath(zipName));
-			await expect(getStatusFaultBanner(page)).toContainText(
-				/INPUT_UNSUPPORTED|INPUT_MALFORMED|IMP01|IMP06/,
-			);
+			await expect(getStatusFaultBanner(page)).toContainText("IMP01");
 		}
 	});
 
@@ -973,10 +993,10 @@ test.describe("Ingestion, Canonical Fidelity, Draft/Approval, Independent Verifi
 		page,
 	}) => {
 		await page.goto("/");
-		await page.getByTestId("load-sample-f04").click();
+		await page.getByTestId("load-sample-f06").click();
 		await waitForProfileReady(page);
 		await goToStage(page, 2);
-		await page.getByTestId("nl-intent-input").fill("Lọc luong > 999999999");
+		await page.getByTestId("nl-intent-input").fill("Lọc seq > 999999999");
 		await page.getByTestId("nl-analyze-btn").click();
 		await page.getByTestId("nl-apply-all-btn").click();
 		await page.getByTestId("btn-preview").click();
@@ -1023,7 +1043,9 @@ test.describe("Ingestion, Canonical Fidelity, Draft/Approval, Independent Verifi
 		const dat02Card = page
 			.locator("div")
 			.filter({ hasText: "DAT02" })
-			.filter({ has: page.getByRole("button", { name: /Xem dòng lỗi|Inspect Rows/i }) })
+			.filter({
+				has: page.getByRole("button", { name: /Xem dòng lỗi|Inspect Rows/i }),
+			})
 			.last();
 		await dat02Card
 			.getByRole("button", { name: /Xem dòng lỗi|Inspect Rows/i })
@@ -1076,7 +1098,9 @@ test.describe("Ingestion, Canonical Fidelity, Draft/Approval, Independent Verifi
 		await page.getByTestId("palette-node-deduplicate").click();
 		await page.getByTestId("palette-node-fill_missing").click();
 		await page.getByTestId("btn-preview").click();
-		await expect(page.getByTestId("preview-counts")).toContainText(/3\s*\/\s*3/);
+		await expect(page.getByTestId("preview-counts")).toContainText(
+			/3\s*\/\s*3/,
+		);
 		await page.getByTestId("btn-approve").click();
 		await expect(page.getByTestId("btn-run-verify")).toBeEnabled();
 
@@ -1089,7 +1113,9 @@ test.describe("Ingestion, Canonical Fidelity, Draft/Approval, Independent Verifi
 		await expect(page.getByTestId("btn-run-verify")).toBeDisabled();
 		await expect(page.getByTestId("btn-approve")).toBeDisabled();
 		await page.getByTestId("btn-preview").click();
-		await expect(page.getByTestId("preview-counts")).toContainText(/2\s*\/\s*3/);
+		await expect(page.getByTestId("preview-counts")).toContainText(
+			/2\s*\/\s*3/,
+		);
 	});
 
 	test("@tier2 @upgraded T2-DFR04-03: Single-use approval cannot be reused after RUN completes", async ({
@@ -1288,7 +1314,9 @@ test.describe("Ingestion, Canonical Fidelity, Draft/Approval, Independent Verifi
 		await fillNlAndAnalyze(page, "Lọc amount > 150");
 		await page.getByTestId("nl-apply-all-btn").click();
 		await page.getByTestId("btn-preview").click();
-		await expect(page.getByTestId("preview-counts")).toContainText(/2\s*\/\s*4/);
+		await expect(page.getByTestId("preview-counts")).toContainText(
+			/2\s*\/\s*4/,
+		);
 
 		await page.getByTestId("open-ndv-btn").click();
 		await page.getByTestId("ndv-tab-rejected").click();
@@ -1355,13 +1383,14 @@ test.describe("Ingestion, Canonical Fidelity, Draft/Approval, Independent Verifi
 		page,
 	}) => {
 		await page.goto("/");
-		await page.getByTestId("load-sample-f04").click();
+		await page.getByTestId("load-sample-f06").click();
 		await waitForProfileReady(page);
 		await goToStage(page, 2);
-		await page.getByTestId("nl-intent-input").fill("Lọc luong > 999999999");
+		await page.getByTestId("nl-intent-input").fill("Lọc seq > 999999999");
 		await page.getByTestId("nl-analyze-btn").click();
 		await page.getByTestId("nl-apply-all-btn").click();
 		await page.getByTestId("btn-preview").click();
+		await expect(page.getByTestId("btn-approve")).toBeDisabled();
 		await page.getByRole("checkbox", { name: /empty|0 dòng|confirm/i }).check();
 		await page.getByTestId("btn-approve").click();
 		await page.getByTestId("btn-run-verify").click();
@@ -1489,7 +1518,9 @@ test.describe("Ingestion, Canonical Fidelity, Draft/Approval, Independent Verifi
 		);
 		await uploadLocalFile(page, xlsxPath);
 		await waitForProfileReady(page);
-		await expect(page.getByRole("button", { name: "HiddenRaw" })).toHaveCount(0);
+		await expect(page.getByRole("button", { name: "HiddenRaw" })).toHaveCount(
+			0,
+		);
 		await expect(page.getByRole("button", { name: "Blank" })).toHaveCount(0);
 		await goToStage(page, 2);
 		await runPreviewApproveVerify(page);
@@ -1632,6 +1663,7 @@ test.describe("Ingestion, Canonical Fidelity, Draft/Approval, Independent Verifi
 		await uploadLocalFile(page, customersPath);
 		await waitForProfileReady(page, 60_000);
 		await expect(page.getByText(/99,441\s*rows/i)).toBeVisible();
+		await page.getByRole("button", { name: /Bảng dữ liệu gốc/ }).click();
 		await expect(
 			page.getByTitle(/Leading-zero text ID preserved/i).first(),
 		).toBeVisible();

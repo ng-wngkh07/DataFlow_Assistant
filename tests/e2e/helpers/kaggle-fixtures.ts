@@ -1,19 +1,19 @@
 import { createReadStream, createWriteStream } from "node:fs";
 import {
 	mkdir,
+	mkdtemp,
 	readFile,
 	rename,
+	rm,
 	stat,
-	unlink,
 	writeFile,
 } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Download, TestInfo } from "@playwright/test";
 import { Unzip, UnzipInflate, unzipSync, zipSync } from "fflate";
+import Papa from "papaparse";
 import * as XLSX from "xlsx";
-
-const KAGGLE_UNPACKED_DIR =
-	"C:\\Users\\knguy\\.gemini\\antigravity\\brain\\7d6f4c2c-e0f4-4029-816b-50aad3cc45c1\\scratch\\kaggle_unpacked";
 
 const KAGGLE_UNPACKED_SUBDIRS = [
 	"canonical_memory",
@@ -22,7 +22,9 @@ const KAGGLE_UNPACKED_SUBDIRS = [
 	"",
 ] as const;
 
-const DATA_TEST_KAGGLE_DIR = path.resolve(process.cwd(), "data_test_kaggle");
+const DATA_TEST_KAGGLE_DIR = fileURLToPath(
+	new URL("../../../data_test_kaggle/", import.meta.url),
+);
 
 export type KaggleCsvName =
 	| "olist_customers_dataset.csv"
@@ -156,22 +158,24 @@ async function extractEntryStreaming(
 export async function resolveKaggleCsv(
 	entryName: KaggleCsvName,
 ): Promise<string> {
+	const cacheDir = path.resolve(
+		process.env.DATAFLOW_KAGGLE_CACHE_DIR?.trim() ||
+			path.join(DATA_TEST_KAGGLE_DIR, ".cache"),
+	);
 	for (const sub of KAGGLE_UNPACKED_SUBDIRS) {
-		const candidate = sub
-			? path.join(KAGGLE_UNPACKED_DIR, sub, entryName)
-			: path.join(KAGGLE_UNPACKED_DIR, entryName);
+		const candidate = path.join(cacheDir, sub, entryName);
 		if (await fileExistsNonEmpty(candidate)) {
 			return candidate;
 		}
 	}
 
-	await mkdir(KAGGLE_UNPACKED_DIR, { recursive: true });
-	const destPath = path.join(KAGGLE_UNPACKED_DIR, entryName);
-
 	const zipFileName = KAGGLE_ZIP_MAP[entryName];
 	const zipPath = path.join(DATA_TEST_KAGGLE_DIR, zipFileName);
 	const zipStats = await stat(zipPath);
-	const tempPath = `${destPath}.${process.pid}.${Date.now()}.tmp`;
+	await mkdir(cacheDir, { recursive: true });
+	const destPath = path.join(cacheDir, entryName);
+	const tempDir = await mkdtemp(path.join(cacheDir, ".extract-"));
+	const tempPath = path.join(tempDir, entryName);
 
 	try {
 		if (zipStats.size >= STREAM_THRESHOLD_BYTES) {
@@ -198,11 +202,9 @@ export async function resolveKaggleCsv(
 			if (!(await fileExistsNonEmpty(destPath))) {
 				throw err;
 			}
-			await unlink(tempPath).catch(() => undefined);
 		}
-	} catch (err) {
-		await unlink(tempPath).catch(() => undefined);
-		throw err;
+	} finally {
+		await rm(tempDir, { recursive: true, force: true });
 	}
 
 	return destPath;
@@ -506,6 +508,9 @@ export async function readDownloadedXlsx(download: Download): Promise<{
 		throw new Error("Download path was null");
 	}
 	const buf = await readFile(filePath);
+	if (!buf.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04]))) {
+		throw new Error("Downloaded XLSX does not have an OOXML ZIP signature");
+	}
 	const wb = XLSX.read(buf, { type: "buffer" });
 	const firstSheetName = wb.SheetNames[0];
 	if (!firstSheetName) {
@@ -559,4 +564,28 @@ export async function readDownloadedHtml(download: Download): Promise<{
 	const htmlText = await readFile(filePath, "utf-8");
 	const hasExternalHttps = /https:\/\//i.test(htmlText);
 	return { filePath, htmlText, hasExternalHttps };
+}
+
+/** Keep all records and fields in the acceptance scope without the over-budget review text. */
+export async function writeAmazonProjection(
+	source: string,
+	testInfo: TestInfo,
+) {
+	const parsed = Papa.parse<string[]>(await readFile(source, "utf8"), {
+		skipEmptyLines: true,
+	});
+	if (parsed.errors.length > 0 || parsed.data.length !== 1466) {
+		throw new Error("Unexpected Amazon fixture shape");
+	}
+	const excluded = parsed.data[0]?.indexOf("review_content") ?? -1;
+	if (excluded < 0)
+		throw new Error("Amazon fixture has no review_content column");
+	const data = parsed.data.map((record) =>
+		record.filter((_, i) => i !== excluded),
+	);
+	return writeTempFixtureFile(
+		testInfo,
+		"amazon-without-review-content.csv",
+		Papa.unparse(data),
+	);
 }

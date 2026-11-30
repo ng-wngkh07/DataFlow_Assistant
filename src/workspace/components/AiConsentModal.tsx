@@ -1,8 +1,13 @@
-import type { PrivacySafePlanPayload } from "../../domain/index.ts";
+import type {
+	buildConsentOutlierSuggestPayload,
+	PrivacySafePlanPayload,
+} from "../../domain/index.ts";
 
 interface AiConsentModalProps {
 	endpoint: "/api/plan" | "/api/suggest";
-	payload: PrivacySafePlanPayload;
+	payload:
+		| PrivacySafePlanPayload
+		| ReturnType<typeof buildConsentOutlierSuggestPayload>["payload"];
 	payloadDigest: string;
 	byteLength: number;
 	title: string;
@@ -52,8 +57,10 @@ export function AiConsentModal({
 				</div>
 				<p className="text-xs" style={{ color: "var(--status-ok)" }}>
 					[PRIVACY CHECK] 0 raw rows · 0 filenames · 0 original column labels ·
-					0 PII · Aliases p1..p
-					{payload.columns.length} only.
+					0 PII ·{" "}
+					{"columns" in payload
+						? `Aliases p1..p${payload.columns.length} only.`
+						: "One column alias and statistical bands only."}
 				</p>
 				<pre
 					className="text-xs p-3 rounded border overflow-auto max-h-60"

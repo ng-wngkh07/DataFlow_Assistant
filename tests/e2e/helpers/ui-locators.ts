@@ -29,11 +29,13 @@ export function attachNetworkAndErrorGuards(page: Page): NetworkAndErrorGuards {
 		failedRequests: [],
 	};
 
+	const origin = new URL(
+		process.env.DATAFLOW_E2E_BASE_URL || "http://127.0.0.1:5173",
+	).origin;
 	page.on("request", (req) => {
 		const url = req.url();
 		if (
-			!url.startsWith("http://localhost:") &&
-			!url.startsWith("http://127.0.0.1:") &&
+			new URL(url).origin !== origin &&
 			!url.startsWith("blob:") &&
 			!url.startsWith("data:")
 		) {

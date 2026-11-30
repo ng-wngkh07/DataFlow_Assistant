@@ -122,19 +122,24 @@ export function formatFaultMessage(fault: Fault, locale: Locale): string {
 			const actualMb = (Number(args.bytes) / (1024 * 1024)).toFixed(2);
 			const limitMb = (Number(args.limit) / (1024 * 1024)).toFixed(0);
 			return locale === "vi"
-				? `Vượt ngân sách dung lượng ở pha ${fault.phase}: ${actualMb} MiB / giới hạn ${limitMb} MiB (${fault.reason}). Hãy tách nhỏ file hoặc thu hẹp phạm vi.`
-				: `Resource byte limit exceeded in ${fault.phase}: ${actualMb} MiB / limit ${limitMb} MiB (${fault.reason}). Split the file or reduce scope.`;
+				? `[RESOURCE_LIMIT] Vượt ngân sách dung lượng ở pha ${fault.phase}: ${actualMb} MiB / giới hạn ${limitMb} MiB (${fault.reason}). Hãy tách nhỏ file hoặc thu hẹp phạm vi.`
+				: `[RESOURCE_LIMIT] Resource byte limit exceeded in ${fault.phase}: ${actualMb} MiB / limit ${limitMb} MiB (${fault.reason}). Split the file or reduce scope.`;
 		}
 		if (args.cells !== undefined) {
 			return locale === "vi"
-				? `Vượt giới hạn số ô logic ở pha ${fault.phase}: ${Number(args.cells).toLocaleString()} ô (hàng: ${args.rows ?? "?"}, cột: ${args.columns ?? "?"}).`
-				: `Logical cell limit exceeded in ${fault.phase}: ${Number(args.cells).toLocaleString()} cells.`;
+				? `[RESOURCE_LIMIT] Vượt giới hạn số ô logic ở pha ${fault.phase}: ${Number(args.cells).toLocaleString()} ô (hàng: ${args.rows ?? "?"}, cột: ${args.columns ?? "?"}).`
+				: `[RESOURCE_LIMIT] Logical cell limit exceeded in ${fault.phase}: ${Number(args.cells).toLocaleString()} cells.`;
 		}
 	}
 	if (fault.code === "EMPTY_TABLE") {
 		return locale === "vi"
-			? `Bảng rỗng hoặc chỉ có dòng tiêu đề (${fault.reason}). Hãy chọn file/sheet có dữ liệu.`
-			: `Empty file or header-only table (${fault.reason}). Please choose a populated file or sheet.`;
+			? `[EMPTY_TABLE] Bảng rỗng hoặc chỉ có dòng tiêu đề (${fault.reason}). Hãy chọn file/sheet có dữ liệu.`
+			: `[EMPTY_TABLE] Empty file or header-only table (${fault.reason}). Please choose a populated file or sheet.`;
+	}
+	if (fault.code === "INPUT_UNSUPPORTED" && fault.family === "IMP01") {
+		return locale === "vi"
+			? "Định dạng tệp không được hỗ trợ (IMP01). Hãy chọn tệp CSV UTF-8, XLSX hoặc JSON."
+			: "Unsupported file format (IMP01). Choose a UTF-8 CSV, XLSX, or JSON file.";
 	}
 	if (fault.code === "INPUT_MALFORMED") {
 		const loc = fault.locator
@@ -154,6 +159,11 @@ export function formatFaultMessage(fault: Fault, locale: Locale): string {
 			: `Layout choice required (${fault.reason}) — please select options below.`;
 	}
 	if (fault.code === "INVALID_PLAN") {
+		if (fault.reason === "max_plan_steps_exceeded") {
+			return locale === "vi"
+				? `Kế hoạch vượt giới hạn ${args.limit} bước. Hãy xóa bước thừa rồi xem trước lại.`
+				: `The plan exceeds the ${args.limit}-step limit. Remove excess steps and preview again.`;
+		}
 		return locale === "vi"
 			? `Kế hoạch không hợp lệ tại bước ${fault.stepId ?? "?"}: ${fault.reason}.`
 			: `Invalid plan at step ${fault.stepId ?? "?"}: ${fault.reason}.`;

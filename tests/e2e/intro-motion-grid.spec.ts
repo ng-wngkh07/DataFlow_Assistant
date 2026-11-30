@@ -263,7 +263,7 @@ test.describe("Intro Studio, Motion System, Commercial DataGrid & A11y (R2-Intro
 		await expect(page.getByTestId("recipe-gallery")).toBeVisible();
 
 		await goToStage(page, 1);
-		await expect(page.getByText(/Filled:/)).toBeVisible();
+		await expect(page.getByText(/Filled:/).first()).toBeVisible();
 
 		await goToStage(page, 2);
 		await expect(page.getByTestId("recipe-gallery")).toBeVisible();
@@ -734,14 +734,17 @@ test.describe("Intro Studio, Motion System, Commercial DataGrid & A11y (R2-Intro
 		page,
 	}) => {
 		await page.goto("/");
-		await page.getByTestId("load-sample-f04").click();
+		await page.getByTestId("load-sample-f06").click();
 		await waitForProfileReady(page);
 		await goToStage(page, 2);
-		await page.getByTestId("nl-intent-input").fill("Lọc luong > 999999999");
+		await page.getByTestId("nl-intent-input").fill("Lọc seq > 999999999");
 		await page.getByTestId("nl-analyze-btn").click();
 		await page.getByTestId("nl-apply-all-btn").click();
 		await page.getByTestId("btn-preview").click();
-		await expect(page.getByTestId("preview-counts")).toContainText("0 / 4");
+		await expect(page.getByTestId("preview-counts")).toContainText("0 / 1,250");
+		await expect(
+			page.getByRole("grid").getByText("No rows to display."),
+		).toHaveAttribute("colspan", "5");
 	});
 
 	test("@tier2 @upgraded T2-R2GRID-02: Portal column menu on first and last columns stays inside viewport bounds", async ({
@@ -804,7 +807,9 @@ test.describe("Intro Studio, Motion System, Commercial DataGrid & A11y (R2-Intro
 		await page.getByRole("button", { name: /Columns|Cột hiển thị/i }).click();
 		const searchInput = page.getByPlaceholder(/Search columns|Tìm cột/i);
 		await searchInput.fill("__non_existent_col__");
-		await expect(page.getByText(/0|No matching|Không tìm thấy/i)).toBeVisible();
+		await expect(
+			page.getByText(/^(No matching columns|Không tìm thấy cột)$/i),
+		).toBeVisible();
 	});
 
 	test("@tier2 @upgraded T2-R2GRID-05: Explicit MISSING, NULL, BLANK, and ERR cell badges render distinctly with ARIA gridcell keyboard navigation", async ({

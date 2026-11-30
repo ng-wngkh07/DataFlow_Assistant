@@ -18,9 +18,12 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
 	type ApprovalGrant,
+	buildConsentOutlierSuggestPayload,
 	buildDiagnosticQuickFix,
 	createDefaultPolicy,
+	createFault,
 	type DiagnosticRecord,
+	evaluateSortedBounds,
 	type Fault,
 	type OutlierSummary,
 	type Plan,
@@ -89,6 +92,13 @@ export function App() {
 	const [locale, setLocale] = useState<Locale>("vi");
 	const [theme, setTheme] = useState<ThemeMode>("daylight");
 	const [stage, setStage] = useState<StageId>("import");
+	const [importTab, setImportTab] = useState<"diagnostics" | "columns" | "raw">(
+		"diagnostics",
+	);
+	const [planTab, setPlanTab] = useState<
+		"advisor" | "palette" | "gallery" | "tools"
+	>("advisor");
+	const [welcomeGoal, setWelcomeGoal] = useState("");
 	const [verifyTab, setVerifyTab] = useState<
 		"dashboard" | "audit" | "clean" | "aggregates"
 	>("dashboard");
@@ -160,7 +170,16 @@ export function App() {
 		unknownCount: number;
 	} | null>(null);
 
-	const [aiConsent, setAiConsent] = useState<BuiltAiConsentData | null>(null);
+	const [aiConsent, setAiConsent] = useState<
+		| (
+				| ({ endpoint: "/api/plan" } & BuiltAiConsentData)
+				| ({ endpoint: "/api/suggest" } & ReturnType<
+						typeof buildConsentOutlierSuggestPayload
+				  >)
+		  )
+		| null
+	>(null);
+	const aiSession = useRef(0);
 	const [exportLog, setExportLog] = useState<string[]>([]);
 
 	useEffect(() => {
@@ -245,6 +264,8 @@ export function App() {
 			const client = clientRef.current;
 			if (!client) return;
 
+			aiSession.current += 1;
+			setAiConsent(null);
 			revokeDownloadUrls();
 			setBusy(true);
 			setActiveFault(null);
@@ -302,6 +323,8 @@ export function App() {
 				};
 
 				setDescriptor(data.descriptor);
+				setImportTab("diagnostics");
+				setPlanTab("advisor");
 				setPlanSteps([]);
 				setSelectedStepId(null);
 				setPreview(null);
@@ -321,9 +344,15 @@ export function App() {
 
 				await loadRawPage(0);
 
-				const numCol = data.descriptor.columns.find(
-					(c) => c.inferredType === "integer" || c.inferredType === "decimal",
-				);
+				const numCol =
+					data.descriptor.columns.find(
+						(c) =>
+							c.inferredRole !== "id" &&
+							(c.inferredType === "integer" || c.inferredType === "decimal"),
+					) ??
+					data.descriptor.columns.find(
+						(c) => c.inferredType === "integer" || c.inferredType === "decimal",
+					);
 				if (numCol) {
 					await loadOutlierForColumn(numCol.columnId, data.descriptor.columns);
 				}
@@ -333,6 +362,7 @@ export function App() {
 						? `Đã nạp thành công ${data.descriptor.rowCount.toLocaleString()} dòng × ${data.descriptor.columns.length} cột.`
 						: `Loaded ${data.descriptor.rowCount.toLocaleString()} rows × ${data.descriptor.columns.length} columns.`,
 				);
+				return data.descriptor;
 			} finally {
 				setBusy(false);
 			}
@@ -341,9 +371,21 @@ export function App() {
 	);
 
 	const handleFileSelected = (file: File) => {
-		const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
-		const format: "csv" | "xlsx" | "json" =
-			ext === "xlsx" ? "xlsx" : ext === "json" ? "json" : "csv";
+		const suffix = file.name.slice(file.name.lastIndexOf(".")).toLowerCase();
+		const format = suffix.slice(1);
+		if (format !== "csv" && format !== "xlsx" && format !== "json") {
+			setNeedsInput(null);
+			setStatusMessage("");
+			setActiveFault(
+				createFault({
+					code: "INPUT_UNSUPPORTED",
+					family: "IMP01",
+					reason: "unsupported_format",
+					phase: "IMPORT",
+				}),
+			);
+			return;
+		}
 		void runImport({ format, file });
 	};
 
@@ -359,6 +401,8 @@ export function App() {
 	};
 
 	const handleReset = async () => {
+		aiSession.current += 1;
+		setAiConsent(null);
 		revokeDownloadUrls();
 		await clientRef.current?.send("RESET", {});
 		setDescriptor(null);
@@ -386,6 +430,7 @@ export function App() {
 		setNeedsInput(null);
 		setExportLog([]);
 		setStage("import");
+		setWelcomeGoal("");
 		setStatusMessage(
 			locale === "vi"
 				? "Đã đặt lại phiên làm việc. Các Recipe đã lưu vẫn được giữ nguyên."
@@ -676,40 +721,107 @@ export function App() {
 	const handleOpenAiConsent = async (optInCategoryCols: string[]) => {
 		const client = clientRef.current;
 		if (!client || !descriptor) return;
+		const session = aiSession.current;
 		const built = await client.buildAiConsentPayload({
 			language: locale,
 			goals: ["clean_duplicates", "trim_text", "handle_missing"],
 			includeCategoryColumns: optInCategoryCols,
 		});
-		if (built) setAiConsent(built);
+		if (built && session === aiSession.current)
+			setAiConsent({ endpoint: "/api/plan", ...built });
+	};
+
+	const handleOutlierAiConsent = () => {
+		if (!outlierData || !descriptor) return;
+		const index = descriptor.columns.findIndex(
+			(col) => col.columnId === outlierData.columnId,
+		);
+		if (index < 0 || index >= 40) return;
+		const { summary, sortedFinite, unknownCount } = outlierData;
+		const ratio = (lower: number | null, upper: number | null) =>
+			summary.n > 0
+				? evaluateSortedBounds(sortedFinite, unknownCount, lower, upper)
+						.removedCount / summary.n
+				: 0;
+		setAiConsent({
+			endpoint: "/api/suggest",
+			...buildConsentOutlierSuggestPayload({
+				language: locale,
+				goal: "general_cleaning",
+				columnAlias: `p${index + 1}`,
+				summary,
+				tukeyRemovalRatio: ratio(summary.tukeyLower, summary.tukeyUpper),
+				p99RemovalRatio: ratio(null, summary.p99),
+			}),
+		});
 	};
 
 	const handleAiConsentApprove = async () => {
-		if (!aiConsent || !descriptor) return;
-		const suggested = parseNaturalIntentToSteps(
-			"dọn sạch tự động toàn bộ",
-			descriptor.columns,
-			profile?.diagnostics ?? [],
-			policy,
-			planSteps.length + 1,
-		);
-		if (suggested.steps.length > 0) {
-			await invalidateDraftOnWorker();
-			setPlanSteps((prev) => [...prev, ...suggested.steps]);
-			setSelectedStepId(suggested.steps[0]?.id ?? null);
-		}
+		const client = clientRef.current;
+		if (!aiConsent || !descriptor || !client) return;
+		const session = ++aiSession.current;
+		const draftSeq = client.getState().draftSeq;
+		const isCurrent = () =>
+			session === aiSession.current && draftSeq === client.getState().draftSeq;
 		setAiConsent(null);
+
+		try {
+			const response = await fetch(aiConsent.endpoint, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify(aiConsent.payload),
+				signal: AbortSignal.timeout(11_500),
+				redirect: "error",
+			});
+			if (response.ok) {
+				const result: unknown = await response.json();
+				if (!isCurrent()) return;
+				if (
+					result &&
+					typeof result === "object" &&
+					"origin" in result &&
+					(result.origin === "primary" || result.origin === "fallback")
+				) {
+					setStatusMessage(
+						locale === "vi"
+							? `AI Gateway (${result.origin}) đã phản hồi.`
+							: `AI Gateway (${result.origin}) responded.`,
+					);
+					return;
+				}
+			}
+		} catch {
+			// Transport and deadline failures use the local advisor.
+		}
+		if (!isCurrent()) return;
+		const suggested =
+			aiConsent.endpoint === "/api/plan"
+				? parseNaturalIntentToSteps(
+						"dọn sạch tự động toàn bộ",
+						descriptor.columns,
+						profile?.diagnostics ?? [],
+						policy,
+						planSteps.length + 1,
+					).steps
+				: [];
+		if (suggested.length > 0) {
+			await invalidateDraftOnWorker();
+			if (session !== aiSession.current) return;
+			setPlanSteps((prev) => [...prev, ...suggested]);
+			setSelectedStepId(suggested[0]?.id ?? null);
+		}
 		setStatusMessage(
 			locale === "vi"
-				? `Đã áp ${suggested.steps.length} bước đề xuất (Local Fallback an toàn) — hãy Xem trước và Duyệt.`
-				: `Applied ${suggested.steps.length} local-fallback steps — please preview and approve.`,
+				? `Local Fallback (0 token). ${suggested.length} bước đưa vào bản nháp.`
+				: `Local Fallback (0 tokens). ${suggested.length} steps added to draft.`,
 		);
 	};
 
 	const handlePreview = async () => {
 		const client = clientRef.current;
-		if (!client || !descriptor) return;
+		if (!client || !descriptor || busy) return;
 		setBusy(true);
+		setApproval(null);
 		setActiveFault(null);
 		try {
 			const plan: Plan = { schemaVersion: 1, steps: planSteps };
@@ -723,7 +835,6 @@ export function App() {
 				return;
 			}
 			setPreview(res.data as PreviewReport);
-			setApproval(null);
 			setStatusMessage(
 				locale === "vi"
 					? "Đã tính tác động chính xác trên toàn bộ bảng."
@@ -757,7 +868,7 @@ export function App() {
 
 	const handleApprove = async () => {
 		const client = clientRef.current;
-		if (!client || !preview) return;
+		if (!client || !preview || busy) return;
 		setActiveFault(null);
 		const res = await client.send("APPROVE", {
 			draftSeq: client.getState().draftSeq,
@@ -780,8 +891,9 @@ export function App() {
 
 	const handleRunVerify = async () => {
 		const client = clientRef.current;
-		if (!client || !approval) return;
+		if (!client || !approval || busy) return;
 		setBusy(true);
+		setApproval(null);
 		setActiveFault(null);
 		try {
 			const res = await client.send("RUN", {
@@ -796,7 +908,6 @@ export function App() {
 			}
 			const manifest = res.data as VerifiedRunManifest;
 			setVerifiedManifest(manifest);
-			setApproval(null);
 			setVerifiedPage(0);
 			const vPage = await client.getVerifiedPage(manifest.runId, 0, 50);
 			if (vPage) setVerifiedPageData(vPage);
@@ -811,22 +922,63 @@ export function App() {
 		}
 	};
 
-	const handleExport = async (format: "csv" | "xlsx" | "html") => {
+	const handleExport = async (
+		format: "csv" | "xlsx" | "html",
+		rejectedStepId?: string,
+	) => {
 		const client = clientRef.current;
 		if (!client || !verifiedManifest) return;
+		if (
+			rejectedStepId &&
+			verifiedManifest.draftSeq !== client.getState().draftSeq
+		)
+			return;
 		setBusy(true);
 		setActiveFault(null);
 		try {
 			const res = await client.send("EXPORT", {
 				runId: verifiedManifest.runId,
 				format,
-				options: { formulaEscape: policy.csvFormulaEscape },
+				options: {
+					formulaEscape: policy.csvFormulaEscape,
+					...(rejectedStepId ? { rejectedStepId } : {}),
+				},
 			});
 			if (res.status !== "OK") {
 				setActiveFault(res.error ?? null);
 				return;
 			}
-			const art = res.data as { bytes: Uint8Array; writtenDataRows?: number };
+			const art = res.data as {
+				format: string;
+				bytes: Uint8Array;
+				writtenDataRows?: number;
+			};
+			const written = rejectedStepId
+				? verifiedManifest.stepEffects.find(
+						(effect) => effect.stepId === rejectedStepId,
+					)?.removedRowCount
+				: verifiedManifest.verifiedRowCount;
+			if (
+				art.format !== format ||
+				!(art.bytes instanceof Uint8Array) ||
+				(format !== "html" && art.writtenDataRows !== written)
+			) {
+				setActiveFault(
+					createFault({
+						code: "EXPORT_FAILED",
+						phase: "EXPORT",
+						reason: "artifact_format_or_row_count_mismatch",
+					}),
+				);
+				return;
+			}
+			const { generation, epoch, draftSeq } = client.getState();
+			if (
+				generation !== verifiedManifest.workspaceKey.generation ||
+				epoch !== verifiedManifest.workspaceKey.epoch ||
+				(rejectedStepId && draftSeq !== verifiedManifest.draftSeq)
+			)
+				return;
 			const mime =
 				format === "csv"
 					? "text/csv;charset=utf-8"
@@ -839,7 +991,9 @@ export function App() {
 
 			const a = document.createElement("a");
 			a.href = url;
-			a.download = `kndataflow-${verifiedManifest.runId}.${format}`;
+			a.download = rejectedStepId
+				? `kndataflow-rejected-${rejectedStepId}.csv`
+				: `kndataflow-${verifiedManifest.runId}.${format}`;
 			a.click();
 
 			setExportLog((prev) => [
@@ -1056,6 +1210,12 @@ export function App() {
 							key={id}
 							type="button"
 							aria-current={isCurrent ? "step" : undefined}
+							disabled={id !== "import" && !descriptor}
+							title={
+								id !== "import" && !descriptor
+									? t(locale, "noDataset")
+									: undefined
+							}
 							className="px-3.5 py-2 text-xs rounded-lg font-semibold cursor-pointer border inline-flex items-center gap-2 transition-all"
 							style={{
 								backgroundColor: isCurrent
@@ -1103,7 +1263,10 @@ export function App() {
 							style={{ color: "var(--status-err)" }}
 						>
 							<AlertCircle className="w-4 h-4 shrink-0" />
-							<span>{formatFaultMessage(activeFault, locale)}</span>
+							<span>
+								[{activeFault.family ?? activeFault.code}]{" "}
+								{formatFaultMessage(activeFault, locale)}
+							</span>
 						</div>
 					)}
 					{storageWarning && (
@@ -1119,6 +1282,40 @@ export function App() {
 				{stage === "import" && (
 					<ImportStage
 						locale={locale}
+						activeTab={importTab}
+						onTabChange={setImportTab}
+						welcomeGoal={welcomeGoal}
+						onWelcomeGoalChange={setWelcomeGoal}
+						onRunSampleRecipe={() =>
+							void (async () => {
+								const source = {
+									format: "csv" as const,
+									bytes: new TextEncoder().encode(buildSampleF06Csv()),
+								};
+								if (!(await runImport(source))) return;
+								const step: PlanStep = {
+									id: "starter_order_filter",
+									enabled: true,
+									op: "filter_rows",
+									predicate: {
+										kind: "compare",
+										columnId: "c2",
+										op: "gt",
+										value: { tag: "integer", value: "50" },
+									},
+									unknownPolicy: "keep",
+								};
+								setPlanSteps([step]);
+								setSelectedStepId(step.id);
+								setStage("plan");
+							})()
+						}
+						onLoadSampleCsv={(csv) =>
+							void runImport({
+								format: "csv",
+								bytes: new TextEncoder().encode(csv),
+							})
+						}
 						descriptor={descriptor}
 						profile={profile}
 						policy={policy}
@@ -1175,6 +1372,10 @@ export function App() {
 				{stage === "plan" && (
 					<PlanStage
 						locale={locale}
+						initialPrompt={welcomeGoal}
+						leftTab={planTab}
+						onLeftTabChange={setPlanTab}
+						busy={busy}
 						descriptor={descriptor}
 						profile={profile}
 						verifiedManifest={verifiedManifest}
@@ -1211,6 +1412,7 @@ export function App() {
 						onRedo={() => void handleRedo()}
 						onToggleAutoPreview={() => setAutoPreview((v) => !v)}
 						onOpenAiConsent={(cols) => void handleOpenAiConsent(cols)}
+						onOpenOutlierAiConsent={handleOutlierAiConsent}
 						onSaveRecipe={() => void handleSaveRecipe()}
 						onApplyRecipe={(r) => void handleApplyRecipe(r)}
 						onSelectOutlierColumn={(cid) => {
@@ -1668,6 +1870,20 @@ export function App() {
 				columns={descriptor?.columns ?? []}
 				bundle={ndvState.bundle}
 				loading={ndvState.loading}
+				canExportRejected={Boolean(
+					!busy &&
+						!ndvState.loading &&
+						verifiedManifest &&
+						verifiedManifest.draftSeq ===
+							clientRef.current?.getState().draftSeq &&
+						verifiedManifest.stepEffects.some(
+							(effect) =>
+								effect.stepId === ndvState.nodeId && effect.removedRowCount > 0,
+						),
+				)}
+				onExportRejected={() => {
+					if (ndvState.nodeId) void handleExport("csv", ndvState.nodeId);
+				}}
 				onClose={() => setNdvState((prev) => ({ ...prev, open: false }))}
 				onUpdateStep={(updated) => {
 					const nextSteps = planSteps.map((s) =>
@@ -1684,7 +1900,7 @@ export function App() {
 
 			{aiConsent && (
 				<AiConsentModal
-					endpoint="/api/plan"
+					endpoint={aiConsent.endpoint}
 					payload={aiConsent.payload}
 					payloadDigest={aiConsent.payloadDigest}
 					byteLength={aiConsent.byteLength}

@@ -493,6 +493,9 @@ export function PlanFlowCanvas({
 					<button
 						type="button"
 						className="df-btn-secondary px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer inline-flex items-center gap-1"
+						aria-label={
+							locale === "vi" ? "Xoay bố cục luồng" : "Toggle workflow layout"
+						}
 						onClick={() =>
 							setLayoutDir((prev) => (prev === "LR" ? "TB" : "LR"))
 						}

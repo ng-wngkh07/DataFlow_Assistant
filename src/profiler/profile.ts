@@ -631,11 +631,7 @@ export function profileSnapshot(
 					mdy: mdyOnlyRids.length,
 				},
 			});
-		} else if (
-			ambiguousDateRids.length > 0 &&
-			dmyOnlyRids.length === 0 &&
-			mdyOnlyRids.length === 0
-		) {
+		} else if (ambiguousDateRids.length > 0) {
 			diagnostics.push({
 				id: `prof-dat03-${col.columnId}`,
 				family: "DAT03",

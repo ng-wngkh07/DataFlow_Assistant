@@ -3,7 +3,9 @@ import {
 	ApproveRequestPayloadSchema,
 	BUDGET_LIMITS,
 	type CanonicalRow,
+	type ColumnDescriptor,
 	createFault,
+	FaultSchema,
 	type FinalEnvelope,
 	type Plan,
 	type PolicySnapshot,
@@ -28,6 +30,10 @@ export interface ActiveJobToken {
 export interface StoredVerifiedRun {
 	manifest: VerifiedRunManifest;
 	rows: CanonicalRow[];
+	rejectedByStep?: Record<
+		string,
+		{ columns: readonly ColumnDescriptor[]; rows: CanonicalRow[] }
+	>;
 	aggregateViews: Record<
 		string,
 		{
@@ -546,6 +552,20 @@ export class WorkerScheduler {
 					status: "OK",
 					data: report,
 				};
+			} catch (error) {
+				const fault = FaultSchema.safeParse(error);
+				if (fault.success) {
+					return {
+						v: 1,
+						requestId: req.requestId,
+						generation: this.generation,
+						epoch: this.epoch,
+						revision: this.revision,
+						status: "ERROR",
+						error: fault.data,
+					};
+				}
+				throw error;
 			} finally {
 				if (this.activeHeavyJob?.jobId === token.jobId)
 					this.activeHeavyJob = null;

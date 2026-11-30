@@ -36,7 +36,15 @@ export interface NeedsInputContext {
 	};
 }
 
+import { WelcomeBlueprint } from "./WelcomeBlueprint.tsx";
+
 interface ImportStageProps {
+	activeTab: "diagnostics" | "columns" | "raw";
+	onTabChange: (tab: "diagnostics" | "columns" | "raw") => void;
+	welcomeGoal: string;
+	onWelcomeGoalChange: (goal: string) => void;
+	onRunSampleRecipe: () => void;
+	onLoadSampleCsv: (csv: string) => void;
 	locale: Locale;
 	descriptor: SnapshotDescriptor | null;
 	profile: ProfileReport | null;
@@ -60,6 +68,12 @@ interface ImportStageProps {
 }
 
 export function ImportStage({
+	activeTab,
+	onTabChange,
+	welcomeGoal,
+	onWelcomeGoalChange,
+	onRunSampleRecipe,
+	onLoadSampleCsv,
 	locale,
 	descriptor,
 	profile,
@@ -82,9 +96,6 @@ export function ImportStage({
 	onGoToPlan,
 }: ImportStageProps) {
 	const [dragging, setDragging] = useState(false);
-	const [activeTab, setActiveTab] = useState<"diagnostics" | "columns" | "raw">(
-		"diagnostics",
-	);
 	const [csvDelim, setCsvDelim] = useState<"," | ";" | "\t">(",");
 	const [csvHeaderRow, setCsvHeaderRow] = useState(0);
 	const [csvHasHeader, setCsvHasHeader] = useState(true);
@@ -168,6 +179,30 @@ export function ImportStage({
 								<Database className="w-3.5 h-3.5" />
 								{t(locale, "loadSampleLargeBtn")}
 							</button>
+							<button
+								type="button"
+								className="df-btn-secondary px-3 py-2 rounded-lg text-xs"
+								data-testid="load-sample-retail"
+								onClick={() =>
+									onLoadSampleCsv(
+										"product,price,quantity\nBook,9.99,2\nPen,1.5,3\nBook,9.99,2",
+									)
+								}
+							>
+								{locale === "vi" ? "Mẫu bán lẻ" : "Retail sample"}
+							</button>
+							<button
+								type="button"
+								className="df-btn-secondary px-3 py-2 rounded-lg text-xs"
+								data-testid="load-sample-hotel"
+								onClick={() =>
+									onLoadSampleCsv(
+										"booking,room,nights\n0001,Single,2\n0002,Double,4\n0003,Double,1",
+									)
+								}
+							>
+								{locale === "vi" ? "Mẫu khách sạn" : "Hotel sample"}
+							</button>
 						</div>
 					</div>
 				</div>
@@ -214,6 +249,27 @@ export function ImportStage({
 					</div>
 				)}
 			</section>
+
+			{!descriptor && (
+				<>
+					<label className="df-card p-4 flex flex-col gap-2 text-sm">
+						{locale === "vi"
+							? "Mục tiêu xử lý dữ liệu"
+							: "Data processing goal"}
+						<input
+							type="text"
+							data-testid="stage1-nl-input"
+							value={welcomeGoal}
+							onChange={(event) => onWelcomeGoalChange(event.target.value)}
+							className="border rounded-md px-3 py-2 w-full"
+							placeholder={
+								locale === "vi" ? "Mô tả mục tiêu" : "Describe your goal"
+							}
+						/>
+					</label>
+					<WelcomeBlueprint locale={locale} onRun={onRunSampleRecipe} />
+				</>
+			)}
 
 			{/* Complete NEEDS_INPUT Resolver for CSV / XLSX / JSON */}
 			{needsInput && (
@@ -504,7 +560,7 @@ export function ImportStage({
 													? "var(--accent-primary)"
 													: "var(--border-subtle)",
 										}}
-										onClick={() => setActiveTab(tabId)}
+										onClick={() => onTabChange(tabId)}
 									>
 										{tabLabel}
 									</button>
@@ -604,7 +660,7 @@ export function ImportStage({
 																	`${d.family} (${d.count})`,
 																	d.affectedRids,
 																);
-																setActiveTab("raw");
+																onTabChange("raw");
 															}}
 														>
 															<Table2 className="w-3.5 h-3.5" />

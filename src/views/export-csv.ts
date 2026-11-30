@@ -1,6 +1,7 @@
 import {
 	type CanonicalCell,
 	type CanonicalRow,
+	type ColumnDescriptor,
 	canonicalCellDisplay,
 	createFault,
 	type Fault,
@@ -23,7 +24,7 @@ export interface CsvExportArtifact {
 	escapedFormulaCells: number;
 }
 
-function startsWithFormulaTrigger(display: string): boolean {
+export function startsWithFormulaTrigger(display: string): boolean {
 	let idx = 0;
 	while (idx < display.length) {
 		const code = display.charCodeAt(idx);
@@ -52,7 +53,7 @@ function applySpreadsheetSafeEscape(
 	return { text: display, escaped: false };
 }
 
-function quoteCsvField(value: string, delimiter: string): string {
+export function quoteCsvField(value: string, delimiter: string): string {
 	if (
 		value.includes('"') ||
 		value.includes(delimiter) ||
@@ -69,7 +70,10 @@ function quoteCsvField(value: string, delimiter: string): string {
  * Exports 100% of verified rows in ORDER BY rid, UTF-8 BOM, spreadsheet-safe formula escaping.
  */
 export function exportVerifiedCsv(
-	manifest: VerifiedRunManifest,
+	manifest: {
+		columns: readonly ColumnDescriptor[];
+		verifiedRowCount: VerifiedRunManifest["verifiedRowCount"];
+	},
 	rows: readonly CanonicalRow[],
 	options: CsvExportOptions = {},
 ): { ok: true; artifact: CsvExportArtifact } | { ok: false; fault: Fault } {
@@ -79,7 +83,14 @@ export function exportVerifiedCsv(
 
 	const lines: string[] = [];
 	const headerLine = manifest.columns
-		.map((c) => quoteCsvField(c.displayLabel, delimiter))
+		.map((c) =>
+			quoteCsvField(
+				formulaEscape && startsWithFormulaTrigger(c.displayLabel)
+					? `'${c.displayLabel}`
+					: c.displayLabel,
+				delimiter,
+			),
+		)
 		.join(delimiter);
 	lines.push(headerLine);
 
@@ -146,4 +157,27 @@ export function exportVerifiedCsv(
 			escapedFormulaCells,
 		},
 	};
+}
+
+export function rejectedCsvColumns(
+	columns: readonly ColumnDescriptor[],
+): ColumnDescriptor[] {
+	const extra = (
+		columnId: string,
+		displayLabel: string,
+		inferredType: "integer" | "text",
+	): ColumnDescriptor => ({
+		columnId,
+		displayLabel,
+		sourceLabel: displayLabel,
+		inferredType,
+		ordinal: 0,
+		inferredRole: "text",
+		hasLeadingZeroEvidence: false,
+	});
+	return [
+		extra("_rid", "rid", "integer"),
+		extra("_reason", "reason", "text"),
+		...columns,
+	];
 }

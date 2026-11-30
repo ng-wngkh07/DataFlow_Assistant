@@ -6,6 +6,7 @@ import {
 	readDownloadedCsv,
 	readDownloadedXlsx,
 	resolveKaggleCsv,
+	writeAmazonProjection,
 	writeTempFixtureFile,
 } from "./helpers/kaggle-fixtures.ts";
 import {
@@ -123,7 +124,9 @@ test.describe("9 Allowlist Ops, Bilingual NL, create_calculated_column & Kaggle 
 		await goToStage(page, 2);
 
 		await fillNlAndAnalyze(page, "Tạo cột tax = price * 0.1");
-		const chip = page.getByRole("button", { name: /Price A|Price B/i }).first();
+		const chip = page
+			.getByTestId("unmatched-clause-banner")
+			.getByRole("button", { name: "Price A", exact: true });
 		await expect(chip).toBeVisible();
 		await chip.click();
 		await expect(page.getByTestId("suggestion-card").first()).toBeVisible();
@@ -244,10 +247,11 @@ test.describe("9 Allowlist Ops, Bilingual NL, create_calculated_column & Kaggle 
 			/Thoi_luong_giay = duration_ms \/ 1000/,
 		);
 		await expect(page.getByTestId("nl-apply-all-btn")).toContainText("(1)");
-		await expect(page.getByTestId("suggestion-card")).toHaveCount(1);
-		await expect(page.getByTestId("suggestion-card").first()).toContainText(
-			/Thoi_luong_giay/i,
-		);
+		const parsedSteps = page
+			.getByTestId("nl-parsed-results")
+			.getByTestId("suggestion-card");
+		await expect(parsedSteps).toHaveCount(1);
+		await expect(parsedSteps.first()).toContainText(/Thoi_luong_giay/i);
 	});
 
 	test("@tier1 @upgraded T1-R4BENCH-04: Titanic-Dataset.csv Vietnamese synonym 'tuổi' binds Age and fills 177 missing cells with median 28", async ({
@@ -371,10 +375,10 @@ test.describe("9 Allowlist Ops, Bilingual NL, create_calculated_column & Kaggle 
 		await page.getByTestId("left-tab-palette").click();
 		await page.getByTestId("palette-node-derive_formula_check").click();
 
-		const modeSelect = page.getByLabel(/Mode|Chế độ/i).first();
-		if (await modeSelect.isVisible({ timeout: 2_000 }).catch(() => false)) {
-			await modeSelect.selectOption("check");
-		}
+		const modeSelect = page.getByTestId("formula-mode");
+		await expect(modeSelect).toBeVisible();
+		await modeSelect.selectOption("check");
+		await expect(modeSelect).toHaveValue("check");
 		await runPreviewApproveVerify(page);
 		await goToStage(page, 4);
 		const csv = await readDownloadedCsv(
@@ -460,16 +464,19 @@ test.describe("9 Allowlist Ops, Bilingual NL, create_calculated_column & Kaggle 
 
 	test("@tier2 @upgraded T2-R4BENCH-02: Currency symbol parsing (₹399, ₹1,099) handles Indian rupee commas cleanly", async ({
 		page,
-	}) => {
+	}, testInfo) => {
 		await page.goto("/");
 		const amazonPath = await resolveKaggleCsv("amazon.csv");
-		await uploadLocalFile(page, amazonPath);
+		await uploadLocalFile(
+			page,
+			await writeAmazonProjection(amazonPath, testInfo),
+		);
 		await waitForProfileReady(page, 30_000);
 		await goToStage(page, 2);
 
 		await fillNlAndAnalyze(
 			page,
-			"Chuẩn hóa tiền tệ actual_price; chuẩn hóa tiền tệ discounted_price; tạo cột savings = actual_price - discounted_price",
+			"Chuẩn hóa tiền tệ actual_price INR; chuẩn hóa tiền tệ discounted_price INR; tạo cột savings = actual_price - discounted_price",
 		);
 		await page.getByTestId("nl-apply-all-btn").click();
 		await runPreviewApproveVerify(page, 30_000);
@@ -517,7 +524,8 @@ test.describe("9 Allowlist Ops, Bilingual NL, create_calculated_column & Kaggle 
 
 		await fillNlAndAnalyze(page, "Tạo cột tax = date * 0.1");
 		const chip = page
-			.getByRole("button", { name: /Order Date|Ship Date/i })
+			.getByTestId("unmatched-clause-banner")
+			.getByRole("button", { name: "Order Date", exact: true })
 			.first();
 		await expect(chip).toBeVisible();
 		await chip.click();
@@ -561,7 +569,9 @@ test.describe("9 Allowlist Ops, Bilingual NL, create_calculated_column & Kaggle 
 		await waitForProfileReady(page);
 		await goToStage(page, 2);
 
-		const priceAChip = page.getByRole("button", { name: "Price A" });
+		const priceAChip = page
+			.getByTestId("unmatched-clause-banner")
+			.getByRole("button", { name: "Price A", exact: true });
 		await expect(priceAChip).toBeVisible();
 		await priceAChip.click();
 		await page.getByTestId("nl-apply-all-btn").click();
@@ -706,19 +716,26 @@ test.describe("9 Allowlist Ops, Bilingual NL, create_calculated_column & Kaggle 
 		expect(csv.rows.slice(1).every((r) => r[ageIdx] !== "")).toBe(true);
 	});
 
-	test("@tier4 @upgraded K-03: amazon.csv (1,465 rows) INR currency parsing, savings = 700.00, category split, rating '|' flag, full 1,465 export", async ({
+	test("@tier4 @upgraded K-03: amazon.csv rejects the over-budget review field, projected 1,465 rows retain INR, category and rating", async ({
 		page,
-	}) => {
+	}, testInfo) => {
 		test.setTimeout(60_000);
 		await page.goto("/");
 		const amazonPath = await resolveKaggleCsv("amazon.csv");
 		await uploadLocalFile(page, amazonPath);
+		await expect(page.getByRole("status").first()).toContainText(
+			/RESOURCE_LIMIT|IMP04/,
+		);
+		await uploadLocalFile(
+			page,
+			await writeAmazonProjection(amazonPath, testInfo),
+		);
 		await waitForProfileReady(page, 30_000);
 		await goToStage(page, 2);
 
 		await fillNlAndAnalyze(
 			page,
-			"Chuẩn hóa tiền tệ actual_price; chuẩn hóa tiền tệ discounted_price; tạo cột savings = actual_price - discounted_price; tách category theo dấu |",
+			"Chuẩn hóa tiền tệ actual_price INR; chuẩn hóa tiền tệ discounted_price INR; tạo cột savings = actual_price - discounted_price; tách cột category theo dấu |",
 		);
 		await page.getByTestId("nl-apply-all-btn").click();
 		await page.getByTestId("btn-preview").click();
@@ -734,6 +751,13 @@ test.describe("9 Allowlist Ops, Bilingual NL, create_calculated_column & Kaggle 
 			await captureDownload(page, page.getByTestId("btn-export-csv")),
 		);
 		expect(csv.rows.length).toBe(1466);
+		const category = csv.rows[0]?.indexOf("category_part") ?? -1;
+		const rating = csv.rows[0]?.indexOf("rating") ?? -1;
+		expect(category).toBeGreaterThan(-1);
+		expect(csv.rows[1]?.[category]).toBe(
+			csv.rows[1]?.[csv.rows[0]?.indexOf("category") ?? -1]?.split("|")[0],
+		);
+		expect(csv.rows.some((row) => row[rating] === "|")).toBe(true);
 		const savIdx = csv.rows[0]?.indexOf("savings") ?? -1;
 		expect(Number(csv.rows[1]?.[savIdx])).toBeCloseTo(700, 2);
 	});
@@ -853,6 +877,7 @@ test.describe("9 Allowlist Ops, Bilingual NL, create_calculated_column & Kaggle 
 		expect(csv.rows.length).toBe(103_887);
 		const perIdx = csv.rows[0]?.indexOf("per_installment") ?? -1;
 		expect(Number(csv.rows[1]?.[perIdx])).toBeCloseTo(12.42, 2);
+		expect(csv.rows[5]?.[perIdx]).toBe("64.23");
 		const calcErrCount = csv.rows
 			.slice(1)
 			.filter((r) => r[perIdx] === "#CALC!").length;
@@ -878,9 +903,24 @@ test.describe("9 Allowlist Ops, Bilingual NL, create_calculated_column & Kaggle 
 		await expect(page.getByTestId("verified-row-count")).toHaveText("87395");
 
 		await goToStage(page, 2);
-		await page.getByTestId("open-ndv-btn").click();
-		await page.getByTestId("ndv-tab-rejected").click();
+		await page.getByRole("button", { name: /31,994 rejected/ }).click();
 		await expect(page.getByTestId("ndv-rejected-panel")).toBeVisible();
+		const rejected = await readDownloadedCsv(
+			await captureDownload(page, page.getByTestId("ndv-export-rejected-csv")),
+		);
+		expect(rejected.rows[0]?.slice(0, 2)).toEqual(["rid", "reason"]);
+		expect(rejected.rows.length - 1).toBe(31_994);
+		const rids = rejected.rows.slice(1).map((row) => Number(row[0]));
+		expect(rids.every((rid, i) => i === 0 || rid > (rids[i - 1] ?? 0))).toBe(
+			true,
+		);
+		expect(rejected.rows[1]?.[1]).toBe("duplicate_removed");
+		await page.getByTestId("ndv-close-btn").click();
+		await goToStage(page, 4);
+		const clean = await readDownloadedCsv(
+			await captureDownload(page, page.getByTestId("btn-export-csv")),
+		);
+		expect(clean.rows.length - 1).toBe(87_395);
 	});
 
 	test("@tier4 @upgraded K-10 (NL-06): healthcare_dataset.csv (55,500 rows, DuckDB) Title Case, dedup 534->54,966, Billing Amount>=0->54,860 full export", async ({

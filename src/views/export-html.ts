@@ -110,7 +110,7 @@ export function exportVerifiedHtml(
 
   <section class="meta">
     <div class="card"><strong>Input Rows</strong><div>${manifest.inputRowCount}</div></div>
-    <div class="card"><strong>Verified Rows (Full Export)</strong><div>${manifest.verifiedRowCount}</div></div>
+    <div class="card"><strong>Verified Rows (Full Export)</strong><div>${manifest.verifiedRowCount.toLocaleString("en-US")}</div></div>
     <div class="card"><strong>Raw Health Score</strong><div>${rawScore}%</div></div>
     <div class="card"><strong>After Health Score (Retained)</strong><div>${afterScore}%</div></div>
   </section>
@@ -121,8 +121,8 @@ export function exportVerifiedHtml(
     <tbody>${stepRows || '<tr><td colspan="7">Identity plan (0 steps)</td></tr>'}</tbody>
   </table>
 
-  <h2>Verified Sample Preview (${sampleRows.length} / ${manifest.verifiedRowCount} rows)</h2>
-  <p class="note">This HTML report displays a bounded sample. Use CSV or XLSX export for all ${manifest.verifiedRowCount} verified rows.</p>
+  <h2>Verified Sample Preview (${sampleRows.length.toLocaleString("en-US")} / ${manifest.verifiedRowCount.toLocaleString("en-US")} rows)</h2>
+  <p class="note">This HTML report displays a bounded sample. Use CSV or XLSX export for all ${manifest.verifiedRowCount.toLocaleString("en-US")} verified rows.</p>
   <table>
     <thead><tr><th>rid</th>${headerCells}</tr></thead>
     <tbody>${bodyRows}</tbody>

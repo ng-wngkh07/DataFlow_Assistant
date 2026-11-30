@@ -40,10 +40,10 @@ export async function createLocalDuckDbRuntime(): Promise<DuckDbRuntime> {
 		);
 	}
 
-	const worker = new Worker(selected.mainWorker);
+	const worker = new Worker(new URL(selected.mainWorker, self.location.origin));
 	const logger = new duckdb.VoidLogger();
 	const db = new duckdb.AsyncDuckDB(logger, worker);
-	await db.instantiate(selected.mainModule);
+	await db.instantiate(new URL(selected.mainModule, self.location.origin).href);
 	await db.open({
 		path: ":memory:",
 		query: {

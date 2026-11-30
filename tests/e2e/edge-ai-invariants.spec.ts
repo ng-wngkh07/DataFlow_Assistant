@@ -369,7 +369,10 @@ test.describe("Analytics Dashboard, Local Recipes & Privacy-Safe Edge AI (DF-R07
 			.click();
 
 		await expect
-			.poll(() => guards.apiCalls.filter((c) => c.url.includes("/api/suggest")).length)
+			.poll(
+				() =>
+					guards.apiCalls.filter((c) => c.url.includes("/api/suggest")).length,
+			)
 			.toBe(1);
 		const suggestCall = guards.apiCalls.find((c) =>
 			c.url.includes("/api/suggest"),
@@ -517,7 +520,7 @@ test.describe("Analytics Dashboard, Local Recipes & Privacy-Safe Edge AI (DF-R07
 		await waitForProfileReady(page);
 		await goToStage(page, 2);
 		await page.getByTestId("left-tab-tools").click();
-		await expect(page.getByText(/NUM10/i)).toBeVisible();
+		await expect(page.getByText(/NUM10 \(n=/i)).toBeVisible();
 		await expect(
 			page.getByRole("radio", { name: /Tukey IQR/i }),
 		).toBeDisabled();
@@ -689,6 +692,7 @@ test.describe("Analytics Dashboard, Local Recipes & Privacy-Safe Edge AI (DF-R07
 	test("@tier2 @upgraded T2-DFR10-01: Cache-before-rate-limit serves repeat identical canonical digest without hitting /api/plan quota", async ({
 		page,
 	}) => {
+		await page.goto("/");
 		const planDto = {
 			version: 1,
 			language: "vi",
@@ -699,7 +703,10 @@ test.describe("Analytics Dashboard, Local Recipes & Privacy-Safe Edge AI (DF-R07
 			],
 			bindings: { target: "p1" },
 		};
-		const res1 = await page.request.post("/api/plan", { data: planDto });
+		const res1 = await page.request.post("/api/plan", {
+			headers: { Origin: new URL(page.url()).origin },
+			data: planDto,
+		});
 		expect([200, 503]).toContain(res1.status());
 		const body1 = (await res1.json()) as {
 			code?: string;
@@ -710,7 +717,10 @@ test.describe("Analytics Dashboard, Local Recipes & Privacy-Safe Edge AI (DF-R07
 		if (res1.status() === 200) {
 			expect(["primary", "fallback"]).toContain(body1.origin);
 			for (let i = 0; i < 6; i++) {
-				const repeat = await page.request.post("/api/plan", { data: planDto });
+				const repeat = await page.request.post("/api/plan", {
+					headers: { Origin: new URL(page.url()).origin },
+					data: planDto,
+				});
 				expect(repeat.status()).toBe(200);
 				const repBody = (await repeat.json()) as {
 					proposalId?: string;
@@ -721,7 +731,10 @@ test.describe("Analytics Dashboard, Local Recipes & Privacy-Safe Edge AI (DF-R07
 			}
 		} else {
 			expect(body1.code).toBe("AI_UNAVAILABLE");
-			const res2 = await page.request.post("/api/plan", { data: planDto });
+			const res2 = await page.request.post("/api/plan", {
+				headers: { Origin: new URL(page.url()).origin },
+				data: planDto,
+			});
 			expect(res2.status()).toBe(503);
 			expect(((await res2.json()) as { code?: string }).code).toBe(
 				"AI_UNAVAILABLE",
@@ -877,7 +890,9 @@ test.describe("Analytics Dashboard, Local Recipes & Privacy-Safe Edge AI (DF-R07
 	test("@tier2 @upgraded T2-DFR10-06: Suggest PLAN_CHANGE branch validates recommendations strictly against p1..p40 aliases", async ({
 		page,
 	}) => {
+		await page.goto("/");
 		const badAliasRes = await page.request.post("/api/suggest", {
+			headers: { Origin: new URL(page.url()).origin },
 			data: {
 				version: 1,
 				language: "vi",
@@ -894,6 +909,7 @@ test.describe("Analytics Dashboard, Local Recipes & Privacy-Safe Edge AI (DF-R07
 		);
 
 		const extraFieldRes = await page.request.post("/api/suggest", {
+			headers: { Origin: new URL(page.url()).origin },
 			data: {
 				version: 1,
 				language: "vi",
@@ -908,6 +924,7 @@ test.describe("Analytics Dashboard, Local Recipes & Privacy-Safe Edge AI (DF-R07
 		expect(extraFieldRes.status()).toBe(400);
 
 		const validRes = await page.request.post("/api/suggest", {
+			headers: { Origin: new URL(page.url()).origin },
 			data: {
 				version: 1,
 				language: "vi",

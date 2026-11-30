@@ -8,6 +8,8 @@
 	--bg-elevated: #ffffff;
 	--bg-muted: #f8fafc;
 	--bg-subtle-hover: #e2e8f0;
+	--bg-row-hover: var(--bg-subtle-hover);
+	--motion-fast: 150ms;
 	--border-subtle: #cbd5e1;
 	--border-strong: #94a3b8;
 	--text-primary: #0f172a;
@@ -39,6 +41,7 @@
 	--bg-elevated: #162033;
 	--bg-muted: #1e293b;
 	--bg-subtle-hover: #273549;
+	--bg-row-hover: var(--bg-subtle-hover);
 	--border-subtle: #283548;
 	--border-strong: #475569;
 	--text-primary: #f8fafc;
@@ -141,4 +144,20 @@ body {
 	transition:
 		stroke 0.15s ease,
 		opacity 0.18s ease;
+}
+
+.df-grid-row:hover {
+	background-color: var(--bg-row-hover);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	*,
+	*::before,
+	*::after {
+		/* biome-ignore lint/complexity/noImportantStyles: User preference overrides component-level motion. */
+		animation-duration: 0.01ms !important;
+		/* biome-ignore lint/complexity/noImportantStyles: User preference overrides component-level motion. */
+		transition-duration: 0.01ms !important;
+		scroll-behavior: auto;
+	}
 }
