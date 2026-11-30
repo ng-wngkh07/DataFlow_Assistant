@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import type { AiSuggestOutlierResponseSchema } from "../../domain/ai-responses.ts";
-import type { BusinessOperation } from "../../domain/plan.ts";
+import type { BusinessOperation, PlanStep } from "../../domain/plan.ts";
 import type { Locale } from "../i18n.ts";
 
 type OutlierMethod = z.infer<
@@ -16,6 +16,7 @@ export type AiSuggestionResult = { origin: "primary" | "fallback" } & (
 				column: string;
 				columnAlias: string;
 				reasonCode: string;
+				draftStep: PlanStep | null;
 			}[];
 			clarifications: string[];
 	  }
@@ -58,9 +59,15 @@ const methods: Record<OutlierMethod, Record<Locale, string>> = {
 export function AiSuggestionResultCard({
 	result,
 	locale,
+	draftActions,
 }: {
 	result: AiSuggestionResult;
 	locale: Locale;
+	draftActions?: {
+		steps: readonly PlanStep[];
+		disabled: boolean;
+		onAdd: (step: PlanStep) => void;
+	};
 }) {
 	const vi = locale === "vi";
 	const title =
@@ -90,25 +97,65 @@ export function AiSuggestionResultCard({
 					) : (
 						<ol className="list-decimal space-y-2 pl-5">
 							{result.suggestions.map(
-								({ op, column, columnAlias, reasonCode }, index) => (
-									<li
-										// biome-ignore lint/suspicious/noArrayIndexKey: Immutable response order distinguishes repeated suggestions.
-										key={`${result.proposalId}:${op}:${columnAlias}:${reasonCode}:${index}`}
-										data-testid="ai-plan-suggestion"
-										data-operation={op}
-										className="break-words"
-									>
-										<strong>{operations[op][locale]}</strong>
-										{" · "}
-										<span data-testid="ai-column">{column}</span>
-										<div
-											data-testid="ai-reason"
-											style={{ color: "var(--text-secondary)" }}
+								({ op, column, columnAlias, reasonCode, draftStep }, index) => {
+									const added = draftActions?.steps.some(
+										(step) => step.id === draftStep?.id,
+									);
+									return (
+										<li
+											// biome-ignore lint/suspicious/noArrayIndexKey: Immutable response order distinguishes repeated suggestions.
+											key={`${result.proposalId}:${op}:${columnAlias}:${reasonCode}:${index}`}
+											data-testid="ai-plan-suggestion"
+											data-operation={op}
+											className="break-words"
 										>
-											{reasonCode}
-										</div>
-									</li>
-								),
+											<strong>{operations[op][locale]}</strong>
+											{" · "}
+											<span data-testid="ai-column">{column}</span>
+											<div
+												data-testid="ai-reason"
+												style={{ color: "var(--text-secondary)" }}
+											>
+												{reasonCode}
+											</div>
+											{draftStep && draftActions ? (
+												<div className="mt-1 flex flex-wrap items-center gap-1.5">
+													<button
+														type="button"
+														className="df-btn-secondary rounded-md px-2 py-1 font-semibold disabled:opacity-60"
+														disabled={added || draftActions.disabled}
+														onClick={() => draftActions.onAdd(draftStep)}
+													>
+														{added
+															? vi
+																? "Đã thêm"
+																: "Added"
+															: vi
+																? "Thêm vào bản nháp"
+																: "Add to draft"}
+													</button>
+													{!draftStep.enabled && (
+														<span style={{ color: "var(--text-secondary)" }}>
+															{vi
+																? "Cấu hình trước khi bật"
+																: "Configure before enabling"}
+														</span>
+													)}
+												</div>
+											) : (
+												<p style={{ color: "var(--text-secondary)" }}>
+													{op === "load_data"
+														? vi
+															? "Dữ liệu đã được nạp"
+															: "Data is already loaded"
+														: vi
+															? "Cần thêm thông tin về kiểu đích"
+															: "Target type details needed"}
+												</p>
+											)}
+										</li>
+									);
+								},
 							)}
 						</ol>
 					)}

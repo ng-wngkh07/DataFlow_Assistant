@@ -16,18 +16,19 @@ import {
 	Zap,
 } from "lucide-react";
 import { useState } from "react";
-import type {
-	ApprovalGrant,
-	ColumnDescriptor,
-	OutlierSummary,
-	PlanStep,
-	PolicySnapshot,
-	PreviewReport,
-	PreviewRowSample,
-	ProfileReport,
-	SnapshotDescriptor,
-	UnknownPolicy,
-	VerifiedRunManifest,
+import {
+	type ApprovalGrant,
+	BUDGET_LIMITS,
+	type ColumnDescriptor,
+	type OutlierSummary,
+	type PlanStep,
+	type PolicySnapshot,
+	type PreviewReport,
+	type PreviewRowSample,
+	type ProfileReport,
+	type SnapshotDescriptor,
+	type UnknownPolicy,
+	type VerifiedRunManifest,
 } from "../../domain/index.ts";
 import type { Recipe } from "../../storage/recipes.ts";
 import { type Locale, t } from "../i18n.ts";
@@ -69,6 +70,7 @@ interface PlanStageProps {
 	numericColumns: readonly ColumnDescriptor[];
 	selectedOutlierColId: string;
 	aiSuggestion: AiSuggestionResult | null;
+	onAddAiStep: (step: PlanStep) => void;
 	outlierData: {
 		columnId: string;
 		columnLabel: string;
@@ -241,6 +243,7 @@ export function PlanStage({
 	numericColumns,
 	selectedOutlierColId,
 	aiSuggestion,
+	onAddAiStep,
 	outlierData,
 	onSelectStep,
 	onInspectNode,
@@ -629,7 +632,16 @@ export function PlanStage({
 					</div>
 
 					{leftTab === "advisor" && aiSuggestion?.kind === "plan" && (
-						<AiSuggestionResultCard result={aiSuggestion} locale={locale} />
+						<AiSuggestionResultCard
+							result={aiSuggestion}
+							locale={locale}
+							draftActions={{
+								steps: planSteps,
+								disabled:
+									busy || planSteps.length >= BUDGET_LIMITS.maxPlanSteps,
+								onAdd: onAddAiStep,
+							}}
+						/>
 					)}
 
 					{leftTab === "advisor" && (
