@@ -4,8 +4,12 @@ Nhận mục đích VI/EN, binding, policy chia sẻ và scope đang làm việc
 
 ## 1. Gợi ý tại máy
 
-1. Chuẩn hóa intent chip, menu, recipe hoặc câu VI/EN thành enum mục tiêu và binding. Prompt nguyên văn chỉ xử lý tại máy. Khi nhiều cột phù hợp hoặc câu hỏi không chuyển được sang tập mục tiêu, hiện lựa chọn scope, loại thao tác hoặc chuyển sang editor.
-2. Dùng role và lineage state để kiểm tiền đề khi kéo, bật/tắt hoặc sửa node. Chỉ tính lại preview theo phụ thuộc bị ảnh hưởng. Các alternatives typed còn hợp lệ có thể được giữ từ lần PLAN đã đồng ý. Thao tác editor tự động dùng 0 gateway.
+1. Quy trình NL cục bộ 4 bước (`src/domain/local-advisor.ts`, 0-token):
+   - **Stage-1 NL Goal Bar:** Tiếp nhận mục tiêu VI/EN tùy chọn ngay tại `ImportStage`, mang `goalText` xuyên suốt `IMPORT → PROFILE → DRAFT` để dựng sẵn bước nháp và chip giải quyết mơ hồ trong `PlanStage`.
+   - **Chặn Auto-Clean Hijack:** Phím tắt auto-clean (`dọn sạch toàn bộ`, `auto clean`, `clean all`) chỉ kích hoạt khi prompt **không** chứa động từ thao tác tường minh, biểu thức so sánh hay công thức `=`.
+   - **Predicate ghép & Từ đồng nghĩa song ngữ:** Giữ nguyên `and`/`và` bên trong điều kiện `filter_rows`; phân giải cột bằng chuẩn hóa bỏ dấu + từ điển đồng nghĩa VI↔EN (`tuổi↔age`, `giá/đơn giá↔price`, `số lượng↔quantity`, `doanh thu/tổng tiền↔total/amount/revenue/sales`, `ngày↔date`, `khu vực↔region/state/city`) + trùng khớp token; phân tích công thức bằng parser đệ quy `FormulaExprAst` ([kiểm tra công thức](formula-checking.md)).
+   - **Chip `DisambiguationItem[]` tường minh:** Khi một mệnh đề có `0` cột khớp hoặc `>= 2` ứng viên đồng hạng, phát `DisambiguationItem` (`{ clause, ambiguityType: "unresolved" | "ambiguous_column", candidates[] }`) thành chip cho người dùng chọn — **không** âm thầm chọn `columns[0]`.
+2. Dùng `Safe Formula Studio` (`/` `VarReferencePicker` kèm gợi ý giá trị mẫu, kiểm AST `< 5ms`, preview 5 dòng xanh/đỏ tại máy) và role/lineage state để kiểm tiền đề khi kéo, bật/tắt hoặc sửa node với `0` lượt gọi gateway. Các alternatives typed còn hợp lệ có thể giữ từ lần PLAN đã đồng ý.
 3. Với danh mục, group exact toàn cột trên scope tiền tố. Giữ tag phân biệt text `0` và number `0`. Chuẩn hóa NFC, trim, casing theo locale và tra alias versioned. Ambiguous/unmatched cần người dùng chọn. Dùng toàn bộ scope để hiện count và alias hiếm. Sau xác nhận tạo membership typed, chịu trần plan.
 
 ## 2. Adaptive coverage
@@ -16,7 +20,7 @@ Nhận mục đích VI/EN, binding, policy chia sẻ và scope đang làm việc
 
 ## 3. Tích hợp phản hồi
 
-- PLAN đầy đủ tạo đề xuất và alternatives. SUGGEST theo nút người dùng, gửi delta mục tiêu hoặc summary cho [ngoại lệ](outlier-advice.md). Không tự động bắn request khi chỉnh graph hay chạy engine.
+- Client điều phối trực tiếp `POST /api/plan` (suy ra `AiGoalEnum` từ prompt/chẩn đoán, hỗ trợ `formulaSpec` trên alias `p1..p40` và ánh xạ ngược qua `aliasToColumnId` cục bộ) và `POST /api/suggest` (`OUTLIER` & `PLAN_CHANGE`) từ Stage-2 Advisor (`Ask / Edit / Plan`) và `OutlierAdvisorPanel` sau `AiConsentModal` theo digest, trong tổng deadline `12s` (`GeminiProviderAdapter` → `GroqLlamaProviderAdapter`, cache-before-rate-limit, `0` retry khi `429`). Không tự động bắn request khi chỉnh graph hay chạy engine.
 - Kiểm scope request, generation, epoch, revision, digest, proposal version và alias map. Phản hồi stale hoặc hint thiếu quyền chuyển thành local fallback hoặc yêu cầu xác nhận. Đưa ứng viên hợp lệ vào draft, validate, preview và approve. Provider output không cấp quyền ghi.
-- Khi fetch/timeout/quota/schema lỗi, phân loại theo [workflow lỗi](error-handling.md). Đếm một lượt gateway trên dispatch và số phụ gọi ở edge. Retry do người dùng khởi tạo, xem và đồng ý cho đúng payload của lượt mới. Giữ bản nháp; không reset dataset.
-- Kiểm T11, T15, T16 và T20. Trước P4, làm việc với fixture an toàn và adapter test. Nghiệm thu triển khai qua gateway và đường offline thật.
+- Khi fetch/timeout/quota/schema lỗi (offline, `429`, `503`, `504`), phân loại theo [workflow lỗi](error-handling.md) và chuyển liền mạch về cố vấn cục bộ 0-token kèm badge `origin: "local_fallback"`. Đếm một lượt gateway trên dispatch và số phụ gọi ở edge. Retry do người dùng khởi tạo, xem và đồng ý cho đúng payload của lượt mới. Giữ bản nháp; không reset dataset.
+- Kiểm `T11`, `T15`, `T16`, `T20` và `NL-01`–`NL-10` qua gateway và đường offline thật.

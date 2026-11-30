@@ -1,0 +1,13 @@
+{
+  "name": "KNdataflow Validate on Save",
+  "version": "1.0.0",
+  "description": "Runs TypeScript typecheck, Biome lint, Dependency-Cruiser boundary check, and Vitest unit/PBT tests after source changes.",
+  "when": {
+    "type": "fileEdited",
+    "patterns": ["src/**/*.ts", "src/**/*.tsx", "tests/**/*.ts"]
+  },
+  "then": {
+    "type": "askAgent",
+    "prompt": "Run `npm run validate` and ensure typecheck, Biome lint, dependency-cruiser (0 violations), and all Vitest/PBT tests pass."
+  }
+}

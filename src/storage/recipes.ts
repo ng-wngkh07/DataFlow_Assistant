@@ -1,0 +1,375 @@
+import { z } from "zod";
+import {
+	type ColumnDescriptor,
+	ColumnRoleSchema,
+	createFault,
+	type Fault,
+	type Plan,
+	type PlanStep,
+} from "../domain/index.ts";
+
+/**
+ * Versioned Recipe schema per docs/product/recipes.md (T10, T21).
+ * Never stores filenames, raw cell values, original column labels, PII, prompts, or API keys.
+ */
+export const RecipeStepTemplateSchema = z
+	.object({
+		stepId: z.string().min(1).max(64),
+		op: z.string().min(1).max(64),
+		slotRole: ColumnRoleSchema.optional(),
+		secondarySlotRole: ColumnRoleSchema.optional(),
+		config: z.record(z.string(), z.unknown()),
+	})
+	.strict();
+
+export const RecipeSchema = z
+	.object({
+		schemaVersion: z.literal(1),
+		recipeId: z.string().min(1).max(64),
+		name: z.string().min(1).max(128),
+		createdAtIso: z.string().min(1).max(64),
+		steps: z.array(RecipeStepTemplateSchema).max(32),
+	})
+	.strict();
+
+export type Recipe = z.infer<typeof RecipeSchema>;
+export type RecipeStepTemplate = z.infer<typeof RecipeStepTemplateSchema>;
+
+export interface RecipeRebindDecision {
+	stepId: string;
+	slotRole: string;
+	candidateColumnIds: string[];
+}
+
+export interface RecipeRebindResult {
+	plan: Plan;
+	ambiguousDecisions: RecipeRebindDecision[];
+	missingSlots: string[];
+}
+
+/**
+ * Extracts a privacy-safe Recipe from a normalized Plan by replacing concrete column IDs
+ * with role slots and stripping source-bound values.
+ */
+export function extractRecipeFromPlan(
+	plan: Plan,
+	columns: readonly ColumnDescriptor[],
+	name: string,
+	recipeId = `rcp-${Date.now()}`,
+): Recipe {
+	const colById = new Map(columns.map((c) => [c.columnId, c]));
+
+	const steps: RecipeStepTemplate[] = plan.steps
+		.filter((s) => s.enabled !== false)
+		.map((step) => {
+			let slotRole: z.infer<typeof ColumnRoleSchema> | undefined;
+			const config: Record<string, unknown> = { op: step.op };
+
+			if (
+				step.op === "trim_and_case" ||
+				step.op === "normalize_date" ||
+				step.op === "parse_currency" ||
+				step.op === "fill_missing"
+			) {
+				slotRole = colById.get(step.columnId)?.inferredRole ?? "unknown";
+				if (step.op === "trim_and_case") {
+					config.nfc = step.nfc;
+					config.trim = step.trim;
+					config.collapseSpaces = step.collapseSpaces;
+					config.casing = step.casing;
+					config.locale = step.locale;
+				} else if (step.op === "normalize_date") {
+					config.inputFormat = step.inputFormat;
+				} else if (step.op === "parse_currency") {
+					config.locale = step.locale;
+					config.currency = step.currency;
+					config.scale = step.scale;
+					config.rounding = step.rounding;
+				} else if (step.op === "fill_missing") {
+					config.sourceKind = step.source.kind;
+					if (step.source.kind === "statistic") {
+						config.stat = step.source.stat;
+						config.scale = step.source.scale;
+					}
+				}
+			} else if (step.op === "deduplicate") {
+				config.mode = step.mode;
+				if (step.mode === "key" && step.columnIds?.[0]) {
+					slotRole = colById.get(step.columnIds[0])?.inferredRole ?? "id";
+				}
+			}
+
+			return {
+				stepId: step.id,
+				op: step.op,
+				...(slotRole ? { slotRole } : {}),
+				config,
+			};
+		});
+
+	return {
+		schemaVersion: 1,
+		recipeId,
+		name: name.slice(0, 128),
+		createdAtIso: new Date().toISOString(),
+		steps,
+	};
+}
+
+/**
+ * Rebinds a saved Recipe onto a new dataset's columns using role/type matching (never carrying old cN blindly).
+ */
+export function rebindRecipeToColumns(
+	recipe: Recipe,
+	newColumns: readonly ColumnDescriptor[],
+	manualBindings: Record<string, string> = {},
+): RecipeRebindResult {
+	const steps: PlanStep[] = [];
+	const ambiguousDecisions: RecipeRebindDecision[] = [];
+	const missingSlots: string[] = [];
+
+	for (const tpl of recipe.steps) {
+		let targetColId = manualBindings[tpl.stepId];
+		if (!targetColId && tpl.slotRole) {
+			const candidates = newColumns.filter(
+				(c) => c.inferredRole === tpl.slotRole,
+			);
+			if (candidates.length === 1) {
+				targetColId = candidates[0]?.columnId;
+			} else if (candidates.length > 1) {
+				ambiguousDecisions.push({
+					stepId: tpl.stepId,
+					slotRole: tpl.slotRole,
+					candidateColumnIds: candidates.map((c) => c.columnId),
+				});
+				continue;
+			} else {
+				missingSlots.push(tpl.stepId);
+				continue;
+			}
+		}
+
+		if (tpl.op === "deduplicate") {
+			const mode =
+				tpl.config.mode === "key" && targetColId ? "key" : "whole_row";
+			steps.push({
+				id: tpl.stepId,
+				enabled: true,
+				op: "deduplicate",
+				mode,
+				...(mode === "key" && targetColId ? { columnIds: [targetColId] } : {}),
+				keep: "first_source",
+				incompleteKey: "keep",
+			});
+		} else if (tpl.op === "trim_and_case" && targetColId) {
+			steps.push({
+				id: tpl.stepId,
+				enabled: true,
+				op: "trim_and_case",
+				columnId: targetColId,
+				nfc: Boolean(tpl.config.nfc ?? true),
+				trim: Boolean(tpl.config.trim ?? true),
+				collapseSpaces: Boolean(tpl.config.collapseSpaces ?? false),
+				casing:
+					(tpl.config.casing as "none" | "lower" | "upper" | "title") ?? "none",
+				locale: (tpl.config.locale as "vi-VN" | "en-US") ?? "vi-VN",
+			});
+		} else if (tpl.op === "normalize_date" && targetColId) {
+			steps.push({
+				id: tpl.stepId,
+				enabled: true,
+				op: "normalize_date",
+				columnId: targetColId,
+				inputFormat:
+					(tpl.config.inputFormat as
+						| "ISO"
+						| "DMY"
+						| "MDY"
+						| "EXCEL_1900"
+						| "EXCEL_1904") ?? "DMY",
+				onInvalid: "keep_and_flag",
+			});
+		} else if (
+			tpl.op === "fill_missing" &&
+			targetColId &&
+			tpl.config.sourceKind === "statistic"
+		) {
+			steps.push({
+				id: tpl.stepId,
+				enabled: true,
+				op: "fill_missing",
+				columnId: targetColId,
+				source: {
+					kind: "statistic",
+					stat: (tpl.config.stat as "median" | "mean") ?? "median",
+					scale: Number(tpl.config.scale ?? 2),
+				},
+			});
+		}
+	}
+
+	return {
+		plan: { schemaVersion: 1, steps },
+		ambiguousDecisions,
+		missingSlots,
+	};
+}
+
+export interface RecipeStore {
+	mode: "indexeddb" | "memory_fallback";
+	list(): Promise<{ recipes: Recipe[]; warning?: Fault }>;
+	save(
+		recipe: Recipe,
+	): Promise<
+		| { ok: true; mode: "indexeddb" | "memory_fallback"; warning?: Fault }
+		| { ok: false; fault: Fault }
+	>;
+	remove(recipeId: string): Promise<void>;
+	parseImported(
+		raw: unknown,
+	): { ok: true; recipe: Recipe } | { ok: false; fault: Fault };
+}
+
+const DB_NAME = "kndataflow_recipes_v1";
+const STORE_NAME = "recipes";
+
+function openRecipesDb(): Promise<IDBDatabase> {
+	return new Promise((resolve, reject) => {
+		if (typeof indexedDB === "undefined") {
+			reject(new Error("INDEXEDDB_UNAVAILABLE"));
+			return;
+		}
+		const req = indexedDB.open(DB_NAME, 1);
+		req.onupgradeneeded = () => {
+			const db = req.result;
+			if (!db.objectStoreNames.contains(STORE_NAME)) {
+				db.createObjectStore(STORE_NAME, { keyPath: "recipeId" });
+			}
+		};
+		req.onsuccess = () => resolve(req.result);
+		req.onerror = () => reject(req.error ?? new Error("INDEXEDDB_OPEN_FAILED"));
+	});
+}
+
+/**
+ * Creates a RecipeStore backed by IndexedDB with automatic session-RAM fallback
+ * when IndexedDB is disabled/blocked (DF-R09, T10, T21).
+ */
+export function createRecipeStore(options?: {
+	forceStorageBlocked?: boolean;
+}): RecipeStore {
+	const memory = new Map<string, Recipe>();
+	let mode: "indexeddb" | "memory_fallback" =
+		options?.forceStorageBlocked || typeof indexedDB === "undefined"
+			? "memory_fallback"
+			: "indexeddb";
+
+	const storageUnavailableFault = () =>
+		createFault({
+			code: "STORAGE_UNAVAILABLE",
+			reason: "indexeddb_blocked_using_session_fallback",
+			phase: "STORAGE",
+		});
+
+	return {
+		get mode() {
+			return mode;
+		},
+
+		parseImported(raw: unknown) {
+			const parsed = RecipeSchema.safeParse(raw);
+			if (!parsed.success) {
+				return {
+					ok: false,
+					fault: createFault({
+						code: "RECIPE_INVALID",
+						reason: "recipe_schema_or_version_invalid",
+						phase: "STORAGE",
+						safeArgs: { issueCount: parsed.error.issues.length },
+					}),
+				};
+			}
+			return { ok: true, recipe: parsed.data };
+		},
+
+		async list() {
+			if (mode === "memory_fallback") {
+				return {
+					recipes: [...memory.values()],
+					warning: storageUnavailableFault(),
+				};
+			}
+			try {
+				const db = await openRecipesDb();
+				const rawList = await new Promise<unknown[]>((resolve, reject) => {
+					const tx = db.transaction(STORE_NAME, "readonly");
+					const req = tx.objectStore(STORE_NAME).getAll();
+					req.onsuccess = () => resolve(req.result as unknown[]);
+					req.onerror = () => reject(req.error);
+				});
+				db.close();
+				const valid: Recipe[] = [];
+				for (const item of rawList) {
+					const p = RecipeSchema.safeParse(item);
+					if (p.success) valid.push(p.data);
+				}
+				return { recipes: valid };
+			} catch {
+				mode = "memory_fallback";
+				return {
+					recipes: [...memory.values()],
+					warning: storageUnavailableFault(),
+				};
+			}
+		},
+
+		async save(recipe: Recipe) {
+			const parsed = RecipeSchema.safeParse(recipe);
+			if (!parsed.success) {
+				return {
+					ok: false,
+					fault: createFault({
+						code: "RECIPE_INVALID",
+						reason: "invalid_recipe_before_save",
+						phase: "STORAGE",
+					}),
+				};
+			}
+			memory.set(parsed.data.recipeId, parsed.data);
+			if (mode === "memory_fallback") {
+				return { ok: true, mode, warning: storageUnavailableFault() };
+			}
+			try {
+				const db = await openRecipesDb();
+				await new Promise<void>((resolve, reject) => {
+					const tx = db.transaction(STORE_NAME, "readwrite");
+					tx.objectStore(STORE_NAME).put(parsed.data);
+					tx.oncomplete = () => resolve();
+					tx.onerror = () => reject(tx.error);
+				});
+				db.close();
+				return { ok: true, mode: "indexeddb" };
+			} catch {
+				mode = "memory_fallback";
+				return { ok: true, mode, warning: storageUnavailableFault() };
+			}
+		},
+
+		async remove(recipeId: string) {
+			memory.delete(recipeId);
+			if (mode === "memory_fallback") return;
+			try {
+				const db = await openRecipesDb();
+				await new Promise<void>((resolve, reject) => {
+					const tx = db.transaction(STORE_NAME, "readwrite");
+					tx.objectStore(STORE_NAME).delete(recipeId);
+					tx.oncomplete = () => resolve();
+					tx.onerror = () => reject(tx.error);
+				});
+				db.close();
+			} catch {
+				mode = "memory_fallback";
+			}
+		},
+	};
+}

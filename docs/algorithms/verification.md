@@ -4,7 +4,7 @@ Nhận snapshot, plan/policy đã duyệt và readback của stage. Trả verifi
 
 ## 1. Bộ kiểm chứng tham chiếu
 
-Giữ logic tham chiếu độc lập với template thực thi. Cùng dùng nghĩa canonical và tham số đã duyệt. Đi từ snapshot theo thứ tự plan, tính ID dòng lẽ ra bị xóa, giá trị/kiểu được phép đổi, đích ghi, schema và thứ tự mong đợi. Dùng stream/projection theo ID nếu có thể. So snapshot chuyển dạng và từng kết quả quan sát ở stage đủ để gắn sai lệch đầu tiên với một bước. Dùng readback trước khi cấp quyền xuất.
+Giữ logic tham chiếu độc lập với template thực thi cho **cả hai** chế độ `canonical_memory` (`verifyStageReadback`) và `duckdb_columnar` (Independent Columnar Verifier, `blocking=true`, không bỏ qua đọc kiểm ở chế độ columnar). Cùng dùng nghĩa canonical và tham số đã duyệt. Đi từ `raw snapshot` / `raw_table` theo thứ tự plan, kiểm thứ tự schema & ID cột, số dòng & `_rid` đơn điệu duy nhất, **toàn bộ** các cột không thuộc quyền ghi (không chỉ cột ID), giá trị/kiểu được phép đổi, đích ghi và kiểm chứng độc lập trên các cột dẫn xuất trước khi phát hành `VerifiedRunManifest`. Dùng readback trước khi cấp quyền xuất.
 
 | Bất biến | Phép kiểm |
 |---|---|
@@ -15,12 +15,12 @@ Giữ logic tham chiếu độc lập với template thực thi. Cùng dùng ngh
 | Nhóm và tính toán | Tính lại khóa, thành viên hoặc số lượng và aggregate. Kiểm formula theo policy đánh giá bên dưới. |
 | Ngân sách | Hết ngân sách verifier là UNVERIFIABLE. Thiếu bằng chứng làm run chưa đủ điều kiện xuất. |
 
-Nếu sai, hủy stage, trả bước và mã bất biến đầu tiên thất bại cùng vị trí theo quyền. Có thể giữ run đã kiểm chứng trước đó của cùng revision. Khi đạt, công bố verified relation, manifest và audit. Báo cáo giữ chẩn đoán chưa giải quyết. Việc thực thi đúng policy đã duyệt và tính đúng nghiệp vụ là hai trạng thái riêng.
+**Staging giao dịch (`on_commit` / `on_rollback`):** Thực thi columnar ghi vào `stage_table` (giữ nguyên `working_table` và `raw_table`). Chỉ khi Independent Verifier (`blocking=true`) trả `OK` và `(generation, epoch, revision, draftSeq)` cùng token hủy còn hiệu lực, `on_commit` mới chạy nguyên tử `DROP TABLE IF EXISTS working_table; ALTER TABLE stage_table RENAME TO working_table;` và công bố `VerifiedRunManifest`. Nếu `VERIFY_FAILED`, `UNVERIFIABLE` hoặc `CANCELLED`, `on_rollback` xóa `stage_table`, giữ nguyên `working_table` đã kiểm chứng trước đó (nếu có) và trả bước + mã bất biến đầu tiên thất bại. Báo cáo giữ chẩn đoán chưa giải quyết. Việc thực thi đúng policy đã duyệt và tính đúng nghiệp vụ là hai trạng thái riêng.
 
-## 2. Phép đối chiếu cuối
+## 2. Phép đối chiếu cuối, Prefix Cache & Split-Quarantine
 
-1. Xây expected rowset, schema và thứ tự từ raw theo plan. Kiểm kết quả từng bước trước khi dọn intermediate. Với phép biến đổi cấp nhóm, đối chiếu lại key canonical, count và giá trị chỉ số từ dòng tham chiếu. Với công thức, dùng [workflow công thức](formula-checking.md).
-2. Đọc theo lô đã sắp rid; merge expected và observed để ghi rid mất, phát sinh hoặc trùng, đối chiếu metadata và mọi ô theo equality typed. So cột ngoài quyền ghi tích lũy trực tiếp với raw trên các rid còn lại. Cột được phép ghi vẫn so với expected. Readback thiếu dữ liệu hoặc hết budget là `UNVERIFIABLE`; sai cụ thể là `VERIFY_FAILED`.
-3. Khóa verified relation và gắn manifest đúng với relation vừa kiểm. Giữ thứ tự truy vấn bằng ORDER BY rid; thứ tự vật lý không là hợp đồng. Một run lỗi không có runId xuất hợp lệ. Giữ cảnh báo công thức hoặc nghiệp vụ còn lại trong kết quả hợp lệ.
+1. Xây expected rowset, schema và thứ tự từ raw theo plan. Kiểm kết quả từng bước trước khi dọn intermediate. **`CompoundCachePolicy` Prefix Checkpoints** khóa chặt theo `(generation, epoch, revision, policyDigest, prefixPlanDigest)`, bắt buộc thu hồi bởi `INVALIDATE_DRAFT` (ngay cả khi `planDigest` sau đó trùng lại), dọn sạch khi `RESET`, và **không bao giờ** bỏ qua bước readback của Verifier. Với phép biến đổi cấp nhóm, đối chiếu lại key canonical, count và giá trị chỉ số từ dòng tham chiếu. Với công thức, dùng [workflow công thức](formula-checking.md).
+2. Đọc theo lô đã sắp rid; merge expected và observed để ghi rid mất, phát sinh hoặc trùng, đối chiếu metadata và mọi ô theo equality typed. So toàn bộ cột ngoài quyền ghi tích lũy trực tiếp với raw trên các rid còn lại. Cột được phép ghi và cột dẫn xuất vẫn so với expected. Readback thiếu dữ liệu hoặc hết budget là `UNVERIFIABLE`; sai cụ thể là `VERIFY_FAILED`.
+3. **Split-Quarantine (`Rejected Rows`) bằng SQL Anti-Join:** Trong `duckdb_columnar`, tập dòng bị loại được tính chính xác qua `SELECT b.* FROM stage_before b LEFT JOIN stage_after a ON b._rid = a._rid WHERE a._rid IS NULL ORDER BY b._rid` (không lấy hiệu từ mẫu UI 1.000 dòng), trả `rejectedTotalCount`, mẫu preview `<= 1.000` dòng và nguồn xuất CSV đầy đủ có kiểm chứng. Khóa verified relation và gắn manifest đúng với relation vừa kiểm; thứ tự vật lý không là hợp đồng, luôn dùng `ORDER BY rid`. Một run lỗi không có `runId` xuất hợp lệ.
 
-Kiểm chốt bằng T07, T13, T14, T17 và DQ16.
+Kiểm chốt bằng `T07`, `T13`, `T14`, `T17`, `T19`, `T-K06`, `T-K07` và `DQ16`.

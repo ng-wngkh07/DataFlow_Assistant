@@ -4,10 +4,10 @@ Nhận approval gắn plan/policy, mở snapshot đúng revision. Trả verified
 
 ## 1. Thực thi trên stage
 
-1. Xác thực schema, binding, revision, digest, policy, quyền chạy và xác nhận nội dung 0 dòng khi cần. Tiêu thụ approval atomically khi RUN nhận việc. Gieo stage từ snapshot gốc. Cache preview không thay stage chạy thật.
-2. Lowering từng variant vào template cố định. Bind literal typed và ID nội bộ đã phân giải. Filter có ngữ nghĩa 3 trạng thái rõ. Tạo cột chỉ dùng đích mới được khai báo. Projection không ghi nhầm schema hoặc đổi thứ tự nguồn.
-3. Chạy đúng chuỗi đã duyệt. Giữ lineage, phạm vi ghi, rid mất/giữ, count chính xác và chẩn đoán theo bước. Dùng quan hệ làm việc vừa đủ và giải phóng stage trung gian khi bộ kiểm chứng không còn cần đọc. Chỉ gộp truy vấn khi vẫn quan sát được hiệu ứng của từng bước.
-4. Gửi tiến độ theo batch hoặc điểm kiểm có thể hủy. Engine hoặc budget lỗi thì giải phóng stage và gửi lỗi tương ứng. Mọi kết quả mang đúng jobId và revision.
+1. Xác thực schema, binding, revision, digest, policy, quyền chạy và xác nhận nội dung 0 dòng khi cần dưới `WorkerScheduler` thống nhất cho **cả hai** chế độ `canonical_memory` (`< 5 MiB` và `< 25.000` dòng) và `duckdb_columnar` (`>= 5 MiB` hoặc `>= 25.000` dòng). Tiêu thụ approval atomically khi RUN nhận việc. Gieo stage tạm (`stage_table`, giữ nguyên `working_table` và `raw_table`) từ snapshot gốc. Cache preview không thay stage chạy thật; prefix checkpoint (`CompoundCachePolicy`) khóa theo `(generation, epoch, revision, policyDigest, prefixPlanDigest)` bị dọn ngay khi `INVALIDATE_DRAFT`/`RESET`.
+2. Lowering từng variant vào template JS/DuckDB đồng nhất ngữ nghĩa (`derive_formula_check` `#CALC!`/`FX06`, làm tròn `scale`, `metric`, `check` chỉ đọc; `deduplicate` giữ NULL; `parse_currency` số kế toán `(1.000) -> -1000`; `aggregate_group` `${agg}_${measureColumnId}`). Bind literal typed và ID nội bộ đã phân giải. Filter có ngữ nghĩa 3 trạng thái rõ. Tạo cột chỉ dùng đích mới được khai báo. Projection không ghi nhầm schema hoặc đổi thứ tự nguồn.
+3. Chạy đúng chuỗi đã duyệt trên `stage_table`. Giữ lineage, phạm vi ghi, rid mất/giữ (`removedSampleRids`), count chính xác và chẩn đoán theo bước. Chỉ hoán đổi `on_commit` (`ALTER TABLE stage_table RENAME TO working_table`) sau khi Independent Verifier (`blocking=true`) trả `OK`; khi lỗi hoặc hủy thực hiện `on_rollback` để xóa `stage_table`.
+4. Gửi tiến độ theo batch hoặc điểm kiểm có thể hủy. Engine hoặc budget lỗi thì giải phóng stage và gửi lỗi tương ứng. Mọi kết quả mang đúng `jobId`, `generation`, `epoch` và `revision`.
 
 ## Vòng đời lưu trữ
 

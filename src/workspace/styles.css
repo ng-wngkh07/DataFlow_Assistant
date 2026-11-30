@@ -1,0 +1,144 @@
+@import "tailwindcss";
+
+/* 3-Layer Design Token Architecture (Primitive -> Semantic -> Component) */
+:root,
+[data-theme="daylight"] {
+	--bg-canvas: #f1f5f9;
+	--bg-surface: #ffffff;
+	--bg-elevated: #ffffff;
+	--bg-muted: #f8fafc;
+	--bg-subtle-hover: #e2e8f0;
+	--border-subtle: #cbd5e1;
+	--border-strong: #94a3b8;
+	--text-primary: #0f172a;
+	--text-secondary: #475569;
+	--text-muted: #64748b;
+	--accent-primary: #2563eb;
+	--accent-hover: #1d4ed8;
+	--accent-soft: #dbeafe;
+	--accent-contrast: #ffffff;
+	--status-ok: #15803d;
+	--status-ok-bg: #dcfce7;
+	--status-warn: #b45309;
+	--status-warn-bg: #fef3c7;
+	--status-err: #b91c1c;
+	--status-err-bg: #fee2e2;
+	--diff-mod-bg: #ecfdf5;
+	--diff-flag-bg: #fffbeb;
+	--diff-new-bg: #eff6ff;
+	--shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+	--shadow-md:
+		0 6px 18px rgba(15, 23, 42, 0.1), 0 2px 6px rgba(15, 23, 42, 0.06);
+	--shadow-card:
+		0 1px 3px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+[data-theme="exorcist"] {
+	--bg-canvas: #070b14;
+	--bg-surface: #0f172a;
+	--bg-elevated: #162033;
+	--bg-muted: #1e293b;
+	--bg-subtle-hover: #273549;
+	--border-subtle: #283548;
+	--border-strong: #475569;
+	--text-primary: #f8fafc;
+	--text-secondary: #cbd5e1;
+	--text-muted: #94a3b8;
+	--accent-primary: #10b981;
+	--accent-hover: #059669;
+	--accent-soft: rgba(16, 185, 129, 0.16);
+	--accent-contrast: #022c22;
+	--status-ok: #34d399;
+	--status-ok-bg: rgba(16, 185, 129, 0.14);
+	--status-warn: #fbbf24;
+	--status-warn-bg: rgba(245, 158, 11, 0.16);
+	--status-err: #f87171;
+	--status-err-bg: rgba(239, 68, 68, 0.16);
+	--diff-mod-bg: rgba(16, 185, 129, 0.14);
+	--diff-flag-bg: rgba(245, 158, 11, 0.16);
+	--diff-new-bg: rgba(59, 130, 246, 0.16);
+	--shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.32);
+	--shadow-md: 0 8px 24px rgba(0, 0, 0, 0.5);
+	--shadow-card: 0 4px 16px rgba(0, 0, 0, 0.38);
+}
+
+body {
+	margin: 0;
+	background-color: var(--bg-canvas);
+	color: var(--text-primary);
+	font-family:
+		system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+	-webkit-font-smoothing: antialiased;
+}
+
+.df-card {
+	background-color: var(--bg-surface);
+	border: 1px solid var(--border-subtle);
+	border-radius: 12px;
+	box-shadow: var(--shadow-card);
+}
+
+.df-btn-primary {
+	background-color: var(--accent-primary);
+	color: var(--accent-contrast);
+	border: 1px solid var(--accent-primary);
+	transition:
+		opacity 0.15s ease,
+		transform 0.1s ease;
+}
+.df-btn-primary:disabled {
+	opacity: 0.45;
+	cursor: not-allowed;
+}
+.df-btn-primary:hover:not(:disabled) {
+	background-color: var(--accent-hover);
+}
+
+.df-btn-secondary {
+	background-color: var(--bg-surface);
+	color: var(--text-primary);
+	border: 1px solid var(--border-subtle);
+	transition: background-color 0.15s ease;
+}
+.df-btn-secondary:disabled {
+	opacity: 0.45;
+	cursor: not-allowed;
+}
+.df-btn-secondary:hover:not(:disabled) {
+	background-color: var(--bg-subtle-hover);
+}
+
+*:focus-visible {
+	outline: 2px solid var(--accent-primary);
+	outline-offset: 2px;
+}
+
+/* React Flow & KNIME/n8n Visual Studio theme bridge */
+.df-flow-node {
+	transition:
+		transform 0.14s ease,
+		box-shadow 0.14s ease,
+		opacity 0.18s ease,
+		border-color 0.15s ease;
+}
+.df-flow-node:hover {
+	transform: translateY(-1px);
+	box-shadow: var(--shadow-md);
+}
+.react-flow__controls button {
+	background: var(--bg-surface);
+	color: var(--text-primary);
+	border-color: var(--border-subtle);
+}
+.react-flow__controls button:hover {
+	background: var(--bg-subtle-hover);
+}
+.react-flow__minimap-mask {
+	fill: var(--bg-canvas);
+	fill-opacity: 0.65;
+}
+.react-flow__edge-path {
+	transition:
+		stroke 0.15s ease,
+		opacity 0.18s ease;
+}

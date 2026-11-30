@@ -1,0 +1,234 @@
+import { type CsvImportOptions, importCsvBytes } from "../adapters/csv.ts";
+import { importJsonBytes, type JsonImportOptions } from "../adapters/json.ts";
+import { importXlsxBytes, type XlsxImportOptions } from "../adapters/xlsx.ts";
+import { executePlanStep, type StageState } from "../compiler/transforms.ts";
+import {
+	createFault,
+	type Plan,
+	type PolicySnapshot,
+	type SnapshotTable,
+	type StepEffectSummary,
+} from "../domain/index.ts";
+import {
+	buildPreviewReport,
+	validateAndNormalizePlan,
+} from "../planner/planner.ts";
+import { profileSnapshot } from "../profiler/profile.ts";
+import { verifyStageReadback } from "../verifier/verifier.ts";
+import {
+	buildDashboardSeries,
+	type ChartFamily,
+	type ViewFilterSpec,
+} from "../views/dashboard/series.ts";
+import { exportVerifiedCsv } from "../views/export-csv.ts";
+import { exportVerifiedHtml } from "../views/export-html.ts";
+import { exportVerifiedXlsx } from "../views/export-xlsx.ts";
+import { WorkerScheduler } from "./scheduler.ts";
+
+/**
+ * Creates a fully wired WorkerScheduler connecting all adapters, profiler, planner,
+ * compiler, independent verifier, dashboard views, and CSV/XLSX/HTML exporters.
+ */
+export function createDataFlowScheduler(options?: {
+	generation?: number;
+	now?: () => number;
+}): WorkerScheduler {
+	let runSeq = 0;
+
+	return new WorkerScheduler({
+		generation: options?.generation ?? 1,
+		now: options?.now,
+		hooks: {
+			async onImport(payload, token) {
+				const format = String(payload.format ?? "csv");
+				const bytes = payload.bytes as Uint8Array;
+				const workspace = { generation: token.generation, epoch: token.epoch };
+
+				if (format === "csv") {
+					const res = importCsvBytes(
+						bytes,
+						(payload.options as CsvImportOptions) ?? {},
+						workspace,
+					);
+					if (res.kind === "ok") return { kind: "ok", snapshot: res.snapshot };
+					if (res.kind === "needs_input") {
+						return {
+							kind: "needs_input",
+							data: { fault: res.fault, candidates: res.candidates },
+						};
+					}
+					return { kind: "error", fault: res.fault };
+				}
+
+				if (format === "xlsx") {
+					const res = importXlsxBytes(
+						bytes,
+						(payload.options as XlsxImportOptions) ?? {},
+						workspace,
+					);
+					if (res.kind === "ok") return { kind: "ok", snapshot: res.snapshot };
+					if (res.kind === "needs_input") {
+						return {
+							kind: "needs_input",
+							data: { fault: res.fault, availableSheets: res.availableSheets },
+						};
+					}
+					return { kind: "error", fault: res.fault };
+				}
+
+				if (format === "json") {
+					const res = importJsonBytes(
+						bytes,
+						(payload.options as JsonImportOptions) ?? {},
+						workspace,
+					);
+					if (res.kind === "ok") return { kind: "ok", snapshot: res.snapshot };
+					if (res.kind === "needs_input") {
+						return {
+							kind: "needs_input",
+							data: { fault: res.fault, candidateTables: res.candidateTables },
+						};
+					}
+					return { kind: "error", fault: res.fault };
+				}
+
+				return {
+					kind: "error",
+					fault: createFault({
+						code: "INPUT_UNSUPPORTED",
+						family: "IMP01",
+						reason: "unsupported_format",
+						phase: "IMPORT",
+						safeArgs: { format },
+					}),
+				};
+			},
+
+			async onProfile(snapshot: SnapshotTable, policy: PolicySnapshot) {
+				return profileSnapshot(snapshot, policy);
+			},
+
+			async onPreview(
+				snapshot: SnapshotTable,
+				plan: Plan,
+				policy: PolicySnapshot,
+				draftSeq: number,
+			) {
+				const res = buildPreviewReport(snapshot, plan, policy, draftSeq);
+				if (!res.ok) {
+					throw res.fault;
+				}
+				return res.report;
+			},
+
+			async onRun(snapshot, plan, policy, grant, token) {
+				const validated = validateAndNormalizePlan(
+					plan,
+					snapshot.descriptor.columns,
+					policy,
+				);
+				if (!validated.ok) return { kind: "error", fault: validated.fault };
+
+				let state: StageState = {
+					columns: snapshot.descriptor.columns.map((c) => ({ ...c })),
+					rows: snapshot.rows,
+					aggregateViews: {},
+				};
+				const stepEffects: StepEffectSummary[] = [];
+
+				for (const step of validated.normalized.activeSteps) {
+					if (token.cancelled) {
+						return {
+							kind: "error",
+							fault: createFault({
+								code: "CANCELLED",
+								reason: "cancelled_during_stage_execution",
+								phase: "RUN",
+							}),
+						};
+					}
+					const res = executePlanStep(state, step, policy);
+					state = res.nextState;
+					stepEffects.push(res.effect);
+				}
+
+				runSeq += 1;
+				const runId = `run-${token.generation}-${token.epoch}-${runSeq}`;
+				const verified = verifyStageReadback(
+					snapshot,
+					plan,
+					policy,
+					grant,
+					{
+						columns: state.columns,
+						rows: state.rows,
+						aggregateViews: state.aggregateViews,
+						stepEffects,
+					},
+					runId,
+				);
+
+				if (!verified.ok) {
+					return { kind: "error", fault: verified.fault };
+				}
+
+				return {
+					kind: "ok",
+					run: {
+						manifest: verified.manifest,
+						rows: verified.rows,
+						aggregateViews: verified.aggregateViews,
+					},
+				};
+			},
+
+			async onExport(run, format, options) {
+				if (format === "csv") {
+					const res = exportVerifiedCsv(run.manifest, run.rows, {
+						formulaEscape: options.formulaEscape !== false,
+					});
+					if (!res.ok) return { kind: "error", fault: res.fault };
+					return { kind: "ok", data: { ...res.artifact } };
+				}
+				if (format === "xlsx") {
+					const res = exportVerifiedXlsx(run.manifest, run.rows);
+					if (!res.ok) return { kind: "error", fault: res.fault };
+					return { kind: "ok", data: { ...res.artifact } };
+				}
+				const res = exportVerifiedHtml(run.manifest, run.rows);
+				return { kind: "ok", data: { ...res.artifact } };
+			},
+
+			async onView(snapshot, run, payload) {
+				const kind = String(payload.kind ?? "page");
+				const rows = run ? run.rows : (snapshot?.rows ?? []);
+				if (kind === "chart") {
+					const series = buildDashboardSeries(rows, {
+						family: payload.family as ChartFamily,
+						xColumnId: String(payload.xColumnId ?? "c1"),
+						yColumnId:
+							typeof payload.yColumnId === "string"
+								? payload.yColumnId
+								: undefined,
+						seriesColumnId:
+							typeof payload.seriesColumnId === "string"
+								? payload.seriesColumnId
+								: undefined,
+						aggregation:
+							(payload.aggregation as "sum" | "mean" | "count") ?? "sum",
+						topN: typeof payload.topN === "number" ? payload.topN : undefined,
+						viewFilter: payload.viewFilter as ViewFilterSpec | undefined,
+					});
+					return { series };
+				}
+				const offset = Math.max(0, Number(payload.offset ?? 0));
+				const limit = Math.min(200, Math.max(1, Number(payload.limit ?? 50)));
+				return {
+					total: rows.length,
+					offset,
+					rows: rows.slice(offset, offset + limit),
+				};
+			},
+		},
+	});
+}

@@ -1,6 +1,6 @@
 # Hướng dẫn nghiệm thu và ca kiểm thử DataFlow Assistant
 
-Baseline Git `93c9ed4` ngày 29/11/2026 có brief và giấy phép; bộ Markdown là thiết kế triển khai tại checkout. **Trạng thái các ca ứng dụng hiện tại: `NOT_RUN_REAL`**. Repo chưa có mã ứng dụng, lệnh build/test hay Live URL được cấu hình trong checkout. Hiện có thể kiểm tài liệu, liên kết, ký hiệu, fixture tự tính và khả năng truy vết. Khi có bản chạy, ghi URL/revision, lệnh hoặc bước UI thực và kết quả từng ca. [Đặc tả](../product/requirements.md), [kế hoạch](../delivery/implementation-plan.md) và [danh mục lỗi](../product/diagnostic-catalog.md) là nguồn expected.
+Baseline kiểm tra tại checkout hiện hành `fdb287c` đã có đầy đủ mã nguồn ứng dụng (`src/`), bộ test đơn vị/property (`tests/unit`, `tests/property`), E2E Playwright (`tests/e2e/kndataflow.spec.ts`) và các lệnh xác minh cấu hình sẵn trong `package.json`: `npm run format`, `npm run validate` (`typecheck`, `lint`, `arch:check`, `test`), `npm run build`, `npm run test:e2e`. **Lưu ý theo `AGENTS.md`:** mọi ca trình duyệt hoặc live endpoint chưa chạy thực trên bản build hiện tại vẫn phải ghi `NOT_RUN_REAL` cho tới khi có kết quả và bằng chứng chạy thực. [Đặc tả](../product/requirements.md), [kế hoạch](../delivery/implementation-plan.md) và [danh mục lỗi](../product/diagnostic-catalog.md) là nguồn expected.
 
 ## Chuẩn bị và chạy
 
@@ -80,3 +80,54 @@ PBT sinh đầu vào có kiểu và kế hoạch hợp lệ có seed. Kiểm ch�
 | F10 · Lifecycle (T10/T12/T18/T21) | Quản lý thời điểm thử bằng job progress và test clock cho TTL. Bấm CANCEL/RESET lúc RUN hoặc EXPORT có delay kiểm soát; tái nạp cùng file và kiểm epoch. Giả lập storage bị chặn và recipe version sai trong phiên test. Ghi trạng thái nút, generation, run ID và focus. |
 
 Mỗi family của catalog dùng hàng “điều kiện phát hiện” và ví dụ tương ứng làm fixture dương, kèm một fixture đối chứng đổi đúng một điều kiện. Dùng T23 để đối chiếu catalog với registry đã triển khai, đánh dấu variant hoặc ngành ngoài phạm vi phát hành kèm lý do, và kiểm rằng diagnostics không tạo mutation. Ca hiệu năng theo [kế hoạch](../delivery/implementation-plan.md) ghi số đo từng pha, số lần lặp, p50/p95, điều kiện thiết bị và mục tiêu đã chốt.
+
+## 4. Bộ ca benchmark Kaggle (`T-K01`–`T-K08`)
+
+Bộ fixture chuẩn hóa từ `data_test_kaggle/` gồm **15 file CSV bucket kích thước `< 5 MiB`** (trong đó các bảng `< 5 MiB` và `< 25.000` dòng thuộc `canonical_memory`; riêng `olist_products_dataset.csv` `2,27 MiB` / `32.951` dòng chuyển sang `duckdb_columnar` khi M2-B bật định tuyến theo ngưỡng `>= 25.000` dòng), **15 file CSV `duckdb_columnar`** (`>= 5 MiB` trong trần `200 MiB / 2.000.000 dòng / 200 cột / 20.000.000 ô logic`), **2 file `over_budget`** (`appearances.csv`, `game_lineups.csv`) và **2 file `.zip` rỗng 22 byte** (`credits.csv.zip`, `movies_metadata.csv.zip`) giữ nguyên để kiểm Gate-1.
+
+| ID | Yêu cầu | Fixture chính (`data_test_kaggle`) | Oracle kỳ vọng (đã kiểm chứng trên dữ liệu gốc) |
+|---|---|---|---|
+| T-K01 | DF-R03, DF-R05, DF-R07 | `retail_sales_dataset.csv` (`1.000 × 9`, `canonical_memory`) | Tạo cột `Doanh_thu = Quantity * Price per Unit` (`R1=150.00`, `R2=1000.00`); `aggregate_group` `SUM` theo `Product Category` (`Beauty=143515`, `Clothing=155580`, `Electronics=156905`); `filter_rows (Age >= 30)` giữ đúng `749` dòng. |
+| T-K02 | DF-R03, DF-R05 | `train.csv` (`9.800 × 18`, `canonical_memory`) | `extract_code_pattern` tách tiền tố `Order ID` (`CA-2017-152156` → `"CA"`); `normalize_date (DMY)` (`08/11/2017` → `"2017-11-08"`); phát hiện `1.145` ngoại lệ `Sales` và `11` ô thiếu `Postal Code`. |
+| T-K03 | DF-R02, DF-R05 | `amazon.csv` (`1.465 × 16`, `canonical_memory`) | `parse_currency` nhận `₹399`, `₹1,099`, `64%`, `24,269`; cột dẫn xuất `actual_price - discounted_price` (`R1=700.00`, `R2=150.00`). |
+| T-K04 | DF-R02, DF-R05 | `healthcare-dataset-stroke-data.csv` (`5.110 × 12`), `Titanic-Dataset.csv` (`891 × 12`) (`canonical_memory`) | Stroke `bmi` có `201` token `"N/A"` (`SCH04`), suy luận số dung nạp missing token để `fill_missing (median)` chạy đúng; Titanic `Age` thiếu `177` điền trung vị `28.0` và cột `family_size = SibSp + Parch + 1` (`R1=2.00`, `R2=2.00`). |
+| T-K05 | DF-R05, DF-R06, DF-R08 | `healthcare_dataset.csv` (`55.500 × 15`, `duckdb_columnar`) | `trim_and_case (title)` chuẩn hóa `"Bobby JacksOn"` → `"Bobby Jackson"`; `deduplicate` loại `534` dòng trùng (`55.500 → 54.966`); `filter_rows (Billing Amount >= 0)` loại `106` dòng âm (`54.966 → 54.860`); xuất XLSX/CSV đủ `54.860` dòng (không cắt 50k). |
+| T-K06 | DF-R05, DF-R06, DF-R11 | `hotel_bookings.csv` (`119.390 × 32`, `duckdb_columnar`) | `deduplicate` loại `31.994` dòng trùng (`119.390 → 87.396`); `Tong_dem = stays_in_weekend_nights + stays_in_week_nights` (`R1=0.00`); `filter_rows (adr >= 0)` loại `1` dòng `-6.38` (`87.396 → 87.395`); kiểm chứng bởi Independent Columnar Verifier (`blocking=true`). |
+| T-K07 | DF-R03, DF-R05, DF-R06 | `olist_order_items_dataset.csv` (`112.650 × 7`), `olist_customers_dataset.csv` (`99.441 × 5`), `olist_order_payments_dataset.csv` (`103.886 × 5`) (`duckdb_columnar`) | `total_cost = price + freight_value` (`R1=72.19`, `R2=259.83`); `freight_pct = freight_value / price` (`R1=0.23`); `per_installment = payment_value / payment_installments` (`R1=12.42`, `2` dòng `payment_installments=0` phát `#CALC!` + `FX06` đồng nhất JS/DuckDB); `TXT05` bảo toàn `23.995` mã ZIP có số `0` đầu (`09790`). |
+| T-K08 | DF-R02, DF-R05, DF-R10 | `dataset.csv` (`114.000 × 21`), `product_category_name_translation.csv` (BOM), `appearances.csv`, `game_lineups.csv`, file `.zip` thô (`credits.csv.zip`, `movies_metadata.csv.zip`, `archive*.zip`) | `Thoi_luong_giay = duration_ms / 1000` (`R1=230.67`, `R2=149.61`, không auto-clean hijack); `SCH01` tại cột 0 rỗng; `1.01e-06` suy luận `decimal`; BOM xử lý sạch; Gate-1 chặn `appearances.csv` (`24.626.550 > 20M` ô logic) và `game_lineups.csv` (`396,71 MiB > 200 MiB`, `3.179.016 > 2M` dòng) bằng `IMP04` / `RESOURCE_LIMIT`, chặn `.zip` thô / 22 B rỗng bằng `IMP01` / `IMP06` / `INPUT_UNSUPPORTED`. |
+
+## 5. Bộ ca ngôn ngữ tự nhiên VI/EN & tạo biến mới (`NL-01`–`NL-10`)
+
+| ID | Yêu cầu | Ngữ cảnh / Prompt đại diện (VI/EN) | Hành vi và oracle kiểm chứng |
+|---|---|---|---|
+| NL-01 | DF-R05, DF-R12 | Stage-1 NL Goal Bar + PlanStage: `"Tạo cột Doanh_thu = Quantity * Price per Unit và tính tổng theo Product Category"` | Không mất goal text qua `IMPORT → PROFILE`; parser đệ quy phân giải chính xác `derive_formula_check` (`create`, `Doanh_thu`) + `aggregate_group` (`Beauty=143515`, `Clothing=155580`, `Electronics=156905`). |
+| NL-02 | DF-R05 | `"Thêm cột tax bằng 10% của Total Amount và giữ dòng Age >= 30"` | Hỗ trợ shorthand `%` (`* 0.1`), giữ `Total Amount` nguyên vẹn, `tax` (`R1=15.00`, `R2=100.00`), lọc còn `749` dòng trên `retail_sales_dataset.csv`. |
+| NL-03 | DF-R05 | `"Điền giá trị thiếu cột tuổi bằng trung vị rồi tạo biến family_size = SibSp + Parch + 1"` | Khớp từ đồng nghĩa `tuổi ↔ Age` trên `Titanic-Dataset.csv`, điền `177` ô bằng `28.0`, tạo `family_size` (`R1=2.00`, `R2=2.00`). |
+| NL-04 | DF-R05, DF-R06 | `"Create total_cost = price + freight_value and freight_pct = freight_value / price"` | Phân tách nhiều mệnh đề, tạo đủ 2 cột mới trong chế độ `duckdb_columnar` (`R1=72.19`, `0.23`), khớp JS và DuckDB 100%. |
+| NL-05 | DF-R04, DF-R05 | `"Xóa dòng trùng, tạo cột Tong_dem = stays_in_weekend_nights + stays_in_week_nights, bỏ dòng adr < 0"` | Thứ tự `deduplicate` → `derive_formula_check` → `filter_rows` trên `hotel_bookings.csv` (`87.395` dòng cuối, `R1 Tong_dem=0.00`); Split-Quarantine ghi nhận `31.995` dòng bị loại. |
+| NL-06 | DF-R05, DF-R08 | `"Chuẩn hóa chữ hoa đầu từ cột Name, xóa trùng và giữ Billing Amount >= 0"` | Thực thi trên `healthcare_dataset.csv` (`54.860` dòng sau lọc); không làm sai lệch `Billing Amount` hay cột bảo vệ. |
+| NL-07 | DF-R04, DF-R05 | `"Làm sạch tất cả và tạo cột Thoi_luong_giay = duration_ms / 1000"` (`dataset.csv`) | Không kích hoạt auto-clean hijack khi prompt có phép tính tường minh; tách LHS/RHS trước khi gắn cột; `R1=230.67`, `R2=149.61`. |
+| NL-08 | DF-R05, DF-R06 | Safe Formula Studio (`/`, `<5ms` AST, preview 5 dòng xanh/đỏ) với `payment_value / payment_installments` | Gợi ý cột qua `/`, báo lỗi AST `<5ms` khi cú pháp sai, đánh dấu đỏ `#CALC!` + `FX06` trên 2 dòng `payment_installments = 0` đồng nhất cả JS và DuckDB. |
+| NL-09 | DF-R04, DF-R05 | Prompt mơ hồ (`"Tạo cột tỷ lệ theo giá"` khi có nhiều cột `price` hoặc `"Tách mã Order ID và chuẩn hóa ngày"`) | Trả `DisambiguationItem[]` (`unresolved` / `ambiguous_column`) thành chip chọn cột tường minh — **tuyệt đối không** âm thầm chọn `columns[0]`; sau chọn chip tạo đúng `"CA"` và `"2017-11-08"` trên `train.csv`. |
+| NL-10 | DF-R10 | AI Gateway `/api/plan` (`formulaSpec` qua alias `p1..p40`) & `/api/suggest` (`OUTLIER` & `PLAN_CHANGE`) | Cache-before-rate-limit (`0` quota trên cache hit), `GeminiProviderAdapter` → `GroqLlamaProviderAdapter` trong `12s` (`0` retry khi `429`), ẩn toàn bộ canary/prompt thô, tự động về `local_fallback` khi offline/429/503/504 kèm badge `origin`. |
+
+## 6. Cổng đối chiếu 10 vòng với 10 công cụ tham chiếu (`Gate 0` & Rubric 100 điểm)
+
+Mọi vòng kiểm thử và cải tiến lặp (`Round 1`–`Round 10`) đối chiếu đa thành viên với 10 công cụ tham chiếu (`n8n`, `Mage.ai`, `Dify.ai`, `Windmill`, `Dagster`, `Dataiku DSS`, `Kestra`, `Prefect`, `dbt Cloud`, `Pipedream`) phải thỏa đồng thời:
+
+1. **Cổng nhị phân `Gate 0` (`PASS` / `VETO_FAIL`):** Kiểm tra 6 cổng con tương ứng bất biến `DF-R01`–`DF-R12`:
+   - `G0.1` (`DF-R01`): Hoạt động offline sau khởi tạo, 0 font/script/CDN ngoài.
+   - `G0.2` (`DF-R02`/`DF-R03`): Đủ 4 cổng nhập, giữ `_rid`/tọa độ và `TXT05` số `0` đầu, `unavailable` khi mẫu số `0`.
+   - `G0.3` (`DF-R04`/`DF-R05`): Đúng 9 thao tác allowlist, `create` không ghi đè cột nguồn, `INVALIDATE_DRAFT`/`RESET` thu hồi grant.
+   - `G0.4` (`DF-R06`): Independent Verifier (`blocking=true`) chạy ở cả `canonical_memory` và `duckdb_columnar`, chặn xuất khi `VERIFY_FAILED`/`UNVERIFIABLE`.
+   - `G0.5` (`DF-R10`): 0 rò rỉ canary/prompt thô ra `/api/plan`/`/api/suggest`, consent theo digest, 0 retry `429`, fallback cục bộ 0-token.
+   - `G0.6` (`DF-R11`/`DF-R12`): Rào chặn `(generation, epoch, revision, requestId, draftSeq)`, `CANCEL`/`RESET`, VI/EN, 2 chủ đề và bàn phím.
+   - Mọi `VETO_FAIL` làm điểm vòng đó **không hợp lệ**.
+2. **Thang điểm 100 (`Total = C1×1,2 + C2×1,6 + C3×1,2 + C4×2,0 + C5×2,0 + C6×2,0`):**
+   - `C1` (tối đa `12`): Intro & Onboarding (`<3s` TTFV, 2-path hero, 4 mẫu domain, Blueprint mini-DAG, Stage-1 NL).
+   - `C2` (tối đa `16`): Bố cục 2+1 Docked Workbench, 4-tab Inspection Dock, 3-Col NDV và co gọn `<1280px` (`0` overflow).
+   - `C3` (tối đa `12`): Hệ thống chuyển cảnh/animation GPU (`120/180/260ms`, rào chặn epoch, skeletons, `prefers-reduced-motion`).
+   - `C4` (tối đa `20`): Bảng dữ liệu chuẩn thương mại (`@tanstack/react-table` + `@tanstack/react-virtual`, `#rid` sticky, health bar 3 màu, `Columns` picker, `Column View`, `Shift+V`, menu `⋮`, ARIA `grid`).
+   - `C5` (tối đa `20`): Hiểu yêu cầu VI/EN & tạo biến mới (`FormulaExprAst`, `DisambiguationItem` chips, Safe Formula Studio).
+   - `C6` (tối đa `20`): Backend/Worker/Verifier/API (`WorkerScheduler` thống nhất, Columnar Verifier, atomic `on_commit`/`on_rollback`, full export, Split-Quarantine, Edge `12s` + fallback).
+3. **Quy tắc tiến bộ giữa các vòng (Rules A–D):** Vòng `k` phải giữ `Gate 0 = PASS`, không lùi bất kỳ `C_i` quá `0,2` hay làm hỏng test cũ, tăng tổng điểm (`+0,5` tối thiểu khi `< 92,0`); nếu không đạt phải quay lại nghiên cứu nguồn tham chiếu cho tiêu chí thấp nhất trước vòng `k+1`. Mục tiêu vòng 10: **`>= 92,0 / 100`** với **`Gate 0 = PASS`** trên `T01`–`T23`, `T-K01`–`T-K08` và `NL-01`–`NL-10`.

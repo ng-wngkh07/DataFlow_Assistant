@@ -1,0 +1,1176 @@
+import {
+	type CanonicalCell,
+	type CanonicalRow,
+	type ColumnDescriptor,
+	canonicalCellDisplay,
+	canonicalCellEquals,
+	canonicalCellKey,
+	canonicalCellToNumber,
+	type DiagnosticRecord,
+	type FilterPredicate,
+	type FormulaExprAst,
+	interpolateQuantile,
+	isNullishCell,
+	type PlanStep,
+	type PolicySnapshot,
+	type StepEffectSummary,
+	type TypedLiteral,
+} from "../domain/index.ts";
+import { isCellMissingByPolicy } from "../profiler/profile.ts";
+
+export interface AggregateViewData {
+	stepId: string;
+	columns: string[];
+	rows: Record<string, string | number | null>[];
+	unit?: string;
+}
+
+export interface StageState {
+	columns: ColumnDescriptor[];
+	rows: CanonicalRow[];
+	aggregateViews: Record<string, AggregateViewData>;
+}
+
+export interface StepExecutionResult {
+	nextState: StageState;
+	effect: StepEffectSummary;
+}
+
+function cloneRow(row: CanonicalRow): CanonicalRow {
+	const cells: Record<string, CanonicalCell> = {};
+	for (const [k, v] of Object.entries(row.cells)) {
+		cells[k] = { ...v };
+	}
+	return { rid: row.rid, locator: row.locator, cells };
+}
+
+function roundDecimal(
+	value: number,
+	scale: number,
+	mode: "half_up" | "half_even" = "half_up",
+): string {
+	const factor = 10 ** scale;
+	const scaled = value * factor;
+	let rounded: number;
+	if (mode === "half_even") {
+		const floor = Math.floor(scaled);
+		const diff = Math.abs(scaled - floor);
+		if (Math.abs(diff - 0.5) < 1e-12) {
+			rounded = floor % 2 === 0 ? floor : floor + 1;
+		} else {
+			rounded = Math.round(scaled);
+		}
+	} else {
+		rounded = Math.sign(scaled) * Math.floor(Math.abs(scaled) + 0.5 + 1e-12);
+	}
+	const result = rounded / factor;
+	return scale === 0 ? String(Math.trunc(result)) : result.toFixed(scale);
+}
+
+function literalToCell(lit: TypedLiteral): CanonicalCell {
+	switch (lit.tag) {
+		case "text":
+			return { tag: "text", value: lit.value };
+		case "boolean":
+			return { tag: "boolean", value: lit.value };
+		case "integer":
+			return { tag: "integer", value: lit.value };
+		case "decimal":
+			return {
+				tag: "decimal",
+				value: lit.value,
+				...(lit.unit ? { unit: lit.unit } : {}),
+			};
+		case "date":
+			return { tag: "date", value: lit.value };
+		case "null":
+			return { tag: "null" };
+	}
+}
+
+type TriState = "true" | "false" | "unknown";
+
+function compareCellToLiteral(
+	cell: CanonicalCell | undefined,
+	op: "eq" | "neq" | "lt" | "lte" | "gt" | "gte",
+	lit: TypedLiteral,
+	columnId: string,
+	policy: PolicySnapshot,
+): TriState {
+	if (
+		!cell ||
+		isCellMissingByPolicy(cell, columnId, policy) ||
+		cell.tag === "error"
+	) {
+		return "unknown";
+	}
+	if (lit.tag === "null") {
+		return "unknown";
+	}
+
+	// Numeric comparison (integer/decimal)
+	if (
+		(lit.tag === "integer" || lit.tag === "decimal") &&
+		(cell.tag === "integer" || cell.tag === "decimal")
+	) {
+		if (
+			lit.tag === "decimal" &&
+			lit.unit &&
+			cell.tag === "decimal" &&
+			cell.unit &&
+			lit.unit !== cell.unit
+		) {
+			return "unknown";
+		}
+		const lhs = Number(cell.value);
+		const rhs = Number(lit.value);
+		if (!Number.isFinite(lhs) || !Number.isFinite(rhs)) return "unknown";
+		switch (op) {
+			case "eq":
+				return lhs === rhs ? "true" : "false";
+			case "neq":
+				return lhs !== rhs ? "true" : "false";
+			case "lt":
+				return lhs < rhs ? "true" : "false";
+			case "lte":
+				return lhs <= rhs ? "true" : "false";
+			case "gt":
+				return lhs > rhs ? "true" : "false";
+			case "gte":
+				return lhs >= rhs ? "true" : "false";
+		}
+	}
+
+	// Date comparison (ISO YYYY-MM-DD lexicographic order matches chronological order)
+	if (lit.tag === "date" && cell.tag === "date") {
+		const lhs = cell.value;
+		const rhs = lit.value;
+		switch (op) {
+			case "eq":
+				return lhs === rhs ? "true" : "false";
+			case "neq":
+				return lhs !== rhs ? "true" : "false";
+			case "lt":
+				return lhs < rhs ? "true" : "false";
+			case "lte":
+				return lhs <= rhs ? "true" : "false";
+			case "gt":
+				return lhs > rhs ? "true" : "false";
+			case "gte":
+				return lhs >= rhs ? "true" : "false";
+		}
+	}
+
+	// Text / boolean equality
+	if (lit.tag === "text" && cell.tag === "text") {
+		if (op === "eq") return cell.value === lit.value ? "true" : "false";
+		if (op === "neq") return cell.value !== lit.value ? "true" : "false";
+		if (op === "lt") return cell.value < lit.value ? "true" : "false";
+		if (op === "lte") return cell.value <= lit.value ? "true" : "false";
+		if (op === "gt") return cell.value > lit.value ? "true" : "false";
+		return cell.value >= lit.value ? "true" : "false";
+	}
+
+	if (lit.tag === "boolean" && cell.tag === "boolean") {
+		if (op === "eq") return cell.value === lit.value ? "true" : "false";
+		if (op === "neq") return cell.value !== lit.value ? "true" : "false";
+	}
+
+	return "unknown";
+}
+
+export function evaluatePredicateTriState(
+	row: CanonicalRow,
+	predicate: FilterPredicate,
+	policy: PolicySnapshot,
+): TriState {
+	switch (predicate.kind) {
+		case "null_check": {
+			const missing = isCellMissingByPolicy(
+				row.cells[predicate.columnId],
+				predicate.columnId,
+				policy,
+			);
+			if (predicate.op === "is_null") return missing ? "true" : "false";
+			return missing ? "false" : "true";
+		}
+		case "compare":
+			return compareCellToLiteral(
+				row.cells[predicate.columnId],
+				predicate.op,
+				predicate.value,
+				predicate.columnId,
+				policy,
+			);
+		case "in": {
+			const cell = row.cells[predicate.columnId];
+			if (!cell || isCellMissingByPolicy(cell, predicate.columnId, policy))
+				return "unknown";
+			let sawUnknown = false;
+			for (const lit of predicate.values) {
+				const res = compareCellToLiteral(
+					cell,
+					"eq",
+					lit,
+					predicate.columnId,
+					policy,
+				);
+				if (res === "true") return "true";
+				if (res === "unknown") sawUnknown = true;
+			}
+			return sawUnknown ? "unknown" : "false";
+		}
+		case "not": {
+			const res = evaluatePredicateTriState(row, predicate.child, policy);
+			if (res === "true") return "false";
+			if (res === "false") return "true";
+			return "unknown";
+		}
+		case "and": {
+			let sawUnknown = false;
+			for (const child of predicate.children) {
+				const res = evaluatePredicateTriState(row, child, policy);
+				if (res === "false") return "false";
+				if (res === "unknown") sawUnknown = true;
+			}
+			return sawUnknown ? "unknown" : "true";
+		}
+		case "or": {
+			let sawUnknown = false;
+			for (const child of predicate.children) {
+				const res = evaluatePredicateTriState(row, child, policy);
+				if (res === "true") return "true";
+				if (res === "unknown") sawUnknown = true;
+			}
+			return sawUnknown ? "unknown" : "false";
+		}
+	}
+}
+
+export function evaluateFormulaAstRow(
+	ast: FormulaExprAst,
+	row: CanonicalRow,
+): { ok: true; value: number } | { ok: false; reason: string } {
+	switch (ast.kind) {
+		case "literal": {
+			const n = Number(ast.value);
+			return Number.isFinite(n)
+				? { ok: true, value: n }
+				: { ok: false, reason: "non_finite_literal" };
+		}
+		case "column": {
+			const cell = row.cells[ast.columnId];
+			const n = canonicalCellToNumber(cell);
+			if (n === null) return { ok: false, reason: "non_numeric_operand" };
+			return { ok: true, value: n };
+		}
+		case "unary": {
+			const inner = evaluateFormulaAstRow(ast.operand, row);
+			if (!inner.ok) return inner;
+			return { ok: true, value: ast.op === "-" ? -inner.value : inner.value };
+		}
+		case "binary": {
+			const left = evaluateFormulaAstRow(ast.left, row);
+			if (!left.ok) return left;
+			const right = evaluateFormulaAstRow(ast.right, row);
+			if (!right.ok) return right;
+			if (ast.op === "/") {
+				if (right.value === 0) return { ok: false, reason: "division_by_zero" };
+				return { ok: true, value: left.value / right.value };
+			}
+			if (ast.op === "+") return { ok: true, value: left.value + right.value };
+			if (ast.op === "-") return { ok: true, value: left.value - right.value };
+			return { ok: true, value: left.value * right.value };
+		}
+		case "sum": {
+			let total = 0;
+			for (const arg of ast.args) {
+				const val = evaluateFormulaAstRow(arg, row);
+				if (!val.ok) return val;
+				total += val.value;
+			}
+			return { ok: true, value: total };
+		}
+	}
+}
+
+function isValidCalendarDate(
+	year: number,
+	month: number,
+	day: number,
+): boolean {
+	if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+	const dt = new Date(Date.UTC(year, month - 1, day));
+	return (
+		dt.getUTCFullYear() === year &&
+		dt.getUTCMonth() === month - 1 &&
+		dt.getUTCDate() === day
+	);
+}
+
+function formatIsoDate(year: number, month: number, day: number): string {
+	return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+function excelSerialToIso(
+	serial: number,
+	system: "1900" | "1904",
+): { ok: true; iso: string } | { ok: false; code: "DAT06" | "DAT01" } {
+	if (!Number.isInteger(serial) || serial < 0)
+		return { ok: false, code: "DAT01" };
+	if (system === "1900") {
+		if (serial === 60) return { ok: false, code: "DAT06" }; // Excel 1900 leap-year bug
+		const offsetDays = serial < 60 ? serial : serial - 1;
+		const baseMs = Date.UTC(1899, 11, 31);
+		const dt = new Date(baseMs + offsetDays * 86_400_000);
+		return {
+			ok: true,
+			iso: formatIsoDate(
+				dt.getUTCFullYear(),
+				dt.getUTCMonth() + 1,
+				dt.getUTCDate(),
+			),
+		};
+	}
+	const baseMs = Date.UTC(1904, 0, 1);
+	const dt = new Date(baseMs + serial * 86_400_000);
+	return {
+		ok: true,
+		iso: formatIsoDate(
+			dt.getUTCFullYear(),
+			dt.getUTCMonth() + 1,
+			dt.getUTCDate(),
+		),
+	};
+}
+
+function parseDateWithFormat(
+	cell: CanonicalCell,
+	inputFormat: "ISO" | "DMY" | "MDY" | "EXCEL_1900" | "EXCEL_1904",
+):
+	| { ok: true; iso: string }
+	| { ok: false; family: "DAT01" | "DAT02" | "DAT06" } {
+	if (cell.tag === "date") return { ok: true, iso: cell.value };
+	if (inputFormat === "EXCEL_1900" || inputFormat === "EXCEL_1904") {
+		const n = canonicalCellToNumber(cell);
+		if (n === null) return { ok: false, family: "DAT01" };
+		const converted = excelSerialToIso(
+			n,
+			inputFormat === "EXCEL_1900" ? "1900" : "1904",
+		);
+		return converted.ok
+			? { ok: true, iso: converted.iso }
+			: { ok: false, family: converted.code };
+	}
+	if (cell.tag !== "text") return { ok: false, family: "DAT01" };
+	const s = cell.value.trim();
+
+	if (inputFormat === "ISO") {
+		const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+		if (!m) return { ok: false, family: "DAT01" };
+		const y = Number(m[1]);
+		const mo = Number(m[2]);
+		const d = Number(m[3]);
+		return isValidCalendarDate(y, mo, d)
+			? { ok: true, iso: formatIsoDate(y, mo, d) }
+			: { ok: false, family: "DAT02" };
+	}
+
+	const m = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/.exec(s);
+	if (!m) {
+		// Already ISO is also accepted cleanly
+		const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+		if (iso) {
+			const y = Number(iso[1]);
+			const mo = Number(iso[2]);
+			const d = Number(iso[3]);
+			return isValidCalendarDate(y, mo, d)
+				? { ok: true, iso: formatIsoDate(y, mo, d) }
+				: { ok: false, family: "DAT02" };
+		}
+		return { ok: false, family: "DAT01" };
+	}
+	const p1 = Number(m[1]);
+	const p2 = Number(m[2]);
+	const y = Number(m[3]);
+	const day = inputFormat === "DMY" ? p1 : p2;
+	const month = inputFormat === "DMY" ? p2 : p1;
+	return isValidCalendarDate(y, month, day)
+		? { ok: true, iso: formatIsoDate(y, month, day) }
+		: { ok: false, family: "DAT02" };
+}
+
+function parseCurrencyText(
+	raw: string,
+	locale: "vi-VN" | "en-US",
+): { ok: true; value: number } | { ok: false } {
+	let s = raw.trim();
+	if (s.length === 0) return { ok: false };
+
+	// Strip known currency symbols/codes
+	s = s.replace(/(VND|USD|EUR|đ|₫|\$|€)/gi, "").trim();
+
+	// Accounting parentheses (1,000) -> -1,000
+	let negative = false;
+	if (s.startsWith("(") && s.endsWith(")")) {
+		negative = true;
+		s = s.slice(1, -1).trim();
+	} else if (s.startsWith("-")) {
+		negative = true;
+		s = s.slice(1).trim();
+	} else if (s.startsWith("+")) {
+		s = s.slice(1).trim();
+	}
+
+	const groupSep = locale === "vi-VN" ? "." : ",";
+	const decSep = locale === "vi-VN" ? "," : ".";
+
+	const parts = s.split(decSep);
+	if (parts.length > 2) return { ok: false };
+	const intPartRaw = parts[0] ?? "";
+	const fracPart = parts[1];
+
+	if (fracPart !== undefined && !/^\d+$/.test(fracPart)) return { ok: false };
+
+	let intPartClean: string;
+	if (intPartRaw.includes(groupSep)) {
+		const groups = intPartRaw.split(groupSep);
+		if (!/^\d{1,3}$/.test(groups[0] ?? "")) return { ok: false };
+		for (let i = 1; i < groups.length; i++) {
+			if (!/^\d{3}$/.test(groups[i] ?? "")) return { ok: false };
+		}
+		intPartClean = groups.join("");
+	} else {
+		if (!/^\d+$/.test(intPartRaw)) return { ok: false };
+		intPartClean = intPartRaw;
+	}
+
+	const normalized = `${negative ? "-" : ""}${intPartClean}${fracPart !== undefined ? `.${fracPart}` : ""}`;
+	const num = Number(normalized);
+	return Number.isFinite(num) ? { ok: true, value: num } : { ok: false };
+}
+
+function toTitleCase(input: string, locale: "vi-VN" | "en-US"): string {
+	return input.replace(/\S+/g, (word) => {
+		const chars = Array.from(word);
+		const first = chars[0] ?? "";
+		const rest = chars.slice(1).join("");
+		return first.toLocaleUpperCase(locale) + rest.toLocaleLowerCase(locale);
+	});
+}
+
+/**
+ * Execute one normalized allowlist PlanStep deterministically on StageState.
+ */
+export function executePlanStep(
+	state: StageState,
+	step: PlanStep,
+	policy: PolicySnapshot,
+): StepExecutionResult {
+	const inputRowCount = state.rows.length;
+	const warnings: DiagnosticRecord[] = [];
+	let modifiedCellCount = 0;
+	let flaggedCellCount = 0;
+	let unknownCount = 0;
+
+	if (step.op === "rename_column") {
+		const nextCols = state.columns.map((c) =>
+			c.columnId === step.columnId
+				? { ...c, displayLabel: step.newLabel }
+				: { ...c },
+		);
+		return {
+			nextState: {
+				columns: nextCols,
+				rows: state.rows.map(cloneRow),
+				aggregateViews: { ...state.aggregateViews },
+			},
+			effect: {
+				stepId: step.id,
+				op: step.op,
+				inputRowCount,
+				outputRowCount: inputRowCount,
+				removedRowCount: 0,
+				modifiedCellCount: 0,
+				flaggedCellCount: 0,
+				unknownCount: 0,
+				writtenColumns: [],
+				warnings,
+			},
+		};
+	}
+
+	if (step.op === "deduplicate") {
+		const keyCols =
+			step.mode === "whole_row"
+				? state.columns.map((c) => c.columnId)
+				: (step.columnIds ?? []);
+
+		const seen = new Set<string>();
+		const keptRows: CanonicalRow[] = [];
+		let incompleteKeyRows = 0;
+
+		for (const row of state.rows) {
+			if (step.mode === "key") {
+				const hasMissingKey = keyCols.some((cid) =>
+					isCellMissingByPolicy(row.cells[cid], cid, policy),
+				);
+				if (hasMissingKey) {
+					// incompleteKey = 'keep' per requirements & DQ05
+					incompleteKeyRows += 1;
+					keptRows.push(cloneRow(row));
+					continue;
+				}
+			}
+			const tupleKey = keyCols
+				.map((cid) => canonicalCellKey(row.cells[cid]))
+				.join("\u001f");
+			if (seen.has(tupleKey)) {
+				continue;
+			}
+			seen.add(tupleKey);
+			keptRows.push(cloneRow(row));
+		}
+
+		if (incompleteKeyRows > 0) {
+			warnings.push({
+				id: `step-${step.id}-txt06`,
+				family: "TXT06",
+				reason: "incomplete_key_kept",
+				ruleVersion: 1,
+				status: "VIOLATION",
+				severity: "info",
+				scope: `step:${step.id}`,
+				count: incompleteKeyRows,
+				denominator: inputRowCount,
+				messageKey: "diag.txt06.incomplete_key",
+				safeArgs: { count: incompleteKeyRows },
+			});
+		}
+
+		return {
+			nextState: {
+				columns: state.columns.map((c) => ({ ...c })),
+				rows: keptRows,
+				aggregateViews: { ...state.aggregateViews },
+			},
+			effect: {
+				stepId: step.id,
+				op: step.op,
+				inputRowCount,
+				outputRowCount: keptRows.length,
+				removedRowCount: inputRowCount - keptRows.length,
+				modifiedCellCount: 0,
+				flaggedCellCount: 0,
+				unknownCount: incompleteKeyRows,
+				writtenColumns: [],
+				warnings,
+			},
+		};
+	}
+
+	if (step.op === "trim_and_case") {
+		const nextRows = state.rows.map(cloneRow);
+		for (const row of nextRows) {
+			const cell = row.cells[step.columnId];
+			if (cell?.tag !== "text") continue;
+			let val = cell.value;
+			if (step.nfc) val = val.normalize("NFC");
+			if (step.trim) val = val.trim();
+			if (step.collapseSpaces) val = val.replace(/\s+/g, " ");
+			if (step.casing === "lower") val = val.toLocaleLowerCase(step.locale);
+			else if (step.casing === "upper")
+				val = val.toLocaleUpperCase(step.locale);
+			else if (step.casing === "title") val = toTitleCase(val, step.locale);
+			if (step.nfc) val = val.normalize("NFC");
+
+			if (val !== cell.value) {
+				modifiedCellCount += 1;
+				row.cells[step.columnId] = { ...cell, value: val };
+			}
+		}
+
+		// Detect TXT09 key collision created after normalization
+		const oldDistinct = new Set(
+			state.rows.map((r) => canonicalCellKey(r.cells[step.columnId])),
+		).size;
+		const newDistinct = new Set(
+			nextRows.map((r) => canonicalCellKey(r.cells[step.columnId])),
+		).size;
+		if (newDistinct < oldDistinct) {
+			warnings.push({
+				id: `step-${step.id}-txt09`,
+				family: "TXT09",
+				reason: "normalization_created_key_collisions",
+				ruleVersion: 1,
+				status: "VIOLATION",
+				severity: "warning",
+				scope: `column:${step.columnId}`,
+				columnId: step.columnId,
+				count: oldDistinct - newDistinct,
+				messageKey: "diag.txt09.collision",
+				safeArgs: { mergedGroups: oldDistinct - newDistinct },
+			});
+		}
+
+		return {
+			nextState: {
+				columns: state.columns.map((c) => ({ ...c })),
+				rows: nextRows,
+				aggregateViews: { ...state.aggregateViews },
+			},
+			effect: {
+				stepId: step.id,
+				op: step.op,
+				inputRowCount,
+				outputRowCount: nextRows.length,
+				removedRowCount: 0,
+				modifiedCellCount,
+				flaggedCellCount: 0,
+				unknownCount: 0,
+				writtenColumns: [step.columnId],
+				warnings,
+			},
+		};
+	}
+
+	if (step.op === "fill_missing") {
+		const nextRows = state.rows.map(cloneRow);
+		let fillCell: CanonicalCell | null = null;
+
+		if (step.source.kind === "literal") {
+			fillCell = literalToCell(step.source.value);
+		} else {
+			const nums: number[] = [];
+			for (const row of state.rows) {
+				const c = row.cells[step.columnId];
+				if (isCellMissingByPolicy(c, step.columnId, policy)) continue;
+				const n = canonicalCellToNumber(c);
+				if (n !== null) nums.push(n);
+			}
+			if (nums.length === 0) {
+				warnings.push({
+					id: `step-${step.id}-sch07`,
+					family: "SCH07",
+					reason: "no_valid_numeric_values_for_statistic",
+					ruleVersion: 1,
+					status: "VIOLATION",
+					severity: "error",
+					scope: `column:${step.columnId}`,
+					columnId: step.columnId,
+					count: 0,
+					messageKey: "diag.sch07.no_stat",
+					safeArgs: { columnId: step.columnId },
+				});
+			} else {
+				nums.sort((a, b) => a - b);
+				const statVal =
+					step.source.stat === "median"
+						? interpolateQuantile(nums, 0.5)
+						: nums.reduce((acc, x) => acc + x, 0) / nums.length;
+				const isExactInt = Number.isInteger(statVal);
+				fillCell = isExactInt
+					? { tag: "integer", value: String(statVal) }
+					: { tag: "decimal", value: roundDecimal(statVal, step.source.scale) };
+			}
+		}
+
+		if (fillCell) {
+			for (const row of nextRows) {
+				if (
+					isCellMissingByPolicy(row.cells[step.columnId], step.columnId, policy)
+				) {
+					row.cells[step.columnId] = { ...fillCell };
+					modifiedCellCount += 1;
+				}
+			}
+		}
+
+		return {
+			nextState: {
+				columns: state.columns.map((c) => ({ ...c })),
+				rows: nextRows,
+				aggregateViews: { ...state.aggregateViews },
+			},
+			effect: {
+				stepId: step.id,
+				op: step.op,
+				inputRowCount,
+				outputRowCount: nextRows.length,
+				removedRowCount: 0,
+				modifiedCellCount,
+				flaggedCellCount: 0,
+				unknownCount: 0,
+				writtenColumns: [step.columnId],
+				warnings,
+			},
+		};
+	}
+
+	if (step.op === "normalize_date") {
+		const nextRows = state.rows.map(cloneRow);
+		for (const row of nextRows) {
+			const cell = row.cells[step.columnId];
+			if (!cell || isCellMissingByPolicy(cell, step.columnId, policy)) continue;
+			const parsed = parseDateWithFormat(cell, step.inputFormat);
+			if (parsed.ok) {
+				const nextCell: CanonicalCell = {
+					tag: "date",
+					value: parsed.iso,
+					lexeme: canonicalCellDisplay(cell),
+				};
+				if (!canonicalCellEquals(cell, nextCell)) {
+					row.cells[step.columnId] = nextCell;
+					modifiedCellCount += 1;
+				}
+			} else {
+				// onInvalid = 'keep_and_flag'
+				flaggedCellCount += 1;
+				warnings.push({
+					id: `step-${step.id}-${parsed.family.toLowerCase()}-r${row.rid}`,
+					family: parsed.family,
+					reason: "invalid_date_kept",
+					ruleVersion: 1,
+					status: "VIOLATION",
+					severity: "warning",
+					scope: `cell:${step.columnId}:${row.rid}`,
+					columnId: step.columnId,
+					rid: row.rid,
+					locator: row.locator,
+					count: 1,
+					messageKey: `diag.${parsed.family.toLowerCase()}.invalid_date`,
+					safeArgs: { columnId: step.columnId, rid: row.rid },
+				});
+			}
+		}
+
+		return {
+			nextState: {
+				columns: state.columns.map((c) => ({ ...c })),
+				rows: nextRows,
+				aggregateViews: { ...state.aggregateViews },
+			},
+			effect: {
+				stepId: step.id,
+				op: step.op,
+				inputRowCount,
+				outputRowCount: nextRows.length,
+				removedRowCount: 0,
+				modifiedCellCount,
+				flaggedCellCount,
+				unknownCount: 0,
+				writtenColumns: [step.columnId],
+				warnings,
+			},
+		};
+	}
+
+	if (step.op === "parse_currency") {
+		const nextRows = state.rows.map(cloneRow);
+		for (const row of nextRows) {
+			const cell = row.cells[step.columnId];
+			if (!cell || isCellMissingByPolicy(cell, step.columnId, policy)) continue;
+			let parsedNum: number | null = null;
+			if (cell.tag === "integer" || cell.tag === "decimal") {
+				parsedNum = canonicalCellToNumber(cell);
+			} else if (cell.tag === "text") {
+				const res = parseCurrencyText(cell.value, step.locale);
+				if (res.ok) parsedNum = res.value;
+			}
+
+			if (parsedNum !== null) {
+				const nextCell: CanonicalCell = {
+					tag: "decimal",
+					value: roundDecimal(parsedNum, step.scale, step.rounding),
+					unit: step.currency,
+					lexeme: canonicalCellDisplay(cell),
+				};
+				if (!canonicalCellEquals(cell, nextCell)) {
+					row.cells[step.columnId] = nextCell;
+					modifiedCellCount += 1;
+				}
+			} else {
+				flaggedCellCount += 1;
+				warnings.push({
+					id: `step-${step.id}-num02-r${row.rid}`,
+					family: "NUM02",
+					reason: "invalid_currency_kept",
+					ruleVersion: 1,
+					status: "VIOLATION",
+					severity: "warning",
+					scope: `cell:${step.columnId}:${row.rid}`,
+					columnId: step.columnId,
+					rid: row.rid,
+					locator: row.locator,
+					count: 1,
+					messageKey: "diag.num02.currency",
+					safeArgs: { columnId: step.columnId, rid: row.rid },
+				});
+			}
+		}
+
+		return {
+			nextState: {
+				columns: state.columns.map((c) => ({ ...c })),
+				rows: nextRows,
+				aggregateViews: { ...state.aggregateViews },
+			},
+			effect: {
+				stepId: step.id,
+				op: step.op,
+				inputRowCount,
+				outputRowCount: nextRows.length,
+				removedRowCount: 0,
+				modifiedCellCount,
+				flaggedCellCount,
+				unknownCount: 0,
+				writtenColumns: [step.columnId],
+				warnings,
+			},
+		};
+	}
+
+	if (step.op === "filter_rows") {
+		const keptRows: CanonicalRow[] = [];
+		for (const row of state.rows) {
+			const verdict = evaluatePredicateTriState(row, step.predicate, policy);
+			if (verdict === "true") {
+				keptRows.push(cloneRow(row));
+			} else if (verdict === "unknown") {
+				unknownCount += 1;
+				if (step.unknownPolicy === "keep") {
+					keptRows.push(cloneRow(row));
+				}
+			}
+		}
+
+		return {
+			nextState: {
+				columns: state.columns.map((c) => ({ ...c })),
+				rows: keptRows,
+				aggregateViews: { ...state.aggregateViews },
+			},
+			effect: {
+				stepId: step.id,
+				op: step.op,
+				inputRowCount,
+				outputRowCount: keptRows.length,
+				removedRowCount: inputRowCount - keptRows.length,
+				modifiedCellCount: 0,
+				flaggedCellCount: 0,
+				unknownCount,
+				writtenColumns: [],
+				warnings,
+			},
+		};
+	}
+
+	if (step.op === "derive_formula_check") {
+		const nextRows = state.rows.map(cloneRow);
+		const nextCols = state.columns.map((c) => ({ ...c }));
+
+		if (step.mode === "create") {
+			nextCols.push({
+				columnId: step.targetColumnId,
+				ordinal: nextCols.length,
+				sourceLabel: step.targetLabel ?? step.targetColumnId,
+				displayLabel: step.targetLabel ?? step.targetColumnId,
+				inferredType: "decimal",
+				inferredRole: "metric",
+				hasLeadingZeroEvidence: false,
+				derivedFromStepId: step.id,
+			});
+
+			for (const row of nextRows) {
+				const res = evaluateFormulaAstRow(step.expression, row);
+				if (res.ok) {
+					row.cells[step.targetColumnId] = {
+						tag: "decimal",
+						value: roundDecimal(res.value, step.scale),
+					};
+					modifiedCellCount += 1;
+				} else {
+					row.cells[step.targetColumnId] = { tag: "error", code: "#CALC!" };
+					flaggedCellCount += 1;
+					warnings.push({
+						id: `step-${step.id}-fx06-r${row.rid}`,
+						family: "FX06",
+						reason: res.reason,
+						ruleVersion: 1,
+						status: "VIOLATION",
+						severity: "warning",
+						scope: `cell:${step.targetColumnId}:${row.rid}`,
+						columnId: step.targetColumnId,
+						rid: row.rid,
+						locator: row.locator,
+						count: 1,
+						messageKey: "diag.fx06.eval_error",
+						safeArgs: { reason: res.reason, rid: row.rid },
+					});
+				}
+			}
+
+			return {
+				nextState: {
+					columns: nextCols,
+					rows: nextRows,
+					aggregateViews: { ...state.aggregateViews },
+				},
+				effect: {
+					stepId: step.id,
+					op: step.op,
+					inputRowCount,
+					outputRowCount: nextRows.length,
+					removedRowCount: 0,
+					modifiedCellCount,
+					flaggedCellCount,
+					unknownCount: 0,
+					writtenColumns: [step.targetColumnId],
+					warnings,
+				},
+			};
+		}
+
+		// mode === 'check': read-only diagnostic check without mutating any column
+		for (const row of nextRows) {
+			const expected = evaluateFormulaAstRow(step.expression, row);
+			const observed = canonicalCellToNumber(row.cells[step.targetColumnId]);
+			if (!expected.ok || observed === null) {
+				flaggedCellCount += 1;
+				continue;
+			}
+			if (Math.abs(expected.value - observed) > step.tolerance) {
+				flaggedCellCount += 1;
+				warnings.push({
+					id: `step-${step.id}-fx07-r${row.rid}`,
+					family: "FX07",
+					reason: "derived_formula_mismatch",
+					ruleVersion: 1,
+					status: "VIOLATION",
+					severity: "warning",
+					scope: `cell:${step.targetColumnId}:${row.rid}`,
+					columnId: step.targetColumnId,
+					rid: row.rid,
+					locator: row.locator,
+					count: 1,
+					messageKey: "diag.fx07.mismatch",
+					safeArgs: {
+						expected: Number(expected.value.toFixed(step.scale)),
+						observed,
+						rid: row.rid,
+					},
+				});
+			}
+		}
+
+		return {
+			nextState: {
+				columns: nextCols,
+				rows: nextRows,
+				aggregateViews: { ...state.aggregateViews },
+			},
+			effect: {
+				stepId: step.id,
+				op: step.op,
+				inputRowCount,
+				outputRowCount: nextRows.length,
+				removedRowCount: 0,
+				modifiedCellCount: 0,
+				flaggedCellCount,
+				unknownCount: 0,
+				writtenColumns: [],
+				warnings,
+			},
+		};
+	}
+
+	if (step.op === "extract_code_pattern") {
+		const nextRows = state.rows.map(cloneRow);
+		const nextCols = state.columns.map((c) => ({ ...c }));
+		nextCols.push({
+			columnId: step.targetColumnId,
+			ordinal: nextCols.length,
+			sourceLabel: step.targetLabel ?? step.targetColumnId,
+			displayLabel: step.targetLabel ?? step.targetColumnId,
+			inferredType: "text",
+			inferredRole: "category",
+			hasLeadingZeroEvidence: false,
+			derivedFromStepId: step.id,
+		});
+
+		for (const row of nextRows) {
+			const src = row.cells[step.sourceColumnId];
+			if (!src || isNullishCell(src)) {
+				row.cells[step.targetColumnId] = { tag: "null" };
+				continue;
+			}
+			const text = canonicalCellDisplay(src);
+			const codePoints = Array.from(text);
+			let extracted: string | null = null;
+
+			if (step.strategy.kind === "prefix") {
+				if (codePoints.length >= step.strategy.length) {
+					extracted = codePoints.slice(0, step.strategy.length).join("");
+				}
+			} else if (step.strategy.kind === "slice") {
+				if (
+					step.strategy.start < step.strategy.end &&
+					codePoints.length >= step.strategy.end
+				) {
+					extracted = codePoints
+						.slice(step.strategy.start, step.strategy.end)
+						.join("");
+				}
+			} else if (step.strategy.kind === "split") {
+				const parts = text.split(step.strategy.delimiter);
+				if (step.strategy.index < parts.length && parts.length > 1) {
+					extracted = parts[step.strategy.index] ?? null;
+				}
+			}
+
+			if (extracted !== null) {
+				row.cells[step.targetColumnId] = { tag: "text", value: extracted };
+				modifiedCellCount += 1;
+			} else {
+				row.cells[step.targetColumnId] = { tag: "null" };
+				flaggedCellCount += 1;
+				warnings.push({
+					id: `step-${step.id}-txt10-r${row.rid}`,
+					family: "TXT10",
+					reason: "extract_pattern_unmatched",
+					ruleVersion: 1,
+					status: "VIOLATION",
+					severity: "warning",
+					scope: `cell:${step.sourceColumnId}:${row.rid}`,
+					columnId: step.sourceColumnId,
+					rid: row.rid,
+					locator: row.locator,
+					count: 1,
+					messageKey: "diag.txt10.unmatched",
+					safeArgs: { columnId: step.sourceColumnId, rid: row.rid },
+				});
+			}
+		}
+
+		return {
+			nextState: {
+				columns: nextCols,
+				rows: nextRows,
+				aggregateViews: { ...state.aggregateViews },
+			},
+			effect: {
+				stepId: step.id,
+				op: step.op,
+				inputRowCount,
+				outputRowCount: nextRows.length,
+				removedRowCount: 0,
+				modifiedCellCount,
+				flaggedCellCount,
+				unknownCount: 0,
+				writtenColumns: [step.targetColumnId],
+				warnings,
+			},
+		};
+	}
+
+	// aggregate_group: creates an analytical view without mutating the main relation
+	const groups = new Map<
+		string,
+		{
+			minRid: number;
+			keyValues: Record<string, string | null>;
+			rows: CanonicalRow[];
+		}
+	>();
+
+	for (const row of state.rows) {
+		const hasMissingKey = step.groupColumnIds.some((cid) =>
+			isCellMissingByPolicy(row.cells[cid], cid, policy),
+		);
+		if (hasMissingKey && !step.includeMissingGroup) continue;
+
+		const groupKey = step.groupColumnIds
+			.map((cid) => canonicalCellKey(row.cells[cid]))
+			.join("\u001f");
+		const existing = groups.get(groupKey);
+		if (existing) {
+			existing.rows.push(row);
+		} else {
+			const keyValues: Record<string, string | null> = {};
+			for (const cid of step.groupColumnIds) {
+				const cell = row.cells[cid];
+				keyValues[cid] = isNullishCell(cell)
+					? null
+					: canonicalCellDisplay(cell);
+			}
+			groups.set(groupKey, { minRid: row.rid, keyValues, rows: [row] });
+		}
+	}
+
+	const sortedEntries = [...groups.entries()].sort(([kA, a], [kB, b]) => {
+		if (kA !== kB) return kA < kB ? -1 : 1;
+		return a.minRid - b.minRid;
+	});
+
+	const metricColName = `${step.aggregation}${step.measureColumnId ? `_${step.measureColumnId}` : ""}`;
+	const viewRows: Record<string, string | number | null>[] = [];
+
+	for (const [, grp] of sortedEntries) {
+		let metricValue: number | null = null;
+		if (step.aggregation === "count_rows") {
+			metricValue = grp.rows.length;
+		} else if (step.measureColumnId) {
+			const nums: number[] = [];
+			for (const r of grp.rows) {
+				const n = canonicalCellToNumber(r.cells[step.measureColumnId]);
+				if (n !== null) nums.push(n);
+			}
+			if (step.aggregation === "count_valid") {
+				metricValue = nums.length;
+			} else if (nums.length > 0) {
+				if (step.aggregation === "sum")
+					metricValue = nums.reduce((a, b) => a + b, 0);
+				else if (step.aggregation === "mean")
+					metricValue = nums.reduce((a, b) => a + b, 0) / nums.length;
+				else if (step.aggregation === "min") metricValue = Math.min(...nums);
+				else if (step.aggregation === "max") metricValue = Math.max(...nums);
+				else if (step.aggregation === "median") {
+					nums.sort((a, b) => a - b);
+					metricValue = interpolateQuantile(nums, 0.5);
+				}
+			}
+		}
+		viewRows.push({
+			...grp.keyValues,
+			[metricColName]: metricValue,
+		});
+	}
+
+	return {
+		nextState: {
+			columns: state.columns.map((c) => ({ ...c })),
+			rows: state.rows.map(cloneRow),
+			aggregateViews: {
+				...state.aggregateViews,
+				[step.id]: {
+					stepId: step.id,
+					columns: [...step.groupColumnIds, metricColName],
+					rows: viewRows,
+					unit: step.unit,
+				},
+			},
+		},
+		effect: {
+			stepId: step.id,
+			op: step.op,
+			inputRowCount,
+			outputRowCount: inputRowCount,
+			removedRowCount: 0,
+			modifiedCellCount: 0,
+			flaggedCellCount: 0,
+			unknownCount: 0,
+			writtenColumns: [],
+			warnings,
+		},
+	};
+}

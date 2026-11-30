@@ -1,6 +1,6 @@
 # Kế hoạch triển khai DataFlow Assistant
 
-Baseline xác minh trên GitHub và checkout là `93c9ed4`. Repo hiện có brief và bộ tài liệu thiết kế. Kế hoạch dưới đây là lộ trình triển khai, các mốc ứng dụng chưa nghiệm thu. Dùng [đặc tả](../product/requirements.md), [hợp đồng worker](../contracts/worker-protocol.md) và [hướng dẫn nghiệm thu](../quality/acceptance.md).
+Baseline xác minh trên checkout hiện hành là `fdb287c`. Repo đã có đầy đủ mã nguồn ứng dụng (`src/`) và bộ kiểm thử (`tests/unit`, `tests/property`, `tests/e2e/kndataflow.spec.ts`) cùng bộ tài liệu thiết kế và benchmark `data_test_kaggle/`. Kế hoạch dưới đây đóng vai trò lộ trình phân gói P0–P5 và bản nâng cấp sản phẩm M1–M5; trạng thái chạy thực của từng môi trường/ca trình duyệt chỉ rời `NOT_RUN_REAL` khi có bằng chứng đo thực. Dùng [đặc tả](../product/requirements.md), [hợp đồng worker](../contracts/worker-protocol.md) và [hướng dẫn nghiệm thu](../quality/acceptance.md).
 
 ## 1. Việc làm trước
 
@@ -38,9 +38,16 @@ Nếu nhóm ít người, ghép A+B và C+D, giao E/H cho người kiểm chứn
 
 ## 4. Đo và tối ưu theo thứ tự
 
-- Ghi browser/version, OS, CPU/RAM, chế độ thường/riêng tư, build, WASM variant, fixture hash/seed, network và trạng thái cache. Tăng riêng số dòng, độ rộng cột, kích thước ô, số nhóm, missing/duplicate, ZIP expansion và JSON depth. Có lưới 1k, 10k, 50k, 100k và 200k dòng × 15/50/100 cột trong phép đo thăm dò, đánh dấu ngoài trần sản phẩm khi vượt.
+- Ghi browser/version, OS, CPU/RAM, chế độ thường/riêng tư, build, WASM variant, fixture hash/seed, network và trạng thái cache. Tăng riêng số dòng, độ rộng cột, kích thước ô, số nhóm, missing/duplicate, ZIP expansion và JSON depth. Lưới đo thăm dò gồm `1k, 10k, 50k, 100k, 200k` dòng ở `canonical_memory` / đối chứng và mở rộng qua chế độ columnar DuckDB-WASM lên tới trần sản phẩm `2.000.000` dòng / `200` cột / `20.000.000` ô logic / `200 MiB` CSV (đối chiếu qua bộ `data_test_kaggle` `T-K01`–`T-K08` và 10 vòng benchmark theo rubric 100 điểm + `Gate 0`), đánh dấu `RESOURCE_LIMIT` (`IMP04`) khi vượt trần.
 - Đo bootstrap, parse, profile, preview đầu/lặp, run, verify, export, thời gian UI và hủy. Ghi p50/p95, tỷ lệ lỗi và lượng nhớ quan sát được. Dùng mục tiêu đề xuất 30–60 giây cho luồng tương tác chịu tải và 50 ms cho phép dựng template HTML riêng. Cả hai cần đo ở fixture ghi rõ để chốt mục tiêu phát hành. Tách thời gian cold/warm. Nếu trình duyệt không cung cấp số nhớ, ghi phương pháp/thông tin thay thế có sẵn và giới hạn.
 - Ưu tiên loại bản sao lớn, chiếu đúng cột và phóng thích stage trước. Tối ưu sort/group/quantile, readback và writer ở điểm có số đo. Bật checkpoint hoặc index ảnh hưởng sau khi test tương đương exact và đo mức RAM thêm. Ngưỡng công bố dựa trên dữ liệu đo và khoảng dự phòng.
 - Với gateway, đo số lượt gọi và cố gắng provider, deadline, tỷ lệ proposal qua validation và lượng token; tính chi phí bằng số liệu sử dụng cộng bảng giá version đã kiểm. Phát hành cấu hình provider ở P4/P5. Tính năng cục bộ phải được nghiệm thu khi gateway tắt.
 
 Mỗi mốc bàn giao build/ref, fixture, oracle, kết quả PASS/FAIL/NOT_RUN_REAL theo môi trường và sơ đồ điểm nối. Mốc cuối lưu cả cấu hình tài nguyên, giới hạn hỗ trợ, lỗi còn biết và bước rollback static build/gateway có schema tương thích.
+
+## 5. Đóng gói nộp bài Kiroween (hậu P5, tùy chọn theo thể lệ)
+
+Tham chiếu [luật Kiroween trên Devpost](https://kiroween.devpost.com/rules). Phần này thực hiện sau khi hoàn thiện sản phẩm, không chặn tiến độ P0–P5:
+
+- Bổ sung và commit thư mục `.kiro/` (specs, steering, hooks/agents) vào repository công khai; đảm bảo `.gitignore` không chặn `.kiro/`.
+- Chuẩn bị Live URL chạy thực, bài mô tả (write-up) quy trình phát triển và video demo (~3 phút).

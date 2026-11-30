@@ -15,7 +15,10 @@ Theo thiết kế, file gốc và dữ liệu từng dòng được xử lý tr�
 
 ## Trạng thái dự án
 
-Repository hiện chứa đặc tả, workflow, kế hoạch triển khai và ca nghiệm thu. Mã ứng dụng và bản demo chưa có trong checkout. Sau khi thiết lập nền tảng trình duyệt, mốc chức năng đầu tiên là luồng CSV từ nhập, xem trước và duyệt đến kiểm chứng và xuất.
+Repository (tại checkout hiện hành `fdb287c`) đã có đầy đủ mã nguồn ứng dụng (`src/` gồm `domain`, `adapters`, `profiler`, `planner`, `compiler`, `verifier`, `worker`, `edge`, `views`, `storage`, `workspace` trên nền React 19 + TypeScript + Vite + DuckDB-WASM Web Worker + TanStack Table/Virtual + React Flow) cùng các bộ kiểm thử (`tests/unit`, `tests/property`, `tests/e2e/kndataflow.spec.ts`) và dữ liệu benchmark `data_test_kaggle/`.
+
+- Lệnh kiểm tra và đóng gói chuẩn: `npm run format`, `npm run validate` (`typecheck`, `lint`, `arch:check`, `test`), `npm run build`, `npm run test:e2e`.
+- Đánh giá sản phẩm sử dụng bộ ca chuẩn `T01`–`T23`, bộ benchmark Kaggle `T-K01`–`T-K08`, bộ kiểm ngữ nghĩa tự nhiên VI/EN & tạo cột tính toán `NL-01`–`NL-10`, và quy trình đối chiếu 10 vòng với 10 công cụ tham chiếu (`Gate 0` + thang điểm 100, mục tiêu `>= 92,0/100`). Ca trình duyệt/live endpoint chỉ chuyển khỏi `NOT_RUN_REAL` sau khi có bằng chứng chạy thực.
 
 - [Đặc tả kỹ thuật](docs/product/requirements.md) và [kiến trúc hệ thống](docs/architecture/system-design.md)
 - [Workflow tổng thể và đường dẫn theo từng công đoạn](docs/product/data-quality-workflow.md)
