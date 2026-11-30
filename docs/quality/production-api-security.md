@@ -5,7 +5,7 @@
 1. Mở HTTPS, xác nhận server chỉ phục vụ dist và hai route gateway. Kiểm HTML, các header và phản hồi GET với đường dẫn tới cấu hình server.
 2. Gửi DTO thử thiếu Origin, sai Origin, sai schema và đúng schema với provider chưa cấu hình. Kiểm status và nội dung lỗi an toàn. Trong trình duyệt, kiểm hủy consent, payload sau consent, offline fallback và baseline từ cùng bộ fixture.
 3. Kiểm server adapter với credential sinh ngẫu nhiên và transport mô phỏng. Kiểm header gửi Google, chính sách redirect và lỗi upstream. Kiểm toàn bộ bundle, danh sách file chuẩn bị commit và lịch sử Git bằng scanner. Kiểm quy tắc bỏ qua file key và hook trước commit.
-4. Đối chiếu các thiết lập remote, advisory npm và kết quả Actions. CI dùng token đọc, action ghim SHA, chạy unit, build, quét lịch sử và bundle. Sau push thành công lên main, workflow giao dist dưới dạng artifact theo SHA. Bản chạy trên Mac cần cập nhật backend cùng revision và khởi động lại khi phát hành.
+4. Đối chiếu các thiết lập remote, advisory npm và kết quả Actions. CI dùng token đọc, action ghim SHA, chạy unit, build, quét lịch sử và bundle. Sau push thành công lên main, workflow giao dist, backend và lockfile cùng SHA. Giải nén artifact ở thư mục release riêng trên Mac, chạy `npm ci --omit=dev`, rồi khởi động origin từ thư mục đó với biến môi trường của host.
 
 ## Kết nối Gemini trên Mac
 

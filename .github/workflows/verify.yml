@@ -25,11 +25,19 @@ jobs:
       - run: node --experimental-transform-types --test tests/server/gemini.test.mjs
       - run: npm run build
       - name: Scan browser distribution
-        run: '"$(go env GOPATH)/bin/gitleaks" dir --redact dist'
-      - name: Deliver verified browser build
+        run: '"$(go env GOPATH)/bin/gitleaks" dir --config .gitleaks.toml --redact dist'
+      - name: Deliver verified Mac-host package
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: dataflow-browser-${{ github.sha }}
-          path: dist/
+          name: dataflow-host-${{ github.sha }}
+          path: |
+            dist/
+            config/serve.mjs
+            config/edge-api.mjs
+            config/gemini.mjs
+            src/domain/
+            src/edge/
+            package.json
+            package-lock.json
           if-no-files-found: error
