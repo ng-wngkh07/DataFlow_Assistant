@@ -17,6 +17,10 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+	AiPlanResponseSchema,
+	AiSuggestOutlierResponseSchema,
+} from "../domain/ai-responses.ts";
+import {
 	type ApprovalGrant,
 	buildConsentOutlierSuggestPayload,
 	buildDiagnosticQuickFix,
@@ -55,6 +59,7 @@ import {
 	type VerifiedPageData,
 } from "../worker/client.ts";
 import { AiConsentModal } from "./components/AiConsentModal.tsx";
+import type { AiSuggestionResult } from "./components/AiSuggestionResult.tsx";
 import { DashboardPanel } from "./components/DashboardPanel.tsx";
 import { type ColumnQuickAction, DataGrid } from "./components/DataGrid.tsx";
 import {
@@ -180,6 +185,9 @@ export function App() {
 		| null
 	>(null);
 	const aiSession = useRef(0);
+	const [aiSuggestion, setAiSuggestion] = useState<AiSuggestionResult | null>(
+		null,
+	);
 	const [exportLog, setExportLog] = useState<string[]>([]);
 
 	useEffect(() => {
@@ -244,6 +252,8 @@ export function App() {
 	);
 
 	const invalidateDraftOnWorker = useCallback(async () => {
+		setAiConsent(null);
+		setAiSuggestion(null);
 		setPreview(null);
 		setApproval(null);
 		setConfirmEmpty(false);
@@ -266,6 +276,7 @@ export function App() {
 
 			aiSession.current += 1;
 			setAiConsent(null);
+			setAiSuggestion(null);
 			revokeDownloadUrls();
 			setBusy(true);
 			setActiveFault(null);
@@ -403,6 +414,7 @@ export function App() {
 	const handleReset = async () => {
 		aiSession.current += 1;
 		setAiConsent(null);
+		setAiSuggestion(null);
 		revokeDownloadUrls();
 		await clientRef.current?.send("RESET", {});
 		setDescriptor(null);
@@ -722,17 +734,27 @@ export function App() {
 		const client = clientRef.current;
 		if (!client || !descriptor) return;
 		const session = aiSession.current;
+		const { draftSeq } = client.getState();
 		const built = await client.buildAiConsentPayload({
 			language: locale,
 			goals: ["clean_duplicates", "trim_text", "handle_missing"],
 			includeCategoryColumns: optInCategoryCols,
 		});
-		if (built && session === aiSession.current)
+		if (
+			built &&
+			session === aiSession.current &&
+			draftSeq === client.getState().draftSeq
+		)
 			setAiConsent({ endpoint: "/api/plan", ...built });
 	};
 
 	const handleOutlierAiConsent = () => {
-		if (!outlierData || !descriptor) return;
+		if (
+			!outlierData ||
+			!descriptor ||
+			outlierData.columnId !== selectedOutlierColId
+		)
+			return;
 		const index = descriptor.columns.findIndex(
 			(col) => col.columnId === outlierData.columnId,
 		);
@@ -760,10 +782,19 @@ export function App() {
 		const client = clientRef.current;
 		if (!aiConsent || !descriptor || !client) return;
 		const session = ++aiSession.current;
-		const draftSeq = client.getState().draftSeq;
-		const isCurrent = () =>
-			session === aiSession.current && draftSeq === client.getState().draftSeq;
+		const workspace = client.getState();
+		const isCurrent = () => {
+			const { generation, epoch, revision, draftSeq } = client.getState();
+			return (
+				session === aiSession.current &&
+				generation === workspace.generation &&
+				epoch === workspace.epoch &&
+				revision === workspace.revision &&
+				draftSeq === workspace.draftSeq
+			);
+		};
 		setAiConsent(null);
+		setAiSuggestion(null);
 
 		try {
 			const response = await fetch(aiConsent.endpoint, {
@@ -776,16 +807,55 @@ export function App() {
 			if (response.ok) {
 				const result: unknown = await response.json();
 				if (!isCurrent()) return;
-				if (
-					result &&
-					typeof result === "object" &&
-					"origin" in result &&
-					(result.origin === "primary" || result.origin === "fallback")
-				) {
+
+				let suggestion: AiSuggestionResult | null = null;
+				if (aiConsent.endpoint === "/api/plan") {
+					const parsed = AiPlanResponseSchema.safeParse(result);
+					if (parsed.success && parsed.data.origin !== "local_fallback") {
+						const { suggestions, clarifications, origin, proposalId } =
+							parsed.data;
+						const columns = new Map(
+							descriptor.columns.map((column) => [
+								column.columnId,
+								column.displayLabel,
+							]),
+						);
+						const bound = suggestions.flatMap((item) => {
+							const column = columns.get(
+								aiConsent.aliasToColumnId[item.columnAlias] ?? "",
+							);
+							return column === undefined ? [] : [{ ...item, column }];
+						});
+						if (bound.length === suggestions.length) {
+							suggestion = {
+								kind: "plan",
+								origin,
+								proposalId,
+								suggestions: bound,
+								clarifications,
+							};
+						}
+					}
+				} else if (outlierData) {
+					const parsed = AiSuggestOutlierResponseSchema.safeParse(result);
+					if (parsed.success && parsed.data.origin !== "local_fallback") {
+						const { recommendedMethod, reasonCode, origin } = parsed.data;
+						suggestion = {
+							kind: "outlier",
+							origin,
+							column: outlierData.columnLabel,
+							recommendedMethod,
+							reasonCode,
+						};
+					}
+				}
+				if (suggestion) {
+					setAiSuggestion(suggestion);
+					setPlanTab(suggestion.kind === "plan" ? "advisor" : "tools");
 					setStatusMessage(
 						locale === "vi"
-							? `AI Gateway (${result.origin}) đã phản hồi.`
-							: `AI Gateway (${result.origin}) responded.`,
+							? `AI Gateway (${suggestion.origin}) đã phản hồi.`
+							: `AI Gateway (${suggestion.origin}) responded.`,
 					);
 					return;
 				}
@@ -1395,6 +1465,7 @@ export function App() {
 						numericColumns={numericColumns}
 						selectedOutlierColId={selectedOutlierColId}
 						outlierData={outlierData}
+						aiSuggestion={aiSuggestion}
 						onSelectStep={setSelectedStepId}
 						onInspectNode={(nid) => void handleInspectNode(nid)}
 						onOpenNdv={(nid, rtab) => handleOpenNdv(nid, rtab)}
@@ -1416,8 +1487,11 @@ export function App() {
 						onSaveRecipe={() => void handleSaveRecipe()}
 						onApplyRecipe={(r) => void handleApplyRecipe(r)}
 						onSelectOutlierColumn={(cid) => {
-							if (descriptor)
-								void loadOutlierForColumn(cid, descriptor.columns);
+							if (!descriptor || cid === selectedOutlierColId) return;
+							aiSession.current += 1;
+							setAiConsent(null);
+							setAiSuggestion(null);
+							void loadOutlierForColumn(cid, descriptor.columns);
 						}}
 						onApplyOutlierFilter={({
 							columnId,

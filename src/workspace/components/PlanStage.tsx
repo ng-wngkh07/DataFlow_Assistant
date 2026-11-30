@@ -31,6 +31,10 @@ import type {
 } from "../../domain/index.ts";
 import type { Recipe } from "../../storage/recipes.ts";
 import { type Locale, t } from "../i18n.ts";
+import {
+	type AiSuggestionResult,
+	AiSuggestionResultCard,
+} from "./AiSuggestionResult.tsx";
 import { type ColumnQuickAction, DataGrid } from "./DataGrid.tsx";
 import { NodeInspectorDrawer } from "./NodeInspectorDrawer.tsx";
 import { OutlierAdvisorPanel } from "./OutlierAdvisorPanel.tsx";
@@ -64,6 +68,7 @@ interface PlanStageProps {
 	recipes: readonly Recipe[];
 	numericColumns: readonly ColumnDescriptor[];
 	selectedOutlierColId: string;
+	aiSuggestion: AiSuggestionResult | null;
 	outlierData: {
 		columnId: string;
 		columnLabel: string;
@@ -235,6 +240,7 @@ export function PlanStage({
 	recipes,
 	numericColumns,
 	selectedOutlierColId,
+	aiSuggestion,
 	outlierData,
 	onSelectStep,
 	onInspectNode,
@@ -622,6 +628,10 @@ export function PlanStage({
 						})}
 					</div>
 
+					{leftTab === "advisor" && aiSuggestion?.kind === "plan" && (
+						<AiSuggestionResultCard result={aiSuggestion} locale={locale} />
+					)}
+
 					{leftTab === "advisor" && (
 						<SuggestionHub
 							initialPrompt={initialPrompt}
@@ -719,6 +729,10 @@ export function PlanStage({
 							existingStepCount={planSteps.length}
 							onApplyTemplate={onApplyStepsBatch}
 						/>
+					)}
+
+					{leftTab === "tools" && aiSuggestion?.kind === "outlier" && (
+						<AiSuggestionResultCard result={aiSuggestion} locale={locale} />
 					)}
 
 					{leftTab === "tools" && (
