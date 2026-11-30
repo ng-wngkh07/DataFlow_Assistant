@@ -202,7 +202,7 @@ export const AI_GATEWAY_LIMITS = {
  */
 export const MODEL_ROUTING_POLICY = {
 	providerVersion: "v1-2026-11",
-	primaryModel: "gemini-2.5-flash-lite",
+	primaryModel: "gemini-3.5-flash-lite",
 	fallbackModel: "llama-3.1-8b-instant",
 	maxSuggestOutputTokens: 250,
 } as const;
