@@ -1,20 +1,4 @@
-import {
-	AlertCircle,
-	BarChart3,
-	CheckCircle2,
-	Download,
-	FileCode2,
-	FileSpreadsheet,
-	FileText,
-	Globe,
-	type Layers,
-	Moon,
-	RotateCcw,
-	ShieldCheck,
-	StopCircle,
-	Sun,
-	Workflow,
-} from "lucide-react";
+import { AlertCircle } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
 	type ApprovalGrant,
@@ -43,10 +27,9 @@ import {
 	type Recipe,
 	rebindRecipeToColumns,
 } from "../storage/recipes.ts";
-import type {
-	ChartFamily,
-	DashboardChartSeries,
-	ViewFilterSpec,
+import {
+	COLUMNAR_CHART_ROW_LIMIT,
+	type DashboardChartSeries,
 } from "../views/dashboard/series.ts";
 import {
 	type BuiltAiConsentData,
@@ -55,17 +38,18 @@ import {
 	type VerifiedPageData,
 } from "../worker/client.ts";
 import { AiConsentModal } from "./components/AiConsentModal.tsx";
-import { DashboardPanel } from "./components/DashboardPanel.tsx";
-import { type ColumnQuickAction, DataGrid } from "./components/DataGrid.tsx";
+import type { ChartRequest } from "./components/DashboardPanel.tsx";
+import type { ColumnQuickAction } from "./components/DataGrid.tsx";
+import { ExportStage } from "./components/ExportStage.tsx";
 import {
 	ImportStage,
 	type NeedsInputContext,
 } from "./components/ImportStage.tsx";
 import { NodeDetailsModal } from "./components/NodeDetailsModal.tsx";
 import { PlanStage } from "./components/PlanStage.tsx";
+import { ResultsStage, type ResultTab } from "./components/ResultsStage.tsx";
+import { type StageId, WorkspaceShell } from "./components/WorkspaceShell.tsx";
 import { formatFaultMessage, type Locale, type ThemeMode, t } from "./i18n.ts";
-
-type StageId = "import" | "plan" | "verify" | "export";
 
 const SAMPLE_F04_CSV = [
 	"ma,ngay,luong,khu_vuc",
@@ -99,9 +83,7 @@ export function App() {
 		"advisor" | "palette" | "gallery" | "tools"
 	>("advisor");
 	const [welcomeGoal, setWelcomeGoal] = useState("");
-	const [verifyTab, setVerifyTab] = useState<
-		"dashboard" | "audit" | "clean" | "aggregates"
-	>("dashboard");
+	const [verifyTab, setVerifyTab] = useState<ResultTab>("audit");
 
 	const clientRef = useRef<DataFlowWorkerClient | null>(null);
 	const recipeStoreRef = useRef(createRecipeStore());
@@ -908,6 +890,7 @@ export function App() {
 			}
 			const manifest = res.data as VerifiedRunManifest;
 			setVerifiedManifest(manifest);
+			setVerifyTab("audit");
 			setVerifiedPage(0);
 			const vPage = await client.getVerifiedPage(manifest.runId, 0, 50);
 			if (vPage) setVerifiedPageData(vPage);
@@ -1010,14 +993,7 @@ export function App() {
 	};
 
 	const handleLoadChart = useCallback(
-		async (spec: {
-			family: ChartFamily;
-			xColumnId: string;
-			yColumnId?: string;
-			seriesColumnId?: string;
-			aggregation: "sum" | "mean" | "count";
-			viewFilter?: ViewFilterSpec;
-		}): Promise<DashboardChartSeries | null> => {
+		async (spec: ChartRequest): Promise<DashboardChartSeries | null> => {
 			const client = clientRef.current;
 			if (!client || !verifiedManifest) return null;
 			const res = await client.send("VIEW", {
@@ -1066,221 +1042,69 @@ export function App() {
 		[descriptor],
 	);
 
-	const stageItems: {
-		id: StageId;
-		label: string;
-		done: boolean;
-		icon: typeof Layers;
-	}[] = [
-		{
-			id: "import",
-			label: t(locale, "stageImport"),
-			done: Boolean(descriptor),
-			icon: FileSpreadsheet,
-		},
-		{
-			id: "plan",
-			label: t(locale, "stagePlan"),
-			done: Boolean(preview || verifiedManifest),
-			icon: Workflow,
-		},
-		{
-			id: "verify",
-			label: t(locale, "stageVerify"),
-			done: Boolean(verifiedManifest),
-			icon: BarChart3,
-		},
-		{
-			id: "export",
-			label: t(locale, "stageExport"),
-			done: exportLog.length > 0,
-			icon: Download,
-		},
-	];
+	const completed = new Set<StageId>();
+	if (descriptor) completed.add("import");
+	if (preview || verifiedManifest) completed.add("plan");
+	if (verifiedManifest) completed.add("verify");
+	if (exportLog.length) completed.add("export");
 
 	return (
-		<div className="min-h-screen flex flex-col">
-			{/* Top Application Header */}
-			<header
-				className="px-5 py-3 border-b flex flex-wrap items-center justify-between gap-3 sticky top-0 z-30"
-				style={{
-					backgroundColor: "var(--bg-surface)",
-					borderColor: "var(--border-subtle)",
-				}}
-			>
-				<div className="flex flex-wrap items-center gap-3">
-					<div className="flex items-center gap-2">
+		<>
+			<WorkspaceShell
+				locale={locale}
+				theme={theme}
+				stage={stage}
+				descriptor={descriptor}
+				completed={completed}
+				busy={busy}
+				onStage={setStage}
+				onLocale={() => setLocale((prev) => (prev === "vi" ? "en" : "vi"))}
+				onTheme={() =>
+					setTheme((prev) => (prev === "daylight" ? "exorcist" : "daylight"))
+				}
+				onCancel={() => void clientRef.current?.cancelWithWatchdog()}
+				onReset={handleReset}
+				status={
+					(statusMessage || activeFault || storageWarning) && (
 						<div
-							className="w-8 h-8 rounded-lg flex items-center justify-center font-extrabold text-sm"
+							role="status"
+							aria-live="polite"
+							className="df-status"
 							style={{
-								backgroundColor: "var(--accent-primary)",
-								color: "var(--accent-contrast)",
-							}}
-						>
-							KN
-						</div>
-						<div>
-							<h1 className="text-base font-extrabold leading-tight">
-								{t(locale, "appTitle")}
-							</h1>
-							<p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-								{t(locale, "appSubtitle")}
-							</p>
-						</div>
-					</div>
-
-					<span
-						className="text-[11px] font-semibold px-2.5 py-1 rounded-full inline-flex items-center gap-1"
-						style={{
-							backgroundColor: "var(--status-ok-bg)",
-							color: "var(--status-ok)",
-						}}
-					>
-						<ShieldCheck className="w-3.5 h-3.5" />
-						{t(locale, "offlineBadge")}
-					</span>
-				</div>
-
-				<div className="flex items-center gap-2">
-					{busy && (
-						<button
-							type="button"
-							className="px-3 py-1.5 text-xs rounded-lg font-semibold cursor-pointer inline-flex items-center gap-1"
-							style={{
-								backgroundColor: "var(--status-err-bg)",
-								color: "var(--status-err)",
-							}}
-							onClick={() => void clientRef.current?.cancelWithWatchdog()}
-						>
-							<StopCircle className="w-3.5 h-3.5" />
-							{t(locale, "cancelBtn")}
-						</button>
-					)}
-					<button
-						type="button"
-						className="df-btn-secondary px-2.5 py-1.5 text-xs rounded-lg font-medium cursor-pointer inline-flex items-center gap-1"
-						onClick={() => setLocale((prev) => (prev === "vi" ? "en" : "vi"))}
-					>
-						<Globe className="w-3.5 h-3.5" />
-						{locale === "vi" ? "EN" : "VI"}
-					</button>
-					<button
-						type="button"
-						className="df-btn-secondary px-2.5 py-1.5 text-xs rounded-lg font-medium cursor-pointer inline-flex items-center gap-1"
-						onClick={() =>
-							setTheme((prev) =>
-								prev === "daylight" ? "exorcist" : "daylight",
-							)
-						}
-					>
-						{theme === "daylight" ? (
-							<Moon className="w-3.5 h-3.5" />
-						) : (
-							<Sun className="w-3.5 h-3.5" />
-						)}
-						{theme === "daylight"
-							? t(locale, "themeExorcist")
-							: t(locale, "themeDaylight")}
-					</button>
-					<button
-						type="button"
-						className="df-btn-secondary px-2.5 py-1.5 text-xs rounded-lg font-medium cursor-pointer inline-flex items-center gap-1"
-						style={{ color: "var(--status-err)" }}
-						onClick={handleReset}
-					>
-						<RotateCcw className="w-3.5 h-3.5" />
-						{t(locale, "resetBtn")}
-					</button>
-				</div>
-			</header>
-
-			{/* 4-Stage Progress Stepper */}
-			<nav
-				aria-label="Workspace stages"
-				className="px-5 py-2.5 border-b flex flex-wrap items-center gap-2"
-				style={{
-					backgroundColor: "var(--bg-muted)",
-					borderColor: "var(--border-subtle)",
-				}}
-			>
-				{stageItems.map(({ id, label, done, icon: Icon }) => {
-					const isCurrent = stage === id;
-					return (
-						<button
-							key={id}
-							type="button"
-							aria-current={isCurrent ? "step" : undefined}
-							disabled={id !== "import" && !descriptor}
-							title={
-								id !== "import" && !descriptor
-									? t(locale, "noDataset")
-									: undefined
-							}
-							className="px-3.5 py-2 text-xs rounded-lg font-semibold cursor-pointer border inline-flex items-center gap-2 transition-all"
-							style={{
-								backgroundColor: isCurrent
-									? "var(--accent-primary)"
+								backgroundColor: activeFault
+									? "var(--status-err-bg)"
 									: "var(--bg-surface)",
-								color: isCurrent
-									? "var(--accent-contrast)"
-									: "var(--text-primary)",
-								borderColor: isCurrent
-									? "var(--accent-primary)"
-									: "var(--border-subtle)",
+								borderColor: "var(--border-subtle)",
 							}}
-							onClick={() => setStage(id)}
 						>
-							<Icon className="w-3.5 h-3.5" />
-							<span>{label}</span>
-							{done && !isCurrent && (
-								<CheckCircle2
-									className="w-3.5 h-3.5"
-									style={{ color: "var(--status-ok)" }}
-								/>
+							<span className="font-medium">{statusMessage}</span>
+							{activeFault && (
+								<div
+									className="flex items-center gap-1.5 font-semibold"
+									style={{ color: "var(--status-err)" }}
+								>
+									<AlertCircle className="w-4 h-4 shrink-0" />
+									<span>
+										[{activeFault.family ?? activeFault.code}]{" "}
+										{formatFaultMessage(activeFault, locale)}
+									</span>
+								</div>
 							)}
-						</button>
-					);
-				})}
-			</nav>
-
-			{/* Human-Readable Status & Fault Banner */}
-			{(statusMessage || activeFault || storageWarning) && (
-				<div
-					role="status"
-					aria-live="polite"
-					className="px-5 py-2.5 text-xs border-b flex flex-wrap items-center justify-between gap-2"
-					style={{
-						backgroundColor: activeFault
-							? "var(--status-err-bg)"
-							: "var(--bg-surface)",
-						borderColor: "var(--border-subtle)",
-					}}
-				>
-					<span className="font-medium">{statusMessage}</span>
-					{activeFault && (
-						<div
-							className="flex items-center gap-1.5 font-semibold"
-							style={{ color: "var(--status-err)" }}
-						>
-							<AlertCircle className="w-4 h-4 shrink-0" />
-							<span>
-								[{activeFault.family ?? activeFault.code}]{" "}
-								{formatFaultMessage(activeFault, locale)}
-							</span>
+							{storageWarning && (
+								<span style={{ color: "var(--status-warn)" }}>
+									[{storageWarning}]{" "}
+									{locale === "vi"
+										? "Lưu tạm trong phiên"
+										: "Session-only storage"}
+								</span>
+							)}
 						</div>
-					)}
-					{storageWarning && (
-						<span style={{ color: "var(--status-warn)" }}>
-							[{storageWarning}] Session RAM mode
-						</span>
-					)}
-				</div>
-			)}
-
-			{/* Main Content Area */}
-			<main className="flex-1 p-5 max-w-[1600px] w-full mx-auto flex flex-col gap-5">
+					)
+				}
+			>
 				{stage === "import" && (
 					<ImportStage
+						busy={busy}
 						locale={locale}
 						activeTab={importTab}
 						onTabChange={setImportTab}
@@ -1464,402 +1288,47 @@ export function App() {
 					/>
 				)}
 
-				{/* STAGE 3: VERIFY, AUDIT, CLEAN TABLE, AGGREGATES & 6-CHART DASHBOARD */}
 				{stage === "verify" && (
-					<section className="flex flex-col gap-4">
-						{verifiedManifest ? (
-							<>
-								<div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-									<div className="df-card p-4">
-										<div
-											className="text-[11px]"
-											style={{ color: "var(--text-muted)" }}
-										>
-											Verified Run ID
-										</div>
-										<div
-											className="text-sm font-bold font-mono mt-1"
-											data-testid="verified-run-id"
-										>
-											{verifiedManifest.runId}
-										</div>
-									</div>
-									<div className="df-card p-4">
-										<div
-											className="text-[11px]"
-											style={{ color: "var(--text-muted)" }}
-										>
-											Verified Rows (ORDER BY rid)
-										</div>
-										<div className="text-xl font-extrabold mt-1">
-											<span data-testid="verified-row-count">
-												{verifiedManifest.verifiedRowCount}
-											</span>{" "}
-											<span
-												className="text-xs font-normal"
-												style={{ color: "var(--text-muted)" }}
-											>
-												/ {verifiedManifest.inputRowCount}
-											</span>
-										</div>
-									</div>
-									<div className="df-card p-4">
-										<div
-											className="text-[11px]"
-											style={{ color: "var(--text-muted)" }}
-										>
-											Health Score (Raw → After)
-										</div>
-										<div
-											className="text-xl font-extrabold mt-1"
-											style={{ color: "var(--status-ok)" }}
-										>
-											{verifiedManifest.healthRaw.score?.toFixed(1) ?? "N/A"}% →{" "}
-											{verifiedManifest.healthAfterRetained.score?.toFixed(1) ??
-												"N/A"}
-											%
-										</div>
-									</div>
-									<div className="df-card p-4 flex items-center justify-between">
-										<div>
-											<div
-												className="text-[11px]"
-												style={{ color: "var(--text-muted)" }}
-											>
-												Export Ready
-											</div>
-											<div
-												className="text-xs font-semibold mt-1"
-												style={{ color: "var(--status-ok)" }}
-											>
-												CSV · XLSX · HTML
-											</div>
-										</div>
-										<button
-											type="button"
-											className="df-btn-primary px-3 py-2 rounded-lg text-xs font-semibold cursor-pointer"
-											onClick={() => setStage("export")}
-										>
-											{locale === "vi" ? "Tải file →" : "Export →"}
-										</button>
-									</div>
-								</div>
-
-								<div className="flex flex-wrap gap-2">
-									{(
-										[
-											[
-												"dashboard",
-												locale === "vi"
-													? "Biểu đồ (6 họ)"
-													: "6-Chart Dashboard",
-											],
-											[
-												"audit",
-												locale === "vi"
-													? `Nhật ký kiểm chứng (${verifiedManifest.stepEffects.length})`
-													: `Audit Trail (${verifiedManifest.stepEffects.length})`,
-											],
-											[
-												"clean",
-												locale === "vi"
-													? `Bảng sạch đã kiểm chứng (${verifiedManifest.verifiedRowCount})`
-													: `Verified Clean Table (${verifiedManifest.verifiedRowCount})`,
-											],
-											[
-												"aggregates",
-												locale === "vi"
-													? `Bảng tổng hợp nhóm (${verifiedManifest.aggregateViewIds.length})`
-													: `Aggregate Views (${verifiedManifest.aggregateViewIds.length})`,
-											],
-										] as const
-									).map(([id, label]) => (
-										<button
-											key={id}
-											type="button"
-											className="px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer"
-											style={{
-												backgroundColor:
-													verifyTab === id
-														? "var(--accent-primary)"
-														: "var(--bg-surface)",
-												color:
-													verifyTab === id
-														? "var(--accent-contrast)"
-														: "var(--text-primary)",
-												borderColor:
-													verifyTab === id
-														? "var(--accent-primary)"
-														: "var(--border-subtle)",
-											}}
-											onClick={() => setVerifyTab(id)}
-										>
-											{label}
-										</button>
-									))}
-								</div>
-
-								{verifyTab === "dashboard" && (
-									<DashboardPanel
-										columns={verifiedManifest.columns}
-										onLoadChart={handleLoadChart}
-									/>
-								)}
-
-								{verifyTab === "audit" && (
-									<div className="df-card p-4 overflow-auto">
-										<table className="w-full text-xs border-collapse">
-											<thead style={{ backgroundColor: "var(--bg-muted)" }}>
-												<tr>
-													<th className="p-2 text-left border-b">Step</th>
-													<th className="p-2 text-left border-b">Operation</th>
-													<th className="p-2 text-left border-b">In</th>
-													<th className="p-2 text-left border-b">Out</th>
-													<th className="p-2 text-left border-b">Removed</th>
-													<th className="p-2 text-left border-b">Modified</th>
-													<th className="p-2 text-left border-b">Flagged</th>
-												</tr>
-											</thead>
-											<tbody>
-												{verifiedManifest.stepEffects.map((s) => (
-													<tr key={s.stepId} className="border-b">
-														<td className="p-2 font-mono">{s.stepId}</td>
-														<td className="p-2 font-semibold">{s.op}</td>
-														<td className="p-2">{s.inputRowCount}</td>
-														<td className="p-2">{s.outputRowCount}</td>
-														<td className="p-2">{s.removedRowCount}</td>
-														<td className="p-2">{s.modifiedCellCount}</td>
-														<td className="p-2">{s.flaggedCellCount}</td>
-													</tr>
-												))}
-											</tbody>
-										</table>
-									</div>
-								)}
-
-								{verifyTab === "clean" && verifiedPageData && (
-									<div className="df-card p-4">
-										<DataGrid
-											columns={verifiedManifest.columns}
-											rows={verifiedPageData.rows}
-											totalRows={verifiedPageData.total}
-											page={verifiedPage}
-											pageSize={50}
-											onPageChange={(nextP) => {
-												setVerifiedPage(nextP);
-												void clientRef.current
-													?.getVerifiedPage(
-														verifiedManifest.runId,
-														nextP * 50,
-														50,
-													)
-													.then((d) => {
-														if (d) setVerifiedPageData(d);
-													});
-											}}
-										/>
-									</div>
-								)}
-
-								{verifyTab === "aggregates" && (
-									<div className="flex flex-col gap-3">
-										{Object.values(verifiedPageData?.aggregateViews ?? {})
-											.length === 0 ? (
-											<div
-												className="df-card p-6 text-xs"
-												style={{ color: "var(--text-muted)" }}
-											>
-												No group_and_aggregate steps in this run.
-											</div>
-										) : (
-											Object.values(verifiedPageData?.aggregateViews ?? {}).map(
-												(v) => (
-													<div
-														key={v.stepId}
-														className="df-card p-4 overflow-auto"
-													>
-														<h3 className="text-xs font-bold mb-2">
-															Aggregate View: {v.stepId}
-														</h3>
-														<table className="w-full text-xs border-collapse">
-															<thead
-																style={{ backgroundColor: "var(--bg-muted)" }}
-															>
-																<tr>
-																	{v.columns.map((col) => (
-																		<th
-																			key={col}
-																			className="p-2 text-left border-b"
-																		>
-																			{col}
-																		</th>
-																	))}
-																</tr>
-															</thead>
-															<tbody>
-																{v.rows.map((r) => (
-																	<tr
-																		key={`${v.stepId}-${v.columns.map((c) => String(r[c] ?? "")).join("|")}`}
-																		className="border-b"
-																	>
-																		{v.columns.map((col) => (
-																			<td key={col} className="p-2 font-mono">
-																				{String(r[col] ?? "null")}
-																			</td>
-																		))}
-																	</tr>
-																))}
-															</tbody>
-														</table>
-													</div>
-												),
-											)
-										)}
-									</div>
-								)}
-							</>
-						) : (
-							<div
-								className="df-card p-8 text-center text-sm"
-								style={{ color: "var(--text-secondary)" }}
-							>
-								{locale === "vi"
-									? "Hãy Xem trước, Phê duyệt và Thực thi kế hoạch ở Chặng 2 trước."
-									: "Preview, approve, and run a plan in Stage 2 first."}
-							</div>
-						)}
-					</section>
+					<ResultsStage
+						locale={locale}
+						verifiedManifest={verifiedManifest}
+						verifyTab={verifyTab}
+						verifiedPageData={verifiedPageData}
+						verifiedPage={verifiedPage}
+						rowLimit={
+							profile?.engineMode === "duckdb_columnar"
+								? COLUMNAR_CHART_ROW_LIMIT
+								: undefined
+						}
+						onTabChange={setVerifyTab}
+						onPageChange={(nextPage) => {
+							if (!verifiedManifest) return;
+							void clientRef.current
+								?.getVerifiedPage(verifiedManifest.runId, nextPage * 50, 50)
+								.then((data) => {
+									if (data) {
+										setVerifiedPageData(data);
+										setVerifiedPage(nextPage);
+									}
+								});
+						}}
+						onLoadChart={handleLoadChart}
+						onPlan={() => setStage("plan")}
+						onExport={() => setStage("export")}
+					/>
 				)}
 
-				{/* STAGE 4: EXPORT */}
 				{stage === "export" && (
-					<section className="flex flex-col gap-4">
-						{verifiedManifest ? (
-							<>
-								<div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-									<div className="df-card p-5 flex flex-col justify-between gap-4">
-										<div className="flex flex-col gap-1.5">
-											<div className="flex items-center gap-2 font-bold text-sm">
-												<FileText
-													className="w-5 h-5"
-													style={{ color: "var(--accent-primary)" }}
-												/>
-												<span>CSV (100% Full Export)</span>
-											</div>
-											<p
-												className="text-xs"
-												style={{ color: "var(--text-secondary)" }}
-											>
-												UTF-8 BOM, escaping công thức an toàn (=, +, -, @) cho ô
-												text, xuất đủ{" "}
-												<strong>
-													{verifiedManifest.verifiedRowCount.toLocaleString()}
-												</strong>{" "}
-												dòng. Lưu ý: Excel có thể tự ép kiểu khi mở CSV trực
-												tiếp; dùng XLSX nếu cần giữ chặt định dạng mã số 0 đầu.
-											</p>
-										</div>
-										<button
-											type="button"
-											data-testid="btn-export-csv"
-											className="df-btn-primary px-4 py-2.5 rounded-lg text-xs font-semibold cursor-pointer"
-											onClick={() => void handleExport("csv")}
-										>
-											{t(locale, "exportCsvBtn")}
-										</button>
-									</div>
-
-									<div className="df-card p-5 flex flex-col justify-between gap-4">
-										<div className="flex flex-col gap-1.5">
-											<div className="flex items-center gap-2 font-bold text-sm">
-												<FileSpreadsheet
-													className="w-5 h-5"
-													style={{ color: "var(--status-ok)" }}
-												/>
-												<span>XLSX (Values-Only)</span>
-											</div>
-											<p
-												className="text-xs"
-												style={{ color: "var(--text-secondary)" }}
-											>
-												Xuất đủ{" "}
-												<strong>
-													{verifiedManifest.verifiedRowCount.toLocaleString()}
-												</strong>{" "}
-												dòng theo thứ tự <code>rid</code>, khóa cứng các cột mã
-												định danh (VD: <code>0012</code>) ở kiểu chuỗi (string).
-											</p>
-										</div>
-										<button
-											type="button"
-											data-testid="btn-export-xlsx"
-											className="df-btn-secondary px-4 py-2.5 rounded-lg text-xs font-semibold cursor-pointer"
-											style={{
-												borderColor: "var(--status-ok)",
-												color: "var(--status-ok)",
-											}}
-											onClick={() => void handleExport("xlsx")}
-										>
-											{t(locale, "exportXlsxBtn")}
-										</button>
-									</div>
-
-									<div className="df-card p-5 flex flex-col justify-between gap-4">
-										<div className="flex flex-col gap-1.5">
-											<div className="flex items-center gap-2 font-bold text-sm">
-												<FileCode2
-													className="w-5 h-5"
-													style={{ color: "var(--status-warn)" }}
-												/>
-												<span>Standalone HTML Report</span>
-											</div>
-											<p
-												className="text-xs"
-												style={{ color: "var(--text-secondary)" }}
-											>
-												1 file HTML độc lập chạy 100% offline (0 script/font
-												ngoài), thoát toàn bộ ký tự markup trong ô thành văn bản
-												an toàn, kèm sổ Audit &amp; điểm sức khỏe.
-											</p>
-										</div>
-										<button
-											type="button"
-											data-testid="btn-export-html"
-											className="df-btn-secondary px-4 py-2.5 rounded-lg text-xs font-semibold cursor-pointer"
-											onClick={() => void handleExport("html")}
-										>
-											{t(locale, "exportHtmlBtn")}
-										</button>
-									</div>
-								</div>
-
-								{exportLog.length > 0 && (
-									<div
-										className="df-card p-4 flex flex-col gap-1.5 text-xs"
-										data-testid="export-log"
-									>
-										<strong>Export History (Current Session)</strong>
-										{exportLog.map((line) => (
-											<div key={line} style={{ color: "var(--status-ok)" }}>
-												✓ {line}
-											</div>
-										))}
-									</div>
-								)}
-							</>
-						) : (
-							<div
-								className="df-card p-8 text-center text-sm"
-								style={{ color: "var(--text-secondary)" }}
-							>
-								{locale === "vi"
-									? "Chỉ lần chạy đã được kiểm chứng độc lập mới có quyền xuất file (DF-R06)."
-									: "Only independently verified runs may be exported (DF-R06)."}
-							</div>
-						)}
-					</section>
+					<ExportStage
+						locale={locale}
+						manifest={verifiedManifest}
+						log={exportLog}
+						busy={busy}
+						onExport={(format) => void handleExport(format)}
+						onPlan={() => setStage("plan")}
+					/>
 				)}
-			</main>
+			</WorkspaceShell>
 
 			<NodeDetailsModal
 				locale={locale}
@@ -1918,6 +1387,6 @@ export function App() {
 					}}
 				/>
 			)}
-		</div>
+		</>
 	);
 }

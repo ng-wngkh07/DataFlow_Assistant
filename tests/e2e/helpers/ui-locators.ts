@@ -182,7 +182,9 @@ export async function goToStage(
 	page: Page,
 	stageNum: 1 | 2 | 3 | 4,
 ): Promise<void> {
-	const nav = page.getByRole("navigation", { name: "Workspace stages" });
+	const nav = page.getByRole("navigation", {
+		name: /Workspace stages|Các chặng xử lý/,
+	});
 	await nav
 		.getByRole("button")
 		.nth(stageNum - 1)
@@ -250,11 +252,10 @@ export function getStage1NlGoalBar(page: Page): Locator {
 		.first();
 }
 
-export function getBlueprintMiniDag(page: Page): Locator {
-	return page
-		.getByTestId("blueprint-mini-dag")
-		.or(page.getByRole("region", { name: /blueprint|workflow preview/i }))
-		.first();
+export function getSampleWorkflowGuide(page: Page): Locator {
+	return page.getByRole("region", {
+		name: /Hướng dẫn chạy mẫu|Sample workflow guide/,
+	});
 }
 
 export function getStatusFaultBanner(page: Page): Locator {

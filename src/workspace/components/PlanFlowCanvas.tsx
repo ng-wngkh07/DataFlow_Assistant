@@ -120,7 +120,7 @@ export function PlanFlowCanvas({
 	onDropNewOp,
 }: PlanFlowCanvasProps) {
 	const [layoutDir, setLayoutDir] = useState<"LR" | "TB">("LR");
-	const [showMiniMap, setShowMiniMap] = useState(true);
+	const [showMiniMap, setShowMiniMap] = useState(false);
 	const [showStepList, setShowStepList] = useState(false);
 	const [lineageColumnId, setLineageColumnId] = useState<string>("");
 	const [insertMenuAfterIdx, setInsertMenuAfterIdx] = useState<number | null>(

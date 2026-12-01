@@ -27,6 +27,7 @@ import {
 import {
 	buildDashboardSeries,
 	type ChartFamily,
+	COLUMNAR_CHART_ROW_LIMIT,
 	type ViewFilterSpec,
 } from "../views/dashboard/series.ts";
 import { exportVerifiedHtml } from "../views/export-html.ts";
@@ -946,7 +947,7 @@ async function handleMessage(msg: Record<string, unknown>) {
 				return;
 			}
 			const sampleRows = await columnarSession.readSampleCanonicalRows(
-				10_000,
+				COLUMNAR_CHART_ROW_LIMIT,
 				columnarVerifiedManifest?.columns,
 			);
 			const series = buildDashboardSeries(sampleRows, {

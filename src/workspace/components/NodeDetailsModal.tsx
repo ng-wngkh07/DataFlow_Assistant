@@ -126,10 +126,10 @@ export function NodeDetailsModal({
 			aria-label={title}
 			data-testid="ndv-3col-modal"
 			className="fixed inset-0 z-50 flex items-center justify-center p-3 md:p-6"
-			style={{ backgroundColor: "rgba(2, 6, 23, 0.72)" }}
+			style={{ backgroundColor: "var(--bg-overlay)" }}
 		>
 			<div
-				className="w-full max-w-[1520px] max-h-[92vh] rounded-2xl border flex flex-col overflow-hidden shadow-2xl"
+				className="w-full max-w-[1520px] max-h-[92vh] rounded-2xl border flex flex-col overflow-hidden shadow-[var(--shadow-md)]"
 				style={{
 					backgroundColor: "var(--bg-surface)",
 					borderColor: "var(--border-strong)",
@@ -251,7 +251,7 @@ export function NodeDetailsModal({
 										style={{
 											backgroundColor:
 												leftMode === m
-													? "var(--accent-primary)"
+													? "var(--accent-button)"
 													: "var(--bg-surface)",
 											color:
 												leftMode === m
@@ -417,7 +417,7 @@ export function NodeDetailsModal({
 									style={{
 										backgroundColor:
 											rightMode === "output"
-												? "var(--accent-primary)"
+												? "var(--accent-button)"
 												: "var(--bg-surface)",
 										color:
 											rightMode === "output"
@@ -435,11 +435,11 @@ export function NodeDetailsModal({
 									style={{
 										backgroundColor:
 											rightMode === "rejected"
-												? "var(--status-warn)"
+												? "var(--status-warn-bg)"
 												: "var(--bg-surface)",
 										color:
 											rightMode === "rejected"
-												? "#ffffff"
+												? "var(--text-primary)"
 												: rejectedCount > 0
 													? "var(--status-warn)"
 													: "var(--text-secondary)",
@@ -455,7 +455,7 @@ export function NodeDetailsModal({
 									style={{
 										backgroundColor:
 											rightMode === "json"
-												? "var(--accent-primary)"
+												? "var(--accent-button)"
 												: "var(--bg-surface)",
 										color:
 											rightMode === "json"

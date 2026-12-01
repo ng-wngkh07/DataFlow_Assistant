@@ -180,7 +180,7 @@ export function OutlierAdvisorPanel({
 					type="button"
 					className="px-3 py-1.5 rounded font-medium cursor-pointer"
 					style={{
-						backgroundColor: "var(--accent-primary)",
+						backgroundColor: "var(--accent-button)",
 						color: "var(--accent-contrast)",
 					}}
 					onClick={() =>

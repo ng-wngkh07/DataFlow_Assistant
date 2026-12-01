@@ -8,9 +8,9 @@ import {
 import {
 	assertZeroHorizontalOverflow,
 	attachNetworkAndErrorGuards,
-	getBlueprintMiniDag,
 	getComputedThemeTokens,
 	getDataGridRoot,
+	getSampleWorkflowGuide,
 	getStage1NlGoalBar,
 	getStatusFaultBanner,
 	goToStage,
@@ -33,13 +33,11 @@ test.describe("Intro Studio, Motion System, Commercial DataGrid & A11y (R2-Intro
 		await page.goto("/");
 
 		// Default VI -> switch to EN
-		await page.getByRole("button", { name: "EN", exact: true }).click();
+		await page
+			.getByRole("button", { name: "Switch to English", exact: true })
+			.click();
 		await expect(page.locator("html")).toHaveAttribute("lang", "en");
-		await expect(
-			page.getByText(
-				"Local-First Data Cleaning, Verification & Analytics Workspace",
-			),
-		).toBeVisible();
+		await expect(page.getByText("Get started with KNdataflow")).toBeVisible();
 
 		await page.getByTestId("load-sample-f04").click();
 		await waitForProfileReady(page);
@@ -50,13 +48,15 @@ test.describe("Intro Studio, Motion System, Commercial DataGrid & A11y (R2-Intro
 		await runPreviewApproveVerify(page);
 		await goToStage(page, 4);
 		await expect(page.getByTestId("btn-export-csv")).toContainText(
-			"Export CSV",
+			"Download CSV",
 		);
 
 		// Switch back to VI
-		await page.getByRole("button", { name: "VI", exact: true }).click();
+		await page
+			.getByRole("button", { name: "Chuyển sang tiếng Việt", exact: true })
+			.click();
 		await expect(page.locator("html")).toHaveAttribute("lang", "vi");
-		await expect(page.getByTestId("btn-export-csv")).toContainText("Xuất CSV");
+		await expect(page.getByTestId("btn-export-csv")).toContainText("Tải CSV");
 		const bodyText = (await page.locator("body").textContent()) ?? "";
 		expect(bodyText).not.toContain("undefined");
 		expect(guards.consoleErrors).toEqual([]);
@@ -152,7 +152,7 @@ test.describe("Intro Studio, Motion System, Commercial DataGrid & A11y (R2-Intro
 	});
 
 	// R2-Intro Tier 1 (5 tests)
-	test("@tier1 @upgraded T1-R2INTRO-01: Welcome Studio displays 2-path hero, browser-local trust pills, and zero empty void", async ({
+	test("@tier1 @upgraded T1-R2INTRO-01: Intro exposes import limits and the sample workflow guide", async ({
 		page,
 	}) => {
 		await page.setViewportSize({ width: 1440, height: 900 });
@@ -160,9 +160,9 @@ test.describe("Intro Studio, Motion System, Commercial DataGrid & A11y (R2-Intro
 		await expect(page.getByTestId("file-input")).toBeAttached();
 		await expect(page.getByText(/200\s*MiB/i)).toBeVisible();
 		await expect(
-			page.getByText(/offline|tại máy|on-device/i).first(),
+			page.getByText(/ngay trong trình duyệt|in your browser/i).first(),
 		).toBeVisible();
-		await expect(getBlueprintMiniDag(page)).toBeVisible();
+		await expect(getSampleWorkflowGuide(page)).toBeVisible();
 	});
 
 	test("@tier1 @upgraded T1-R2INTRO-02: All 4 offline domain sample cards load in under 3s while preserving baseline testids", async ({
@@ -184,14 +184,20 @@ test.describe("Intro Studio, Motion System, Commercial DataGrid & A11y (R2-Intro
 		expect(await sampleCards.count()).toBeGreaterThanOrEqual(4);
 	});
 
-	test("@tier1 @upgraded T1-R2INTRO-03: Interactive 4-node Blueprint mini-DAG previews steps and Run Sample + Recipe populates Stage 2", async ({
+	test("@tier1 @upgraded T1-R2INTRO-03: Four-step guide navigates in both directions and starts the sample workflow", async ({
 		page,
 	}) => {
 		await page.goto("/");
-		const miniDag = getBlueprintMiniDag(page);
-		await expect(miniDag).toBeVisible();
+		const guide = getSampleWorkflowGuide(page);
+		await expect(guide.getByText("Bước 1/4")).toBeVisible();
+		for (const step of [2, 3, 4]) {
+			await guide.getByRole("button", { name: "Tiếp theo" }).click();
+			await expect(guide.getByText(`Bước ${step}/4`)).toBeVisible();
+		}
+		await guide.getByRole("button", { name: "Quay lại" }).click();
+		await expect(guide.getByText("Bước 3/4")).toBeVisible();
 		const runSampleRecipeBtn = page.getByRole("button", {
-			name: /Run Sample \+ Recipe|Chạy mẫu \+ Quy trình/i,
+			name: /Try sample workflow|Thử quy trình mẫu/i,
 		});
 		await expect(runSampleRecipeBtn).toBeVisible();
 		await runSampleRecipeBtn.click();
@@ -223,7 +229,9 @@ test.describe("Intro Studio, Motion System, Commercial DataGrid & A11y (R2-Intro
 		page,
 	}) => {
 		await page.goto("/");
-		const nav = page.getByRole("navigation", { name: "Workspace stages" });
+		const nav = page.getByRole("navigation", {
+			name: /Workspace stages|Các chặng xử lý/,
+		});
 		const stage2Btn = nav.getByRole("button").nth(1);
 		const stage3Btn = nav.getByRole("button").nth(2);
 		const stage4Btn = nav.getByRole("button").nth(3);
@@ -561,7 +569,7 @@ test.describe("Intro Studio, Motion System, Commercial DataGrid & A11y (R2-Intro
 		await expect(openBtn).toBeFocused();
 	});
 
-	test("@tier2 @upgraded T2-R2INTRO-01: Mobile 390x844 Welcome Studio stacks hero, 4 sample cards, and Blueprint DAG without overflow", async ({
+	test("@tier2 @upgraded T2-R2INTRO-01: Mobile 390x844 intro stacks the guide and sample controls without overflow", async ({
 		page,
 	}) => {
 		await page.goto("/");
@@ -849,7 +857,9 @@ test.describe("Intro Studio, Motion System, Commercial DataGrid & A11y (R2-Intro
 		page,
 	}) => {
 		await page.goto("/");
-		await page.getByRole("button", { name: "EN", exact: true }).click();
+		await page
+			.getByRole("button", { name: "Switch to English", exact: true })
+			.click();
 		await page
 			.getByRole("button", { name: "Data Exorcist", exact: true })
 			.click();
@@ -893,7 +903,9 @@ test.describe("Intro Studio, Motion System, Commercial DataGrid & A11y (R2-Intro
 		page,
 	}, testInfo) => {
 		await page.goto("/");
-		await page.getByRole("button", { name: "EN", exact: true }).click();
+		await page
+			.getByRole("button", { name: "Switch to English", exact: true })
+			.click();
 		const widePath = await writeTempFixtureFile(
 			testInfo,
 			"pair11.csv",
@@ -925,7 +937,7 @@ test.describe("Intro Studio, Motion System, Commercial DataGrid & A11y (R2-Intro
 		).toHaveCount(0);
 	});
 
-	test("@tier3 @upgraded T3-PAIR-12: Reduced motion mode + Welcome Studio Blueprint Mini-DAG + Full Workflow Execution", async ({
+	test("@tier3 @upgraded T3-PAIR-12: Reduced motion mode + sample workflow guide + Full Workflow Execution", async ({
 		page,
 	}) => {
 		await page.emulateMedia({ reducedMotion: "reduce" });
@@ -933,10 +945,10 @@ test.describe("Intro Studio, Motion System, Commercial DataGrid & A11y (R2-Intro
 		const motion = await inspectMotionStyles(page);
 		expect(motion.maxAnimatedDurationMs).toBeLessThanOrEqual(20);
 
-		await expect(getBlueprintMiniDag(page)).toBeVisible();
+		await expect(getSampleWorkflowGuide(page)).toBeVisible();
 		await page
 			.getByRole("button", {
-				name: /Run Sample \+ Recipe|Chạy mẫu \+ Quy trình/i,
+				name: /Try sample workflow|Thử quy trình mẫu/i,
 			})
 			.click();
 		await expect(page.getByTestId("btn-preview")).toBeVisible({
@@ -946,18 +958,20 @@ test.describe("Intro Studio, Motion System, Commercial DataGrid & A11y (R2-Intro
 		await expect(page.getByTestId("verified-row-count")).toBeVisible();
 	});
 
-	test("@tier4 @upgraded K-14 (UX-Intro): Welcome Studio 2-path hero, 4 sample cards, Blueprint mini-DAG, Stage-1 NL Goal Bar, locked Stage 2-4 hints, 0 overflow on 1440x900 & 390x844", async ({
+	test("@tier4 @upgraded K-14 (UX-Intro): sample workflow guide, 4 sample options, Stage-1 NL Goal Bar, locked Stage 2-4 hints, 0 overflow on 1440x900 & 390x844", async ({
 		page,
 	}) => {
 		await page.goto("/");
 		await assertZeroHorizontalOverflow(page, 1440, 900);
-		await expect(getBlueprintMiniDag(page)).toBeVisible();
+		await expect(getSampleWorkflowGuide(page)).toBeVisible();
 		await expect(getStage1NlGoalBar(page)).toBeVisible();
 		expect(
 			await page.locator("[data-testid^='load-sample-']").count(),
 		).toBeGreaterThanOrEqual(4);
 
-		const nav = page.getByRole("navigation", { name: "Workspace stages" });
+		const nav = page.getByRole("navigation", {
+			name: /Workspace stages|Các chặng xử lý/,
+		});
 		for (const idx of [1, 2, 3]) {
 			const btn = nav.getByRole("button").nth(idx);
 			const disabled = await btn.isDisabled();

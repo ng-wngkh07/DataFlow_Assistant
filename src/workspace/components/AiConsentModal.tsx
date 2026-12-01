@@ -33,10 +33,10 @@ export function AiConsentModal({
 			role="dialog"
 			aria-modal="true"
 			aria-label={title}
-			className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50"
+			className="fixed inset-0 z-50 flex items-center justify-center p-4 df-modal-overlay"
 		>
 			<div
-				className="w-full max-w-xl rounded-lg border p-4 flex flex-col gap-3 shadow-xl"
+				className="w-full max-w-xl rounded-lg border p-4 flex flex-col gap-3 shadow-[var(--shadow-md)]"
 				style={{
 					backgroundColor: "var(--bg-surface)",
 					borderColor: "var(--border-subtle)",
@@ -84,7 +84,7 @@ export function AiConsentModal({
 						type="button"
 						className="px-3 py-1.5 text-sm rounded font-semibold cursor-pointer"
 						style={{
-							backgroundColor: "var(--accent-primary)",
+							backgroundColor: "var(--accent-button)",
 							color: "var(--accent-contrast)",
 						}}
 						onClick={onApprove}

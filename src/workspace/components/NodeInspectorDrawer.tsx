@@ -207,7 +207,7 @@ export function NodeInspectorDrawer({
 							className="px-2 py-1.5 rounded-md text-[11px] font-semibold cursor-pointer inline-flex items-center justify-center gap-1 transition-all"
 							style={{
 								backgroundColor: active
-									? "var(--accent-primary)"
+									? "var(--accent-button)"
 									: "transparent",
 								color: active
 									? "var(--accent-contrast)"

@@ -1,61 +1,110 @@
+import {
+	ArrowRight,
+	ChartNoAxesCombined,
+	FileSpreadsheet,
+	ListFilter,
+	ScanLine,
+} from "lucide-react";
 import { useState } from "react";
 import type { Locale } from "../i18n.ts";
 
+const steps = [
+	{
+		icon: FileSpreadsheet,
+		vi: "Nhập bảng",
+		en: "Import",
+		viDetails: "Mở 1.250 dòng đơn hàng mẫu ngay trong trình duyệt.",
+		enDetails: "Open 1,250 sample order rows in your browser.",
+	},
+	{
+		icon: ListFilter,
+		vi: "Làm sạch",
+		en: "Clean",
+		viDetails: "Thêm bộ lọc để giữ các dòng có số thứ tự lớn hơn 50.",
+		enDetails: "Add a filter to keep rows with sequence numbers above 50.",
+	},
+	{
+		icon: ScanLine,
+		vi: "Kiểm chứng",
+		en: "Verify",
+		viDetails:
+			"Xem trước tác động, duyệt quy trình và kiểm chứng 1.200 dòng kết quả.",
+		enDetails:
+			"Preview the impact, approve the plan and verify its 1,200 remaining rows.",
+	},
+	{
+		icon: ChartNoAxesCombined,
+		vi: "Phân tích",
+		en: "Analyze",
+		viDetails: "Khám phá biểu đồ rồi tải bảng sạch hoặc báo cáo HTML.",
+		enDetails: "Explore charts, then download the clean table or HTML report.",
+	},
+] as const;
+
 export function WelcomeBlueprint({
 	locale,
+	busy,
 	onRun,
 }: {
 	locale: Locale;
+	busy: boolean;
 	onRun: () => void;
 }) {
 	const [selected, setSelected] = useState(0);
-	const steps =
-		locale === "vi"
-			? [
-					["Nạp mẫu", "Mở dữ liệu đơn hàng có 1.250 dòng trên máy."],
-					["Lọc", "Giữ các dòng có số thứ tự lớn hơn 50."],
-					["Kiểm chứng", "Xem trước 1.200 dòng và duyệt trước khi chạy."],
-					[
-						"Tải kết quả",
-						"Tải CSV, XLSX hoặc báo cáo HTML sau khi kiểm chứng.",
-					],
-				]
-			: [
-					["Load sample", "Open 1,250 sample orders locally."],
-					["Filter", "Keep rows with sequence numbers greater than 50."],
-					["Verify", "Preview 1,200 rows and approve the plan before running."],
-					["Download", "Download CSV, XLSX or HTML after verification."],
-				];
+	const vi = locale === "vi";
+	const step = steps[selected] ?? steps[0];
+	const StepIcon = step.icon;
+	const lastStep = selected === steps.length - 1;
+
 	return (
 		<section
-			className="df-card p-4 flex flex-col gap-3"
-			aria-label={
-				locale === "vi" ? "Sơ đồ quy trình mẫu" : "Sample workflow preview"
-			}
-			data-testid="blueprint-mini-dag"
+			className="df-card df-blueprint"
+			aria-label={vi ? "Hướng dẫn chạy mẫu" : "Sample workflow guide"}
 		>
-			<ol className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-				{steps.map(([label], index) => (
-					<li key={label}>
-						<button
-							type="button"
-							className="df-btn-secondary w-full px-2 py-2 rounded-md text-xs"
-							aria-pressed={selected === index}
-							onClick={() => setSelected(index)}
-						>
-							{label}
-						</button>
-					</li>
-				))}
-			</ol>
-			<p className="text-xs">{steps[selected]?.[1]}</p>
-			<button
-				type="button"
-				className="df-btn-primary self-start rounded-md px-3 py-2 text-xs"
-				onClick={onRun}
-			>
-				{locale === "vi" ? "Chạy mẫu + Quy trình" : "Run Sample + Recipe"}
-			</button>
+			<div className="df-blueprint-header">
+				<h2>{vi ? "Chạy quy trình đầu tiên" : "Run your first workflow"}</h2>
+				<small aria-live="polite">
+					{vi ? "Bước" : "Step"} {selected + 1}/{steps.length}
+				</small>
+			</div>
+			<div className="df-blueprint-detail" aria-live="polite">
+				<span className="df-blueprint-icon">
+					<StepIcon size={18} aria-hidden="true" />
+				</span>
+				<div>
+					<h3 className="font-semibold">{vi ? step.vi : step.en}</h3>
+					<p>{vi ? step.viDetails : step.enDetails}</p>
+				</div>
+			</div>
+			<div className="df-tour-actions">
+				{selected > 0 && (
+					<button
+						type="button"
+						className="df-btn-secondary df-action"
+						onClick={() => setSelected(selected - 1)}
+					>
+						{vi ? "Quay lại" : "Back"}
+					</button>
+				)}
+				{!lastStep && (
+					<button
+						type="button"
+						className="df-btn-secondary df-action"
+						onClick={() => setSelected(selected + 1)}
+					>
+						{vi ? "Tiếp theo" : "Next"}
+					</button>
+				)}
+				<button
+					type="button"
+					className="df-btn-primary df-action df-tour-run"
+					disabled={busy}
+					onClick={onRun}
+				>
+					{vi ? "Thử quy trình mẫu" : "Try sample workflow"}
+					<ArrowRight size={16} aria-hidden="true" />
+				</button>
+			</div>
 		</section>
 	);
 }

@@ -223,7 +223,7 @@ test.describe("9 Allowlist Ops, Bilingual NL, create_calculated_column & Kaggle 
 		await expect(page.getByTestId("verified-row-count")).toHaveText("112650");
 		await page
 			.getByRole("button", {
-				name: /Bảng sạch đã kiểm chứng|Verified Clean Table/i,
+				name: /Bảng đã kiểm chứng|Verified table/i,
 			})
 			.click();
 		const grid = getDataGridRoot(page);
@@ -319,7 +319,7 @@ test.describe("9 Allowlist Ops, Bilingual NL, create_calculated_column & Kaggle 
 		await page.getByTestId("nl-apply-all-btn").click();
 		await runPreviewApproveVerify(page, 60_000);
 		await page
-			.getByRole("button", { name: /Audit Trail|Nhật ký kiểm chứng/i })
+			.getByRole("button", { name: /Verification log|Nhật ký kiểm chứng/i })
 			.click();
 		const fxRow = page
 			.locator("table tbody tr")
@@ -505,7 +505,7 @@ test.describe("9 Allowlist Ops, Bilingual NL, create_calculated_column & Kaggle 
 		await runPreviewApproveVerify(page, 60_000);
 		await page
 			.getByRole("button", {
-				name: /Bảng sạch đã kiểm chứng|Verified Clean Table/i,
+				name: /Bảng đã kiểm chứng|Verified table/i,
 			})
 			.click();
 		await expect(
@@ -616,7 +616,9 @@ test.describe("9 Allowlist Ops, Bilingual NL, create_calculated_column & Kaggle 
 	}) => {
 		test.setTimeout(90_000);
 		await page.goto("/");
-		await page.getByRole("button", { name: "EN", exact: true }).click();
+		await page
+			.getByRole("button", { name: "Switch to English", exact: true })
+			.click();
 		const paymentsPath = await resolveKaggleCsv(
 			"olist_order_payments_dataset.csv",
 		);

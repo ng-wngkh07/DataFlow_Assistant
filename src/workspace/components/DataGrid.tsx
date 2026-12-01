@@ -367,7 +367,7 @@ export function DataGrid({
 														setOpenMenuColId(null);
 														menuTrigger.current?.focus();
 													}}
-													className="fixed z-[60] w-48 max-h-[calc(100vh-8px)] overflow-auto rounded-lg border p-1 flex flex-col gap-0.5 shadow-lg"
+													className="fixed z-[60] w-48 max-h-[calc(100vh-8px)] overflow-auto rounded-lg border p-1 flex flex-col gap-0.5 shadow-[var(--shadow-md)]"
 													style={{
 														...menuPosition,
 														maxHeight: `calc(100dvh - ${menuPosition.top + 4}px)`,

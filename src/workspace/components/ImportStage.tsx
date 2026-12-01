@@ -1,17 +1,15 @@
 import {
 	AlertTriangle,
 	CheckCircle2,
-	Database,
 	FileSpreadsheet,
 	Filter,
 	Info,
-	Sparkles,
 	Table2,
 	UploadCloud,
 	Wrench,
 	X,
 } from "lucide-react";
-import { type DragEvent, useState } from "react";
+import { type DragEvent, useRef, useState } from "react";
 import type {
 	ColumnRole,
 	DiagnosticRecord,
@@ -39,6 +37,7 @@ export interface NeedsInputContext {
 import { WelcomeBlueprint } from "./WelcomeBlueprint.tsx";
 
 interface ImportStageProps {
+	busy: boolean;
 	activeTab: "diagnostics" | "columns" | "raw";
 	onTabChange: (tab: "diagnostics" | "columns" | "raw") => void;
 	welcomeGoal: string;
@@ -68,6 +67,7 @@ interface ImportStageProps {
 }
 
 export function ImportStage({
+	busy,
 	activeTab,
 	onTabChange,
 	welcomeGoal,
@@ -96,6 +96,8 @@ export function ImportStage({
 	onGoToPlan,
 }: ImportStageProps) {
 	const [dragging, setDragging] = useState(false);
+	const fileInput = useRef<HTMLInputElement>(null);
+	const vi = locale === "vi";
 	const [csvDelim, setCsvDelim] = useState<"," | ";" | "\t">(",");
 	const [csvHeaderRow, setCsvHeaderRow] = useState(0);
 	const [csvHasHeader, setCsvHasHeader] = useState(true);
@@ -104,171 +106,177 @@ export function ImportStage({
 		e.preventDefault();
 		setDragging(false);
 		const file = e.dataTransfer.files?.[0];
-		if (file) onFileSelected(file);
+		if (file && !busy) onFileSelected(file);
 	};
 
 	return (
 		<section className="flex flex-col gap-5">
-			{/* Drag & Drop Ingestion Zone */}
-			<section
-				aria-label={t(locale, "stageImport")}
-				onDragOver={(e) => {
-					e.preventDefault();
-					setDragging(true);
+			<input
+				ref={fileInput}
+				type="file"
+				accept=".csv,.xlsx,.json"
+				data-testid="file-input"
+				hidden
+				onChange={(event) => {
+					const file = event.currentTarget.files?.[0];
+					event.currentTarget.value = "";
+					if (file && !busy) onFileSelected(file);
 				}}
-				onDragLeave={() => setDragging(false)}
-				onDrop={handleDrop}
-				className="df-card p-6 border-2 border-dashed transition-all flex flex-col md:flex-row items-center justify-between gap-4"
-				style={{
-					borderColor: dragging
-						? "var(--accent-primary)"
-						: "var(--border-strong)",
-					backgroundColor: dragging
-						? "var(--accent-soft)"
-						: "var(--bg-surface)",
-				}}
-			>
-				<div className="flex items-start gap-4">
-					<div
-						className="p-3 rounded-xl shrink-0"
-						style={{
-							backgroundColor: "var(--accent-soft)",
-							color: "var(--accent-primary)",
-						}}
-					>
-						<UploadCloud className="w-7 h-7" />
-					</div>
-					<div className="flex flex-col gap-1">
-						<h2 className="text-base font-bold">{t(locale, "dropTitle")}</h2>
-						<p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-							{t(locale, "dropSub")}
-						</p>
-						<div className="flex flex-wrap gap-2 mt-2">
-							<label className="df-btn-primary px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5">
-								<FileSpreadsheet className="w-4 h-4" />
+			/>
+			{!descriptor ? (
+				<>
+					<section className="df-intro">
+						<div className="df-intro-copy">
+							<h1>
+								{vi ? "Bắt đầu với KNdataflow" : "Get started with KNdataflow"}
+							</h1>
+							<p>
+								{vi
+									? "Nhập dữ liệu hoặc chạy quy trình mẫu để xem một lần xử lý từ đầu đến cuối."
+									: "Import your data or try a sample workflow from input to verified output."}
+							</p>
+						</div>
+						<WelcomeBlueprint
+							locale={locale}
+							busy={busy}
+							onRun={onRunSampleRecipe}
+						/>
+					</section>
+					<div className="df-start-grid">
+						<section
+							className="df-card df-upload"
+							aria-label={t(locale, "stageImport")}
+							data-dragging={dragging}
+							onDragOver={(event) => {
+								event.preventDefault();
+								setDragging(!busy);
+							}}
+							onDragLeave={() => setDragging(false)}
+							onDrop={handleDrop}
+						>
+							<span className="df-upload-icon">
+								<UploadCloud size={23} aria-hidden="true" />
+							</span>
+							<h2>{vi ? "Thêm bảng dữ liệu" : "Add a data table"}</h2>
+							<p>{t(locale, "dropTitle")}</p>
+							<p>{t(locale, "dropSub")}</p>
+							<button
+								type="button"
+								className="df-btn-primary df-action"
+								disabled={busy}
+								onClick={() => fileInput.current?.click()}
+							>
 								{t(locale, "chooseFileBtn")}
+							</button>
+						</section>
+						<section className="df-card df-start-options">
+							<label>
+								<strong>
+									{vi ? "Mục tiêu xử lý" : "Processing goal"}{" "}
+									<small>{vi ? "Tùy chọn" : "Optional"}</small>
+								</strong>
 								<input
-									type="file"
-									accept=".csv,.xlsx,.json"
-									data-testid="file-input"
-									className="hidden"
-									onChange={(e) => {
-										const f = e.target.files?.[0];
-										if (f) onFileSelected(f);
-									}}
+									type="text"
+									data-testid="stage1-nl-input"
+									value={welcomeGoal}
+									onChange={(event) => onWelcomeGoalChange(event.target.value)}
+									placeholder={
+										vi
+											? "Ví dụ: Tạo cột doanh thu = giá × số lượng"
+											: "Example: Create revenue = price × quantity"
+									}
 								/>
 							</label>
-							<button
-								type="button"
-								data-testid="load-sample-f04"
-								className="df-btn-secondary px-3 py-2 rounded-lg text-xs font-medium cursor-pointer inline-flex items-center gap-1.5"
-								onClick={onLoadSampleF04}
-							>
-								<Sparkles
-									className="w-3.5 h-3.5"
-									style={{ color: "var(--accent-primary)" }}
-								/>
-								{t(locale, "loadSampleBtn")}
-							</button>
-							<button
-								type="button"
-								data-testid="load-sample-f06"
-								className="df-btn-secondary px-3 py-2 rounded-lg text-xs font-medium cursor-pointer inline-flex items-center gap-1.5"
-								onClick={onLoadSampleF06}
-							>
-								<Database className="w-3.5 h-3.5" />
-								{t(locale, "loadSampleLargeBtn")}
-							</button>
-							<button
-								type="button"
-								className="df-btn-secondary px-3 py-2 rounded-lg text-xs"
-								data-testid="load-sample-retail"
-								onClick={() =>
-									onLoadSampleCsv(
-										"product,price,quantity\nBook,9.99,2\nPen,1.5,3\nBook,9.99,2",
-									)
-								}
-							>
-								{locale === "vi" ? "Mẫu bán lẻ" : "Retail sample"}
-							</button>
-							<button
-								type="button"
-								className="df-btn-secondary px-3 py-2 rounded-lg text-xs"
-								data-testid="load-sample-hotel"
-								onClick={() =>
-									onLoadSampleCsv(
-										"booking,room,nights\n0001,Single,2\n0002,Double,4\n0003,Double,1",
-									)
-								}
-							>
-								{locale === "vi" ? "Mẫu khách sạn" : "Hotel sample"}
-							</button>
-						</div>
+							<div>
+								<h2>{vi ? "Dữ liệu mẫu" : "Sample datasets"}</h2>
+								<div className="df-sample-actions">
+									<button
+										type="button"
+										className="df-control"
+										data-testid="load-sample-f04"
+										disabled={busy}
+										onClick={onLoadSampleF04}
+									>
+										{t(locale, "loadSampleBtn")}
+									</button>
+									<button
+										type="button"
+										className="df-control"
+										data-testid="load-sample-f06"
+										disabled={busy}
+										onClick={onLoadSampleF06}
+									>
+										{t(locale, "loadSampleLargeBtn")}
+									</button>
+									<button
+										type="button"
+										className="df-control"
+										data-testid="load-sample-retail"
+										disabled={busy}
+										onClick={() =>
+											onLoadSampleCsv(
+												"product,price,quantity\nBook,9.99,2\nPen,1.5,3\nBook,9.99,2",
+											)
+										}
+									>
+										{vi ? "Bán lẻ" : "Retail"}
+									</button>
+									<button
+										type="button"
+										className="df-control"
+										data-testid="load-sample-hotel"
+										disabled={busy}
+										onClick={() =>
+											onLoadSampleCsv(
+												"booking,room,nights\n0001,Single,2\n0002,Double,4\n0003,Double,1",
+											)
+										}
+									>
+										{vi ? "Khách sạn" : "Hotel"}
+									</button>
+								</div>
+							</div>
+						</section>
 					</div>
-				</div>
-
-				{descriptor && (
-					<div
-						className="rounded-lg border px-4 py-3 text-xs flex flex-col gap-1 min-w-[220px]"
-						style={{
-							backgroundColor: "var(--bg-muted)",
-							borderColor: "var(--border-subtle)",
-						}}
-					>
-						<div className="flex items-center justify-between font-semibold">
-							<span>{descriptor.format.toUpperCase()}</span>
-							<span
-								className="px-2 py-0.5 rounded-full text-[10px]"
-								style={{
-									backgroundColor: "var(--status-ok-bg)",
-									color: "var(--status-ok)",
-								}}
-							>
-								{profile?.engineMode === "duckdb_columnar"
-									? "DuckDB Columnar"
-									: "Canonical Exact"}
-							</span>
-						</div>
-						<div>
-							<strong>{descriptor.rowCount.toLocaleString()}</strong> rows ×{" "}
-							<strong>{descriptor.columns.length}</strong> cols
-						</div>
-						<div style={{ color: "var(--text-secondary)" }}>
-							Size: {(descriptor.fileByteLength / 1024).toFixed(1)} KiB ·
-							Context: <strong>{descriptor.inferredContext}</strong>
-						</div>
+				</>
+			) : (
+				<section className="df-card df-dataset">
+					<span className="df-upload-icon">
+						<FileSpreadsheet size={22} aria-hidden="true" />
+					</span>
+					<div>
+						<h1>{vi ? "Khám phá dữ liệu nguồn" : "Explore source data"}</h1>
+						<p>
+							{descriptor.format.toUpperCase()} ·{" "}
+							{descriptor.rowCount.toLocaleString(locale)}{" "}
+							{vi ? "dòng" : "rows"} × {descriptor.columns.length}{" "}
+							{vi ? "cột" : "columns"} ·{" "}
+							{(descriptor.fileByteLength / 1024).toFixed(1)} KiB ·{" "}
+							{descriptor.inferredContext} ·{" "}
+							{profile?.engineMode === "duckdb_columnar"
+								? "DuckDB"
+								: "Canonical"}
+						</p>
+					</div>
+					<div className="df-sample-actions">
 						<button
 							type="button"
-							className="df-btn-primary mt-1.5 px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer"
+							className="df-control"
+							disabled={busy}
+							onClick={() => fileInput.current?.click()}
+						>
+							{vi ? "Đổi file" : "Replace file"}
+						</button>
+						<button
+							type="button"
+							className="df-btn-primary df-action"
+							disabled={busy}
 							onClick={onGoToPlan}
 						>
-							{locale === "vi"
-								? "Sang Lập kế hoạch →"
-								: "Go to Plan & Preview →"}
+							{vi ? "Lập quy trình" : "Build workflow"} →
 						</button>
 					</div>
-				)}
-			</section>
-
-			{!descriptor && (
-				<>
-					<label className="df-card p-4 flex flex-col gap-2 text-sm">
-						{locale === "vi"
-							? "Mục tiêu xử lý dữ liệu"
-							: "Data processing goal"}
-						<input
-							type="text"
-							data-testid="stage1-nl-input"
-							value={welcomeGoal}
-							onChange={(event) => onWelcomeGoalChange(event.target.value)}
-							className="border rounded-md px-3 py-2 w-full"
-							placeholder={
-								locale === "vi" ? "Mô tả mục tiêu" : "Describe your goal"
-							}
-						/>
-					</label>
-					<WelcomeBlueprint locale={locale} onRun={onRunSampleRecipe} />
-				</>
+				</section>
 			)}
 
 			{/* Complete NEEDS_INPUT Resolver for CSV / XLSX / JSON */}
@@ -519,7 +527,7 @@ export function ImportStage({
 							className="flex flex-wrap items-center justify-between gap-2 border-b pb-3"
 							style={{ borderColor: "var(--border-subtle)" }}
 						>
-							<div className="flex flex-wrap gap-2">
+							<div className="df-tabstrip">
 								{(
 									[
 										[
@@ -545,21 +553,7 @@ export function ImportStage({
 									<button
 										key={tabId}
 										type="button"
-										className="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer border"
-										style={{
-											backgroundColor:
-												activeTab === tabId
-													? "var(--accent-primary)"
-													: "var(--bg-muted)",
-											color:
-												activeTab === tabId
-													? "var(--accent-contrast)"
-													: "var(--text-primary)",
-											borderColor:
-												activeTab === tabId
-													? "var(--accent-primary)"
-													: "var(--border-subtle)",
-										}}
+										aria-pressed={activeTab === tabId}
 										onClick={() => onTabChange(tabId)}
 									>
 										{tabLabel}

@@ -476,7 +476,7 @@ test.describe("Ingestion, Canonical Fidelity, Draft/Approval, Independent Verifi
 		await page.getByTestId("add-filter-gt50-step").click();
 		await runPreviewApproveVerify(page);
 		await page
-			.getByRole("button", { name: /Audit Trail|Nhật ký kiểm chứng/i })
+			.getByRole("button", { name: /Verification log|Nhật ký kiểm chứng/i })
 			.click();
 		await expect(page.getByText("filter_rows").first()).toBeVisible();
 	});
@@ -1196,7 +1196,9 @@ test.describe("Ingestion, Canonical Fidelity, Draft/Approval, Independent Verifi
 		await page.goto("/");
 		await page.getByTestId("load-sample-f04").click();
 		await waitForProfileReady(page);
-		const nav = page.getByRole("navigation", { name: "Workspace stages" });
+		const nav = page.getByRole("navigation", {
+			name: /Workspace stages|Các chặng xử lý/,
+		});
 		const stage4Btn = nav.getByRole("button").nth(3);
 		const disabled = await stage4Btn.isDisabled();
 		const ariaDisabled = await stage4Btn.getAttribute("aria-disabled");

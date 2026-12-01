@@ -205,7 +205,7 @@ test.describe("Analytics Dashboard, Local Recipes & Privacy-Safe Edge AI (DF-R07
 		await page.goto("/");
 		await page
 			.getByRole("button", {
-				name: /Run Sample \+ Recipe|Chạy mẫu \+ Quy trình/i,
+				name: /Try sample workflow|Thử quy trình mẫu/i,
 			})
 			.click();
 		await expect(page.getByTestId("btn-preview")).toBeVisible({
