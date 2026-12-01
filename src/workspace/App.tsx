@@ -1,7 +1,12 @@
 import { AlertCircle } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+	AiPlanResponseSchema,
+	AiSuggestOutlierResponseSchema,
+} from "../domain/ai-responses.ts";
+import {
 	type ApprovalGrant,
+	BUDGET_LIMITS,
 	buildConsentOutlierSuggestPayload,
 	buildDiagnosticQuickFix,
 	createDefaultPolicy,
@@ -37,7 +42,9 @@ import {
 	type NodeBundleData,
 	type VerifiedPageData,
 } from "../worker/client.ts";
+import { createAiDraftStep } from "./ai-draft-step.ts";
 import { AiConsentModal } from "./components/AiConsentModal.tsx";
+import type { AiSuggestionResult } from "./components/AiSuggestionResult.tsx";
 import type { ChartRequest } from "./components/DashboardPanel.tsx";
 import type { ColumnQuickAction } from "./components/DataGrid.tsx";
 import { ExportStage } from "./components/ExportStage.tsx";
@@ -162,6 +169,10 @@ export function App() {
 		| null
 	>(null);
 	const aiSession = useRef(0);
+	const addingAiStep = useRef(false);
+	const [aiSuggestion, setAiSuggestion] = useState<AiSuggestionResult | null>(
+		null,
+	);
 	const [exportLog, setExportLog] = useState<string[]>([]);
 
 	useEffect(() => {
@@ -225,14 +236,21 @@ export function App() {
 		[],
 	);
 
-	const invalidateDraftOnWorker = useCallback(async () => {
-		setPreview(null);
-		setApproval(null);
-		setConfirmEmpty(false);
-		if (clientRef.current && descriptor) {
-			await clientRef.current.send("INVALIDATE_DRAFT", {});
-		}
-	}, [descriptor]);
+	const invalidateDraftOnWorker = useCallback(
+		async (keepPlanSuggestions = false) => {
+			setAiConsent(null);
+			setAiSuggestion((current) =>
+				keepPlanSuggestions && current?.kind === "plan" ? current : null,
+			);
+			setPreview(null);
+			setApproval(null);
+			setConfirmEmpty(false);
+			if (clientRef.current && descriptor) {
+				return clientRef.current.send("INVALIDATE_DRAFT", {});
+			}
+		},
+		[descriptor],
+	);
 
 	const runImport = useCallback(
 		async (
@@ -248,6 +266,7 @@ export function App() {
 
 			aiSession.current += 1;
 			setAiConsent(null);
+			setAiSuggestion(null);
 			revokeDownloadUrls();
 			setBusy(true);
 			setActiveFault(null);
@@ -385,6 +404,7 @@ export function App() {
 	const handleReset = async () => {
 		aiSession.current += 1;
 		setAiConsent(null);
+		setAiSuggestion(null);
 		revokeDownloadUrls();
 		await clientRef.current?.send("RESET", {});
 		setDescriptor(null);
@@ -421,8 +441,34 @@ export function App() {
 	};
 
 	const commitStepsChange = useCallback(
-		async (nextSteps: PlanStep[], nextSelectedId?: string | null) => {
-			await invalidateDraftOnWorker();
+		async (
+			nextSteps: PlanStep[],
+			nextSelectedId?: string | null,
+			keepPlanSuggestions = false,
+		) => {
+			const client = clientRef.current;
+			const session = aiSession.current;
+			const invalidation = invalidateDraftOnWorker(keepPlanSuggestions);
+			const pending = client?.getState();
+			const response = await invalidation;
+			if (keepPlanSuggestions) {
+				const current = client?.getState();
+				if (
+					!pending ||
+					!current ||
+					session !== aiSession.current ||
+					current.generation !== pending.generation ||
+					current.epoch !== pending.epoch ||
+					current.revision !== pending.revision ||
+					current.draftSeq !== pending.draftSeq
+				) {
+					return false;
+				}
+				if (response?.status !== "OK") {
+					setActiveFault(response?.error ?? null);
+					return false;
+				}
+			}
 			setUndoStack((prev) => [...prev.slice(-29), planSteps]);
 			setRedoStack([]);
 			setPlanSteps(nextSteps);
@@ -430,6 +476,7 @@ export function App() {
 			if (nextSelectedId !== undefined) {
 				setSelectedStepId(nextSelectedId);
 			}
+			return true;
 		},
 		[invalidateDraftOnWorker, planSteps],
 	);
@@ -438,7 +485,7 @@ export function App() {
 		if (undoStack.length === 0) return;
 		const previous = undoStack[undoStack.length - 1];
 		if (!previous) return;
-		await invalidateDraftOnWorker();
+		await invalidateDraftOnWorker(true);
 		setUndoStack((prev) => prev.slice(0, -1));
 		setRedoStack((prev) => [...prev.slice(-29), planSteps]);
 		setPlanSteps(previous);
@@ -449,7 +496,7 @@ export function App() {
 		if (redoStack.length === 0) return;
 		const next = redoStack[redoStack.length - 1];
 		if (!next) return;
-		await invalidateDraftOnWorker();
+		await invalidateDraftOnWorker(true);
 		setRedoStack((prev) => prev.slice(0, -1));
 		setUndoStack((prev) => [...prev.slice(-29), planSteps]);
 		setPlanSteps(next);
@@ -630,6 +677,25 @@ export function App() {
 		setStage("plan");
 	};
 
+	const handleAddAiStep = async (step: PlanStep) => {
+		if (
+			busy ||
+			addingAiStep.current ||
+			aiSuggestion?.kind !== "plan" ||
+			!aiSuggestion.suggestions.some((item) => item.draftStep === step) ||
+			planSteps.some((item) => item.id === step.id) ||
+			planSteps.length >= BUDGET_LIMITS.maxPlanSteps
+		) {
+			return;
+		}
+		addingAiStep.current = true;
+		try {
+			await commitStepsChange([...planSteps, step], step.id, true);
+		} finally {
+			addingAiStep.current = false;
+		}
+	};
+
 	const handleApplyStepsBatch = async (
 		stepsToAdd: PlanStep[],
 		summaryText: string,
@@ -704,17 +770,27 @@ export function App() {
 		const client = clientRef.current;
 		if (!client || !descriptor) return;
 		const session = aiSession.current;
+		const { draftSeq } = client.getState();
 		const built = await client.buildAiConsentPayload({
 			language: locale,
 			goals: ["clean_duplicates", "trim_text", "handle_missing"],
 			includeCategoryColumns: optInCategoryCols,
 		});
-		if (built && session === aiSession.current)
+		if (
+			built &&
+			session === aiSession.current &&
+			draftSeq === client.getState().draftSeq
+		)
 			setAiConsent({ endpoint: "/api/plan", ...built });
 	};
 
 	const handleOutlierAiConsent = () => {
-		if (!outlierData || !descriptor) return;
+		if (
+			!outlierData ||
+			!descriptor ||
+			outlierData.columnId !== selectedOutlierColId
+		)
+			return;
 		const index = descriptor.columns.findIndex(
 			(col) => col.columnId === outlierData.columnId,
 		);
@@ -742,10 +818,19 @@ export function App() {
 		const client = clientRef.current;
 		if (!aiConsent || !descriptor || !client) return;
 		const session = ++aiSession.current;
-		const draftSeq = client.getState().draftSeq;
-		const isCurrent = () =>
-			session === aiSession.current && draftSeq === client.getState().draftSeq;
+		const workspace = client.getState();
+		const isCurrent = () => {
+			const { generation, epoch, revision, draftSeq } = client.getState();
+			return (
+				session === aiSession.current &&
+				generation === workspace.generation &&
+				epoch === workspace.epoch &&
+				revision === workspace.revision &&
+				draftSeq === workspace.draftSeq
+			);
+		};
 		setAiConsent(null);
+		setAiSuggestion(null);
 
 		try {
 			const response = await fetch(aiConsent.endpoint, {
@@ -758,16 +843,60 @@ export function App() {
 			if (response.ok) {
 				const result: unknown = await response.json();
 				if (!isCurrent()) return;
-				if (
-					result &&
-					typeof result === "object" &&
-					"origin" in result &&
-					(result.origin === "primary" || result.origin === "fallback")
-				) {
+
+				let suggestion: AiSuggestionResult | null = null;
+				if (aiConsent.endpoint === "/api/plan") {
+					const parsed = AiPlanResponseSchema.safeParse(result);
+					if (parsed.success && parsed.data.origin !== "local_fallback") {
+						const { suggestions, clarifications, origin, proposalId } =
+							parsed.data;
+						const columns = new Map(
+							descriptor.columns.map((column) => [column.columnId, column]),
+						);
+						const bound = suggestions.flatMap((item) => {
+							const column = columns.get(
+								aiConsent.aliasToColumnId[item.columnAlias] ?? "",
+							);
+							return column === undefined
+								? []
+								: [
+										{
+											...item,
+											column: column.displayLabel,
+											draftStep: createAiDraftStep(item.op, column, policy),
+										},
+									];
+						});
+						if (bound.length === suggestions.length) {
+							suggestion = {
+								kind: "plan",
+								origin,
+								proposalId,
+								suggestions: bound,
+								clarifications,
+							};
+						}
+					}
+				} else if (outlierData) {
+					const parsed = AiSuggestOutlierResponseSchema.safeParse(result);
+					if (parsed.success && parsed.data.origin !== "local_fallback") {
+						const { recommendedMethod, reasonCode, origin } = parsed.data;
+						suggestion = {
+							kind: "outlier",
+							origin,
+							column: outlierData.columnLabel,
+							recommendedMethod,
+							reasonCode,
+						};
+					}
+				}
+				if (suggestion) {
+					setAiSuggestion(suggestion);
+					setPlanTab(suggestion.kind === "plan" ? "advisor" : "tools");
 					setStatusMessage(
 						locale === "vi"
-							? `AI Gateway (${result.origin}) đã phản hồi.`
-							: `AI Gateway (${result.origin}) responded.`,
+							? `AI Gateway (${suggestion.origin}) đã phản hồi.`
+							: `AI Gateway (${suggestion.origin}) responded.`,
 					);
 					return;
 				}
@@ -1219,6 +1348,8 @@ export function App() {
 						numericColumns={numericColumns}
 						selectedOutlierColId={selectedOutlierColId}
 						outlierData={outlierData}
+						aiSuggestion={aiSuggestion}
+						onAddAiStep={(step) => void handleAddAiStep(step)}
 						onSelectStep={setSelectedStepId}
 						onInspectNode={(nid) => void handleInspectNode(nid)}
 						onOpenNdv={(nid, rtab) => handleOpenNdv(nid, rtab)}
@@ -1240,8 +1371,11 @@ export function App() {
 						onSaveRecipe={() => void handleSaveRecipe()}
 						onApplyRecipe={(r) => void handleApplyRecipe(r)}
 						onSelectOutlierColumn={(cid) => {
-							if (descriptor)
-								void loadOutlierForColumn(cid, descriptor.columns);
+							if (!descriptor || cid === selectedOutlierColId) return;
+							aiSession.current += 1;
+							setAiConsent(null);
+							setAiSuggestion(null);
+							void loadOutlierForColumn(cid, descriptor.columns);
 						}}
 						onApplyOutlierFilter={({
 							columnId,

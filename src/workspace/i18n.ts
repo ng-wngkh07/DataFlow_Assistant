@@ -47,7 +47,7 @@ export const I18N_MESSAGES = {
 		noDataset: "Hãy nạp một bảng CSV, XLSX hoặc JSON ở Chặng 1 để bắt đầu.",
 		emptyConfirmLabel: "Xác nhận cho phép kết quả 0 dòng",
 		consentTitle: "Kiểm tra chính xác nội dung gửi tới AI Gateway",
-		consentApprove: "Đồng ý áp đề xuất (1 lượt)",
+		consentApprove: "Đồng ý gửi (1 lượt)",
 		consentCancel: "Hủy (0 request)",
 		nlPlaceholder:
 			"Nhập yêu cầu tiếng Việt/Anh (VD: xóa trùng theo mã, điền trung vị, chuẩn hóa ngày DMY)...",
@@ -97,7 +97,7 @@ export const I18N_MESSAGES = {
 		noDataset: "Import a CSV, XLSX, or JSON table in Stage 1 to get started.",
 		emptyConfirmLabel: "Confirm allowing 0-row output",
 		consentTitle: "Review Exact AI Gateway Payload Before Dispatch",
-		consentApprove: "Approve Proposal (1 request)",
+		consentApprove: "Send to AI (1 request)",
 		consentCancel: "Cancel (0 requests)",
 		nlPlaceholder:
 			"Type goal in VI/EN (e.g. remove duplicates by ID, fill median, normalize DMY)...",
