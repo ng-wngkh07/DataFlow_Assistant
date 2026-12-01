@@ -1,7 +1,3 @@
-import { normalizationCollisionWarning } from "../domain/normalization-warning.ts";
-import { oversizedQuotedCsv } from "./csv-size-preflight.ts";
-import { classifyDateString } from "../profiler/profile.ts";
-import { collectColumnRules, columnRules } from "./columnar-diagnostics.ts";
 import * as duckdb from "@duckdb/duckdb-wasm";
 import { inferColumnRoleAndType, inferTableContext } from "../adapters/csv.ts";
 import { evaluateRoundedDecimal } from "../domain/decimal-formula.ts";
@@ -27,6 +23,8 @@ import {
 	type SnapshotDescriptor,
 	type StepEffectSummary,
 } from "../domain/index.ts";
+import { normalizationCollisionWarning } from "../domain/normalization-warning.ts";
+import { classifyDateString } from "../profiler/profile.ts";
 import {
 	type ColumnarReadback,
 	decodeColumnarCell,
@@ -38,6 +36,8 @@ import {
 	rejectedCsvColumns,
 	startsWithFormulaTrigger,
 } from "../views/export-csv.ts";
+import { collectColumnRules, columnRules } from "./columnar-diagnostics.ts";
+import { oversizedQuotedCsv } from "./csv-size-preflight.ts";
 import {
 	createLocalDuckDbRuntime,
 	type DuckDbRuntime,
@@ -1222,7 +1222,9 @@ export class DuckDbColumnarSession {
 				modifiedCellCount = Number(counts.modified);
 				const mergedGroups = Number(counts.merged);
 				if (mergedGroups > 0) {
-					warnings.push(normalizationCollisionWarning(step.id, step.columnId, mergedGroups));
+					warnings.push(
+						normalizationCollisionWarning(step.id, step.columnId, mergedGroups),
+					);
 				}
 				if (modifiedCellCount > 0) {
 					await rt.conn.query(
