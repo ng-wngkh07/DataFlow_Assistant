@@ -17,6 +17,7 @@ import {
 	type StepEffectSummary,
 	type TypedLiteral,
 } from "../domain/index.ts";
+import { normalizationCollisionWarning } from "../domain/normalization-warning.ts";
 import { isCellMissingByPolicy } from "../profiler/profile.ts";
 
 export interface AggregateViewData {
@@ -605,19 +606,13 @@ export function executePlanStep(
 			nextRows.map((r) => canonicalCellKey(r.cells[step.columnId])),
 		).size;
 		if (newDistinct < oldDistinct) {
-			warnings.push({
-				id: `step-${step.id}-txt09`,
-				family: "TXT09",
-				reason: "normalization_created_key_collisions",
-				ruleVersion: 1,
-				status: "VIOLATION",
-				severity: "warning",
-				scope: `column:${step.columnId}`,
-				columnId: step.columnId,
-				count: oldDistinct - newDistinct,
-				messageKey: "diag.txt09.collision",
-				safeArgs: { mergedGroups: oldDistinct - newDistinct },
-			});
+			warnings.push(
+				normalizationCollisionWarning(
+					step.id,
+					step.columnId,
+					oldDistinct - newDistinct,
+				),
+			);
 		}
 
 		return {
