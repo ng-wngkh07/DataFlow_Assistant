@@ -12,10 +12,12 @@ export function createEdgeApi(origin, hostedOrigin) {
 		const endpoint = new URL(request.url ?? "/", origin).pathname;
 		if (endpoint !== "/api/plan" && endpoint !== "/api/suggest") return false;
 
+		const started = performance.now();
 		const send = (status, body) => {
 			response.writeHead(status, {
 				"Content-Type": "application/json; charset=utf-8",
 				"Cache-Control": "no-store",
+				"Server-Timing": `gateway;dur=${Math.round(performance.now() - started)}`,
 			});
 			response.end(JSON.stringify(body));
 		};

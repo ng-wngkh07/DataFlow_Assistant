@@ -6,7 +6,7 @@
   "description": "KNdataflow - Browser-first data quality, cleaning, verification, and analytics workspace",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build && node config/precompress.mjs",
     "preview": "vite preview",
     "test": "vitest run --config config/vitest.config.ts",
     "test:watch": "vitest --config config/vitest.config.ts",
