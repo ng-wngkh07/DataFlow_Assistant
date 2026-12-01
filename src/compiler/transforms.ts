@@ -1,4 +1,3 @@
-import { normalizationCollisionWarning } from "../domain/normalization-warning.ts";
 import { evaluateRoundedDecimal } from "../domain/decimal-formula.ts";
 import {
 	type CanonicalCell,
@@ -18,6 +17,7 @@ import {
 	type StepEffectSummary,
 	type TypedLiteral,
 } from "../domain/index.ts";
+import { normalizationCollisionWarning } from "../domain/normalization-warning.ts";
 import { isCellMissingByPolicy } from "../profiler/profile.ts";
 
 export interface AggregateViewData {

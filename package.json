@@ -11,14 +11,15 @@
     "test": "vitest run --config config/vitest.config.ts",
     "test:watch": "vitest --config config/vitest.config.ts",
     "test:e2e": "playwright test --config config/playwright.config.ts",
-    "lint": "biome check --config-path config/biome.json src tests",
-    "format": "biome check --config-path config/biome.json --write src tests",
+    "lint": "biome check --config-path config/biome.json src",
+    "format": "biome check --config-path config/biome.json --write src",
     "typecheck": "tsc --noEmit",
     "arch:check": "depcruise src --config config/dependency-cruiser.cjs",
     "unused:check": "knip --config config/knip.json",
     "pack:context": "repomix --include \"docs/**/*.md,AGENTS.md,src/**/*.ts,src/**/*.tsx\"",
-    "validate": "npm run typecheck && npm run lint && npm run arch:check && npm run test",
-    "start": "node --experimental-transform-types config/serve.mjs"
+    "validate": "npm run verify:code && biome check --config-path config/biome.json --vcs-use-ignore-file=false tests && npm run test",
+    "start": "node --experimental-transform-types config/serve.mjs",
+    "verify:code": "npm run typecheck && npm run lint && npm run arch:check"
   },
   "dependencies": {
     "@duckdb/duckdb-wasm": "^1.33.1-dev57.0",
