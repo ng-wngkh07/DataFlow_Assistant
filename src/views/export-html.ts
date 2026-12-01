@@ -94,14 +94,14 @@ export function exportVerifiedHtml(
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>${escapeHtmlText(title)}</title>
   <style>
-    body { font-family: system-ui, -apple-system, sans-serif; margin: 24px; color: #0f172a; background: #f8fafc; }
+    body { font-family: system-ui, -apple-system, sans-serif; margin: 24px; color: #08090a; background: #f7f7f8; }
     h1, h2 { margin-top: 20px; }
     .meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin: 16px 0; }
-    .card { background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px; }
-    table { width: 100%; border-collapse: collapse; background: #fff; font-size: 13px; margin-top: 8px; }
-    th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; }
-    th { background: #f1f5f9; }
-    .note { color: #475569; font-size: 12px; }
+    .card { background: #ffffff; border: 1px solid #d0d0da; border-radius: 8px; padding: 12px; }
+    table { width: 100%; border-collapse: collapse; background: #ffffff; font-size: 13px; margin-top: 8px; }
+    th, td { border: 1px solid #d0d0da; padding: 6px 8px; text-align: left; }
+    th { background: #f7f7f8; }
+    .note { color: #5f5f7c; font-size: 12px; }
   </style>
 </head>
 <body>
@@ -110,7 +110,7 @@ export function exportVerifiedHtml(
 
   <section class="meta">
     <div class="card"><strong>Input Rows</strong><div>${manifest.inputRowCount}</div></div>
-    <div class="card"><strong>Verified Rows (Full Export)</strong><div>${manifest.verifiedRowCount}</div></div>
+    <div class="card"><strong>Verified Rows (Full Export)</strong><div>${manifest.verifiedRowCount.toLocaleString("en-US")}</div></div>
     <div class="card"><strong>Raw Health Score</strong><div>${rawScore}%</div></div>
     <div class="card"><strong>After Health Score (Retained)</strong><div>${afterScore}%</div></div>
   </section>
@@ -121,8 +121,8 @@ export function exportVerifiedHtml(
     <tbody>${stepRows || '<tr><td colspan="7">Identity plan (0 steps)</td></tr>'}</tbody>
   </table>
 
-  <h2>Verified Sample Preview (${sampleRows.length} / ${manifest.verifiedRowCount} rows)</h2>
-  <p class="note">This HTML report displays a bounded sample. Use CSV or XLSX export for all ${manifest.verifiedRowCount} verified rows.</p>
+  <h2>Verified Sample Preview (${sampleRows.length.toLocaleString("en-US")} / ${manifest.verifiedRowCount.toLocaleString("en-US")} rows)</h2>
+  <p class="note">This HTML report displays a bounded sample. Use CSV or XLSX export for all ${manifest.verifiedRowCount.toLocaleString("en-US")} verified rows.</p>
   <table>
     <thead><tr><th>rid</th>${headerCells}</tr></thead>
     <tbody>${bodyRows}</tbody>

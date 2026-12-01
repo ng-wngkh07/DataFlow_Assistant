@@ -15,6 +15,7 @@ import {
 	describeStepSql,
 	type PlanStep,
 	type PreviewReport,
+	type PreviewRowSample,
 	type ProfileReport,
 	type SnapshotDescriptor,
 	type StepEffectSummary,
@@ -31,6 +32,7 @@ interface NodeInspectorDrawerProps {
 	profile: ProfileReport | null;
 	stepEffects: readonly StepEffectSummary[];
 	nodePreview: PreviewReport | null;
+	samples: readonly PreviewRowSample[];
 	nodePreviewLoading: boolean;
 	onUpdateStep: (step: PlanStep) => void;
 	onRefreshNodePreview: (nodeId: string) => void;
@@ -45,6 +47,7 @@ export function NodeInspectorDrawer({
 	profile,
 	stepEffects,
 	nodePreview,
+	samples,
 	nodePreviewLoading,
 	onUpdateStep,
 	onRefreshNodePreview,
@@ -204,7 +207,7 @@ export function NodeInspectorDrawer({
 							className="px-2 py-1.5 rounded-md text-[11px] font-semibold cursor-pointer inline-flex items-center justify-center gap-1 transition-all"
 							style={{
 								backgroundColor: active
-									? "var(--accent-primary)"
+									? "var(--accent-button)"
 									: "transparent",
 								color: active
 									? "var(--accent-contrast)"
@@ -231,6 +234,7 @@ export function NodeInspectorDrawer({
 					{selectedStep ? (
 						<StepInspector
 							step={selectedStep}
+							samples={samples}
 							columns={columns}
 							onChange={onUpdateStep}
 						/>

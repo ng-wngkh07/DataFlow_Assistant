@@ -12,6 +12,7 @@ interface OutlierAdvisorPanelProps {
 	summary: OutlierSummary;
 	sortedFinite: readonly number[];
 	unknownCount: number;
+	onAiSuggest: () => void;
 	onApplyFilter: (params: {
 		columnId: string;
 		lower: number | null;
@@ -27,6 +28,7 @@ export function OutlierAdvisorPanel({
 	sortedFinite,
 	unknownCount,
 	onApplyFilter,
+	onAiSuggest,
 }: OutlierAdvisorPanelProps) {
 	const [method, setMethod] = useState<OutlierMethod>("KEEP");
 	const [customUpper, setCustomUpper] = useState<number>(
@@ -75,6 +77,15 @@ export function OutlierAdvisorPanel({
 					</span>
 				)}
 			</div>
+
+			<button
+				type="button"
+				data-testid="outlier-ai-suggest-btn"
+				className="df-btn-secondary self-start px-2 py-1 rounded"
+				onClick={onAiSuggest}
+			>
+				AI Suggest
+			</button>
 
 			<div
 				className="grid grid-cols-3 gap-2"
@@ -169,7 +180,7 @@ export function OutlierAdvisorPanel({
 					type="button"
 					className="px-3 py-1.5 rounded font-medium cursor-pointer"
 					style={{
-						backgroundColor: "var(--accent-primary)",
+						backgroundColor: "var(--accent-button)",
 						color: "var(--accent-contrast)",
 					}}
 					onClick={() =>

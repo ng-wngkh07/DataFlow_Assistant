@@ -88,6 +88,26 @@ export function validateAndNormalizePlan(
 ):
 	| { ok: true; normalized: NormalizedPlanResult }
 	| { ok: false; fault: Fault } {
+	if (
+		typeof rawPlan === "object" &&
+		rawPlan !== null &&
+		"steps" in rawPlan &&
+		Array.isArray(rawPlan.steps) &&
+		rawPlan.steps.length > BUDGET_LIMITS.maxPlanSteps
+	) {
+		return {
+			ok: false,
+			fault: createFault({
+				code: "INVALID_PLAN",
+				reason: "max_plan_steps_exceeded",
+				phase: "PLAN",
+				safeArgs: {
+					steps: rawPlan.steps.length,
+					limit: BUDGET_LIMITS.maxPlanSteps,
+				},
+			}),
+		};
+	}
 	const parsed = PlanSchema.safeParse(rawPlan);
 	if (!parsed.success) {
 		return {
@@ -102,20 +122,6 @@ export function validateAndNormalizePlan(
 	}
 
 	const activeSteps = parsed.data.steps.filter((s) => s.enabled !== false);
-	if (activeSteps.length > BUDGET_LIMITS.maxPlanSteps) {
-		return {
-			ok: false,
-			fault: createFault({
-				code: "INVALID_PLAN",
-				reason: "max_plan_steps_exceeded",
-				phase: "PLAN",
-				safeArgs: {
-					steps: activeSteps.length,
-					limit: BUDGET_LIMITS.maxPlanSteps,
-				},
-			}),
-		};
-	}
 
 	const seenStepIds = new Set<string>();
 	const availableColumns = new Set<string>(columns.map((c) => c.columnId));

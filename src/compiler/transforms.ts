@@ -1,3 +1,4 @@
+import { evaluateRoundedDecimal } from "../domain/decimal-formula.ts";
 import {
 	type CanonicalCell,
 	type CanonicalRow,
@@ -403,12 +404,14 @@ function parseDateWithFormat(
 function parseCurrencyText(
 	raw: string,
 	locale: "vi-VN" | "en-US",
+	currency: string,
 ): { ok: true; value: number } | { ok: false } {
 	let s = raw.trim();
 	if (s.length === 0) return { ok: false };
 
+	const rupee = currency === "INR" || /₹|\bINR\b/i.test(s);
 	// Strip known currency symbols/codes
-	s = s.replace(/(VND|USD|EUR|đ|₫|\$|€)/gi, "").trim();
+	s = s.replace(/(VND|USD|EUR|INR|đ|₫|\$|€|₹)/gi, "").trim();
 
 	// Accounting parentheses (1,000) -> -1,000
 	let negative = false;
@@ -422,8 +425,8 @@ function parseCurrencyText(
 		s = s.slice(1).trim();
 	}
 
-	const groupSep = locale === "vi-VN" ? "." : ",";
-	const decSep = locale === "vi-VN" ? "," : ".";
+	const groupSep = !rupee && locale === "vi-VN" ? "." : ",";
+	const decSep = !rupee && locale === "vi-VN" ? "," : ".";
 
 	const parts = s.split(decSep);
 	if (parts.length > 2) return { ok: false };
@@ -436,9 +439,13 @@ function parseCurrencyText(
 	if (intPartRaw.includes(groupSep)) {
 		const groups = intPartRaw.split(groupSep);
 		if (!/^\d{1,3}$/.test(groups[0] ?? "")) return { ok: false };
-		for (let i = 1; i < groups.length; i++) {
-			if (!/^\d{3}$/.test(groups[i] ?? "")) return { ok: false };
-		}
+		const western = groups.slice(1).every((part) => /^\d{3}$/.test(part));
+		const indian =
+			rupee &&
+			(groups[0] ?? "").length <= 2 &&
+			/^\d{3}$/.test(groups.at(-1) ?? "") &&
+			groups.slice(1, -1).every((part) => /^\d{2}$/.test(part));
+		if (!western && !indian) return { ok: false };
 		intPartClean = groups.join("");
 	} else {
 		if (!/^\d+$/.test(intPartRaw)) return { ok: false };
@@ -774,7 +781,7 @@ export function executePlanStep(
 			if (cell.tag === "integer" || cell.tag === "decimal") {
 				parsedNum = canonicalCellToNumber(cell);
 			} else if (cell.tag === "text") {
-				const res = parseCurrencyText(cell.value, step.locale);
+				const res = parseCurrencyText(cell.value, step.locale, step.currency);
 				if (res.ok) parsedNum = res.value;
 			}
 
@@ -882,11 +889,20 @@ export function executePlanStep(
 			});
 
 			for (const row of nextRows) {
-				const res = evaluateFormulaAstRow(step.expression, row);
+				const res = evaluateRoundedDecimal(
+					step.expression,
+					(id) => {
+						const cell = row.cells[id];
+						return cell?.tag === "integer" || cell?.tag === "decimal"
+							? cell.value
+							: undefined;
+					},
+					step.scale,
+				);
 				if (res.ok) {
 					row.cells[step.targetColumnId] = {
 						tag: "decimal",
-						value: roundDecimal(res.value, step.scale),
+						value: res.value,
 					};
 					modifiedCellCount += 1;
 				} else {

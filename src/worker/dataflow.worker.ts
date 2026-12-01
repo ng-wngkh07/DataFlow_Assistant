@@ -1,5 +1,6 @@
 import type { StageState } from "../compiler/transforms.ts";
 import {
+	type ApprovalGrant,
 	BUDGET_LIMITS,
 	buildConsentPlanPayload,
 	type CanonicalRow,
@@ -9,8 +10,10 @@ import {
 	canonicalJsonStringify,
 	createFault,
 	DEFAULT_PUBLIC_STATUS_CATALOG,
+	FaultSchema,
 	type Plan,
 	type PolicySnapshot,
+	type PreviewReport,
 	type PreviewRowSample,
 	type RegisteredPublicCatalog,
 	summarizeOutliers,
@@ -19,14 +22,16 @@ import {
 import {
 	buildNodeBundleReport,
 	buildPreviewReport,
+	validateAndNormalizePlan,
 } from "../planner/planner.ts";
 import {
 	buildDashboardSeries,
 	type ChartFamily,
+	COLUMNAR_CHART_ROW_LIMIT,
 	type ViewFilterSpec,
 } from "../views/dashboard/series.ts";
 import { exportVerifiedHtml } from "../views/export-html.ts";
-import { exportVerifiedXlsx } from "../views/export-xlsx.ts";
+import { createVerifiedXlsxWriter } from "../views/export-xlsx.ts";
 import { DuckDbColumnarSession } from "./duckdb-columnar.ts";
 import { createDataFlowScheduler } from "./engine.ts";
 
@@ -46,6 +51,33 @@ let columnarAggregateViews: Record<
 > = {};
 let columnarLastPlan: Plan | null = null;
 let columnarLastPolicy: PolicySnapshot | null = null;
+let columnarDraftSeq = 0;
+let columnarPreview: PreviewReport | null = null;
+let columnarApproval: ApprovalGrant | null = null;
+let columnarVerifiedPlan: { plan: Plan; policy: PolicySnapshot } | null = null;
+let requestQueue = Promise.resolve();
+let columnarJob: {
+	requestId: string;
+	op: string;
+	cancelled: boolean;
+	committing: boolean;
+} | null = null;
+const cancelledJob = Symbol("cancelled columnar job");
+
+function clearColumnarDraft() {
+	columnarPreview = null;
+	columnarApproval = null;
+	columnarLastPlan = null;
+	columnarLastPolicy = null;
+}
+
+function clearColumnarState() {
+	clearColumnarDraft();
+	columnarDraftSeq = 0;
+	columnarVerifiedManifest = null;
+	columnarVerifiedPlan = null;
+	columnarAggregateViews = {};
+}
 // Prefix Checkpoint Cache (n8n Data Pinning inside Worker, scoped strictly to current epoch/revision)
 const pinnedPrefixCache = new Map<string, StageState>();
 
@@ -71,10 +103,93 @@ function rowsToSamples(
 	});
 }
 
-self.onmessage = async (event: MessageEvent) => {
+self.onmessage = (event: MessageEvent) => {
 	const msg = event.data as Record<string, unknown> | null;
 	if (!msg || typeof msg !== "object") return;
+	const requestId = String(msg.requestId ?? "");
+	const op = String(msg.op ?? "");
+	const payload = (msg.payload ?? {}) as Record<string, unknown>;
+	const workspace = columnarSession?.getDescriptor()?.workspaceKey;
+	const currentColumnarRequest =
+		columnarMode && Number(msg.generation) === generation;
+	const sameEpoch =
+		currentColumnarRequest && Number(msg.epoch) === workspace?.epoch;
+	if (op === "CANCEL") {
+		if (sameEpoch) {
+			const target = String(payload.targetJobId ?? "");
+			const job = columnarJob;
+			const acknowledged = Boolean(
+				job && !job.committing && (!target || target === job.requestId),
+			);
+			if (job && acknowledged) job.cancelled = true;
+			self.postMessage({
+				v: 1,
+				requestId,
+				generation,
+				epoch: workspace?.epoch,
+				revision: workspace?.revision,
+				status: "OK",
+				data: { acknowledged, targetJobId: target },
+			});
+		} else {
+			void scheduler
+				.handleRawRequest(msg)
+				.then((response) => self.postMessage(response));
+		}
+		return;
+	}
+	if (
+		columnarJob &&
+		!columnarJob.committing &&
+		(op === "RESET" ||
+			op === "IMPORT" ||
+			(sameEpoch && op === "INVALIDATE_DRAFT" && columnarJob.op !== "EXPORT"))
+	) {
+		columnarJob.cancelled = true;
+	}
+	const process = async () => {
+		try {
+			await handleMessage(msg);
+		} catch (error) {
+			if (!op) {
+				self.postMessage({
+					type: `${msg.type}_RESULT`,
+					requestId,
+					generation,
+					data: null,
+				});
+				return;
+			}
+			const code =
+				error === cancelledJob
+					? "CANCELLED"
+					: op === "EXPORT"
+						? "EXPORT_FAILED"
+						: "ENGINE_FAILED";
+			self.postMessage({
+				v: 1,
+				requestId,
+				generation,
+				epoch: Number(msg.epoch ?? 0),
+				status: code === "CANCELLED" ? "CANCELLED" : "ERROR",
+				error: createFault({
+					code,
+					phase: op,
+					reason:
+						code === "CANCELLED"
+							? "job_cancelled_or_workspace_changed"
+							: "columnar_operation_failed",
+					correlationId: requestId,
+				}),
+			});
+		} finally {
+			columnarJob = null;
+		}
+	};
+	requestQueue = requestQueue.then(process);
+};
 
+async function handleMessage(msg: Record<string, unknown>) {
 	if (msg.type === "INIT_GENERATION") {
 		generation = Number(msg.generation ?? 1);
 		scheduler = createDataFlowScheduler({ generation });
@@ -82,8 +197,7 @@ self.onmessage = async (event: MessageEvent) => {
 			await columnarSession.reset();
 		}
 		columnarMode = false;
-		columnarVerifiedManifest = null;
-		columnarAggregateViews = {};
+		clearColumnarState();
 		pinnedPrefixCache.clear();
 		self.postMessage({ type: "READY", generation });
 		return;
@@ -145,10 +259,16 @@ self.onmessage = async (event: MessageEvent) => {
 		const limit = Math.min(200, Math.max(1, Number(msg.limit ?? 50)));
 
 		if (columnarMode && columnarSession) {
-			const cols =
-				columnarVerifiedManifest?.columns ??
-				columnarSession.getDescriptor()?.columns ??
-				[];
+			if (columnarVerifiedManifest?.runId !== runId) {
+				self.postMessage({
+					type: "VERIFIED_PAGE_RESULT",
+					requestId,
+					generation,
+					data: { total: 0, rows: [], aggregateViews: {} },
+				});
+				return;
+			}
+			const cols = columnarVerifiedManifest.columns;
 			const page = await columnarSession.getPagedWorkingRows(
 				offset,
 				limit,
@@ -415,7 +535,7 @@ self.onmessage = async (event: MessageEvent) => {
 
 		const sampleRows =
 			columnarMode && columnarSession
-				? await columnarSession.readSampleCanonicalRows(10_000)
+				? await columnarSession.readRawSampleCanonicalRows(10_000)
 				: (snap?.rows ?? []);
 
 		const includeCategorySampleFor: Record<string, RegisteredPublicCatalog> =
@@ -496,10 +616,7 @@ self.onmessage = async (event: MessageEvent) => {
 		if (columnarSession) await columnarSession.reset();
 		pinnedPrefixCache.clear();
 		columnarMode = false;
-		columnarVerifiedManifest = null;
-		columnarAggregateViews = {};
-		columnarLastPlan = null;
-		columnarLastPolicy = null;
+		clearColumnarState();
 		const response = await scheduler.handleRawRequest(msg);
 		self.postMessage(response);
 		return;
@@ -507,21 +624,39 @@ self.onmessage = async (event: MessageEvent) => {
 
 	if (op === "IMPORT") {
 		pinnedPrefixCache.clear();
+		clearColumnarState();
 		const file = payload.file instanceof File ? payload.file : null;
 		const format = String(payload.format ?? "csv");
 		const options =
 			(payload.options as Record<string, unknown> | undefined) ?? {};
 
-		// Route large CSV files (>= 5 MiB up to 200 MiB) directly into DuckDB-WASM zero-copy FileHandle!
+		let canonicalResponse:
+			| Awaited<ReturnType<typeof scheduler.handleRawRequest>>
+			| undefined;
 		if (
 			file &&
 			format === "csv" &&
-			file.size >= BUDGET_LIMITS.columnarThresholdBytes
+			file.size < BUDGET_LIMITS.columnarThresholdBytes
 		) {
+			canonicalResponse = await scheduler.handleRawRequest({
+				...msg,
+				payload: {
+					format,
+					bytes: new Uint8Array(await file.arrayBuffer()),
+					options,
+				},
+			});
+		}
+		const shouldRouteColumnar =
+			file &&
+			format === "csv" &&
+			(file.size >= BUDGET_LIMITS.columnarThresholdBytes ||
+				(canonicalResponse?.status === "OK" &&
+					(scheduler.getSnapshot()?.descriptor.rowCount ?? 0) >=
+						BUDGET_LIMITS.columnarThresholdRows));
+		if (shouldRouteColumnar) {
 			if (!columnarSession) columnarSession = new DuckDbColumnarSession();
 			columnarMode = true;
-			columnarVerifiedManifest = null;
-			columnarAggregateViews = {};
 			const epoch = Number(msg.epoch ?? 1);
 			const res = await columnarSession.importCsvFile(
 				file,
@@ -562,6 +697,10 @@ self.onmessage = async (event: MessageEvent) => {
 		// Small/medium files or XLSX/JSON: read bytes inside worker (no main-thread copy)
 		columnarMode = false;
 		if (columnarSession) await columnarSession.reset();
+		if (canonicalResponse) {
+			self.postMessage(canonicalResponse);
+			return;
+		}
 		if (file && !(payload.bytes instanceof Uint8Array)) {
 			const buf = await file.arrayBuffer();
 			const nextMsg = {
@@ -585,6 +724,38 @@ self.onmessage = async (event: MessageEvent) => {
 		const desc = columnarSession.getDescriptor();
 		const revision = desc?.workspaceKey.revision;
 
+		const send = (status: "OK" | "ERROR", dataOrError: unknown) =>
+			self.postMessage({
+				v: 1,
+				requestId,
+				generation,
+				epoch,
+				revision,
+				status,
+				...(status === "OK" ? { data: dataOrError } : { error: dataOrError }),
+			});
+		const reject = (
+			code: Parameters<typeof createFault>[0]["code"],
+			reason: string,
+		) =>
+			send(
+				"ERROR",
+				createFault({ code, reason, phase: op, correlationId: requestId }),
+			);
+		if (
+			Number(msg.generation) !== generation ||
+			epoch !== desc?.workspaceKey.epoch ||
+			msg.revision !== revision
+		) {
+			reject("STALE_REQUEST", "columnar_workspace_mismatch");
+			return;
+		}
+		const job = { requestId, op, cancelled: false, committing: false };
+		if (op === "PREVIEW" || op === "RUN" || op === "EXPORT") columnarJob = job;
+		const checkCancelled = () => {
+			if (job.cancelled) throw cancelledJob;
+		};
+
 		if (op === "PROFILE") {
 			const policy = payload.policy as PolicySnapshot;
 			const report = await columnarSession.profile(policy);
@@ -601,130 +772,182 @@ self.onmessage = async (event: MessageEvent) => {
 		}
 
 		if (op === "INVALIDATE_DRAFT") {
-			self.postMessage({
-				v: 1,
-				requestId,
-				generation,
-				epoch,
-				revision,
-				status: "OK",
-				data: { draftSeq: Number(payload.draftSeq ?? 1) },
-			});
+			columnarDraftSeq = Math.max(
+				columnarDraftSeq,
+				Number(payload.draftSeq ?? 0),
+			);
+			clearColumnarDraft();
+			send("OK", { draftSeq: columnarDraftSeq });
 			return;
 		}
 
 		if (op === "PREVIEW") {
-			const plan = payload.plan as Plan;
 			const policy = payload.policy as PolicySnapshot;
 			const draftSeq = Number(payload.draftSeq ?? 0);
+			if (!desc || draftSeq !== columnarDraftSeq) {
+				reject("STALE_REQUEST", "columnar_draft_mismatch");
+				return;
+			}
+			clearColumnarDraft();
+			const plan = payload.plan as Plan;
+			const validated = validateAndNormalizePlan(plan, desc.columns, policy);
+			if (!validated.ok) {
+				send("ERROR", validated.fault);
+				return;
+			}
+			const res = await columnarSession.executePlanSql(
+				plan,
+				policy,
+				draftSeq,
+				checkCancelled,
+			);
+			checkCancelled();
+			columnarPreview = res.report;
 			columnarLastPlan = plan;
 			columnarLastPolicy = policy;
-			const res = await columnarSession.executePlanSql(plan, policy, draftSeq);
-			self.postMessage({
-				v: 1,
-				requestId,
-				generation,
-				epoch,
-				revision,
-				status: "OK",
-				data: res.report,
-			});
+			send("OK", res.report);
 			return;
 		}
 
 		if (op === "APPROVE") {
+			const preview = columnarPreview;
+			if (
+				!preview ||
+				preview.previewId !== payload.previewId ||
+				preview.draftSeq !== payload.draftSeq ||
+				preview.planDigest !== payload.planDigest ||
+				preview.policyDigest !== payload.policyDigest
+			) {
+				reject("STALE_APPROVAL", "preview_or_digest_mismatch");
+				return;
+			}
+			if (preview.requiresEmptyConfirm && payload.confirmEmpty !== true) {
+				reject("MISSING_BINDING", "confirm_empty_required");
+				return;
+			}
 			const issuedAtMs = Date.now();
-			self.postMessage({
-				v: 1,
-				requestId,
-				generation,
-				epoch,
-				revision,
-				status: "OK",
-				data: {
-					approvalId: `apr-col-${generation}-${epoch}-${issuedAtMs}`,
-					workspaceKey: desc?.workspaceKey ?? { generation, epoch, revision },
-					draftSeq: Number(payload.draftSeq ?? 0),
-					previewId: String(payload.previewId ?? ""),
-					planDigest: String(payload.planDigest ?? ""),
-					policyDigest: String(payload.policyDigest ?? ""),
-					confirmEmpty: Boolean(payload.confirmEmpty),
-					issuedAtMs,
-					expiresAtMs: issuedAtMs + BUDGET_LIMITS.approvalTtlMs,
-					consumed: false,
-				},
-			});
+			columnarApproval = {
+				approvalId: `apr-col-${requestId}`,
+				workspaceKey: preview.workspaceKey,
+				draftSeq: preview.draftSeq,
+				previewId: preview.previewId,
+				planDigest: preview.planDigest,
+				policyDigest: preview.policyDigest,
+				confirmEmpty: Boolean(payload.confirmEmpty),
+				issuedAtMs,
+				expiresAtMs: issuedAtMs + BUDGET_LIMITS.approvalTtlMs,
+				consumed: false,
+			};
+			send("OK", columnarApproval);
 			return;
 		}
 
-		if (op === "RUN" && desc && columnarLastPlan && columnarLastPolicy) {
+		if (op === "RUN") {
+			const grant = columnarApproval;
+			if (
+				!desc ||
+				!columnarLastPlan ||
+				!columnarLastPolicy ||
+				!grant ||
+				grant.approvalId !== payload.approvalId ||
+				grant.draftSeq !== payload.draftSeq ||
+				grant.planDigest !== payload.planDigest ||
+				grant.policyDigest !== payload.policyDigest ||
+				grant.expiresAtMs <= Date.now()
+			) {
+				reject("STALE_APPROVAL", "approval_invalid_or_expired");
+				return;
+			}
+			columnarApproval = null;
 			columnarRunCount += 1;
-			const exec = await columnarSession.executePlanSql(
-				columnarLastPlan,
-				columnarLastPolicy,
-				Number(payload.draftSeq ?? 0),
-			);
-			const protectedOk =
-				await columnarSession.verifyProtectedColumns(columnarLastPlan);
-			if (!protectedOk) {
+			try {
+				const exec = await columnarSession.executePlanSql(
+					columnarLastPlan,
+					columnarLastPolicy,
+					grant.draftSeq,
+					checkCancelled,
+					async (prefix, metadata) => {
+						const policy = columnarLastPolicy;
+						if (!policy) throw new Error("COLUMNAR_POLICY_MISSING");
+						const fault = await columnarSession
+							?.verifyWorkingTable(prefix, policy, metadata, checkCancelled)
+							.catch((error: unknown) => {
+								if (error === cancelledJob) throw error;
+								return createFault({
+									code: "UNVERIFIABLE",
+									phase: "VERIFY",
+									reason: "stage_readback_failed",
+								});
+							});
+						if (fault) throw fault;
+					},
+				);
+				checkCancelled();
+				const profRaw = await columnarSession.profile(columnarLastPolicy);
+				const profAfter = await columnarSession.profileWorkingTable(
+					columnarLastPolicy,
+					exec.report.columns,
+					exec.verifiedRowCount,
+				);
+				checkCancelled();
+				job.committing = true;
+				await columnarSession.publishVerifiedTable();
+				columnarAggregateViews = exec.aggregateViews;
+				columnarVerifiedPlan = {
+					plan: columnarLastPlan,
+					policy: columnarLastPolicy,
+				};
+				const runId = `run-col-${generation}-${epoch}-${columnarRunCount}`;
+				const manifest: VerifiedRunManifest = {
+					runId,
+					workspaceKey: desc.workspaceKey,
+					draftSeq: Number(payload.draftSeq ?? 0),
+					planDigest: exec.report.planDigest,
+					policyDigest: exec.report.policyDigest,
+					columns: exec.report.columns,
+					inputRowCount: desc.rowCount,
+					verifiedRowCount: exec.verifiedRowCount,
+					orderBy: "rid",
+					stepEffects: exec.stepEffects,
+					healthRaw: profRaw.health,
+					healthBeforeRetained: profRaw.health,
+					healthAfterRetained: profAfter.health,
+					remainingDiagnostics: profAfter.diagnostics,
+					aggregateViewIds: Object.keys(exec.aggregateViews),
+					availableFormats: ["csv", "xlsx", "html"],
+					verifiedAtIso: new Date().toISOString(),
+				};
+				columnarVerifiedManifest = manifest;
 				self.postMessage({
 					v: 1,
 					requestId,
 					generation,
 					epoch,
 					revision,
-					status: "ERROR",
-					error: createFault({
-						code: "VERIFY_FAILED",
-						reason: "protected_column_mutated_in_columnar_run",
-						phase: "VERIFY",
-					}),
+					status: "OK",
+					data: manifest,
 				});
-				return;
+			} catch (error) {
+				const fault = FaultSchema.safeParse(error);
+				if (!fault.success) throw error;
+				send("ERROR", fault.data);
+			} finally {
+				await columnarSession.discardWorkingTable().catch(() => undefined);
 			}
-			const profRaw = await columnarSession.profile(columnarLastPolicy);
-			const profAfter = await columnarSession.profileWorkingTable(
-				columnarLastPolicy,
-				exec.report.columns,
-				exec.verifiedRowCount,
-			);
-			columnarAggregateViews = exec.aggregateViews;
-			const runId = `run-col-${generation}-${epoch}-${columnarRunCount}`;
-			const manifest: VerifiedRunManifest = {
-				runId,
-				workspaceKey: desc.workspaceKey,
-				draftSeq: Number(payload.draftSeq ?? 0),
-				planDigest: exec.report.planDigest,
-				policyDigest: exec.report.policyDigest,
-				columns: exec.report.columns,
-				inputRowCount: desc.rowCount,
-				verifiedRowCount: exec.verifiedRowCount,
-				orderBy: "rid",
-				stepEffects: exec.stepEffects,
-				healthRaw: profRaw.health,
-				healthBeforeRetained: profRaw.health,
-				healthAfterRetained: profAfter.health,
-				remainingDiagnostics: profAfter.diagnostics,
-				aggregateViewIds: Object.keys(exec.aggregateViews),
-				availableFormats: ["csv", "xlsx", "html"],
-				verifiedAtIso: new Date().toISOString(),
-			};
-			columnarVerifiedManifest = manifest;
-			self.postMessage({
-				v: 1,
-				requestId,
-				generation,
-				epoch,
-				revision,
-				status: "OK",
-				data: manifest,
-			});
+
 			return;
 		}
 
 		if (op === "VIEW") {
+			if (
+				!columnarVerifiedManifest ||
+				payload.runId !== columnarVerifiedManifest.runId
+			) {
+				reject("STALE_REQUEST", "unverified_or_missing_run");
+				return;
+			}
 			const sampleRows = await columnarSession.readSampleCanonicalRows(
-				10_000,
+				COLUMNAR_CHART_ROW_LIMIT,
 				columnarVerifiedManifest?.columns,
 			);
 			const series = buildDashboardSeries(sampleRows, {
@@ -751,61 +974,82 @@ self.onmessage = async (event: MessageEvent) => {
 			return;
 		}
 
-		if (op === "EXPORT" && columnarVerifiedManifest) {
-			const format = String(payload.format ?? "csv");
+		if (op === "EXPORT") {
+			const manifest = columnarVerifiedManifest;
+			if (!manifest || payload.runId !== manifest.runId) {
+				reject("EXPORT_FAILED", "unverified_or_missing_run");
+				return;
+			}
+			const format = payload.format;
+			const options = (payload.options ?? {}) as Record<string, unknown>;
 			if (format === "csv") {
-				const exp = await columnarSession.exportWorkingTableCsvBytes(
-					true,
-					columnarVerifiedManifest.columns,
+				const stepId = options.rejectedStepId;
+				const verified = columnarVerifiedPlan;
+				const expected =
+					typeof stepId === "string"
+						? manifest.stepEffects.find((effect) => effect.stepId === stepId)
+								?.removedRowCount
+						: manifest.verifiedRowCount;
+				const exp =
+					typeof stepId === "string" && verified
+						? await columnarSession.exportRejectedRows(
+								verified.plan,
+								verified.policy,
+								stepId,
+								checkCancelled,
+							)
+						: await columnarSession.exportWorkingTableCsvBytes(
+								options.formulaEscape !== false,
+								manifest.columns,
+								"verified_table",
+								checkCancelled,
+							);
+				checkCancelled();
+				if (exp.writtenDataRows !== expected) {
+					reject("EXPORT_FAILED", "export_row_count_mismatch");
+					return;
+				}
+				send("OK", { format, ...exp });
+				return;
+			}
+			if (format === "xlsx") {
+				const writer = createVerifiedXlsxWriter(manifest);
+				let afterRid = 0;
+				for (let written = 0; written < manifest.verifiedRowCount; ) {
+					checkCancelled();
+					const rows = await columnarSession.readSampleCanonicalRows(
+						10_000,
+						manifest.columns,
+						afterRid,
+					);
+					const lastRow = rows.at(-1);
+					if (!lastRow) break;
+					writer.append(rows);
+					afterRid = lastRow.rid;
+					written += rows.length;
+				}
+				checkCancelled();
+				const result = writer.finish();
+				send(
+					result.ok ? "OK" : "ERROR",
+					result.ok ? result.artifact : result.fault,
 				);
-				self.postMessage({
-					v: 1,
-					requestId,
-					generation,
-					epoch,
-					revision,
-					status: "OK",
-					data: {
-						format: "csv",
-						bytes: exp.bytes,
-						writtenDataRows: exp.writtenDataRows,
-					},
-				});
+				return;
+			}
+			if (format !== "html") {
+				reject("EXPORT_FAILED", "unsupported_export_format");
 				return;
 			}
 			const rows = await columnarSession.readSampleCanonicalRows(
-				50_000,
-				columnarVerifiedManifest.columns,
+				BUDGET_LIMITS.maxPreviewRows,
+				manifest.columns,
 			);
-			if (format === "xlsx") {
-				const exp = exportVerifiedXlsx(columnarVerifiedManifest, rows);
-				if (exp.ok) {
-					self.postMessage({
-						v: 1,
-						requestId,
-						generation,
-						epoch,
-						revision,
-						status: "OK",
-						data: exp.artifact,
-					});
-					return;
-				}
-			}
-			const html = exportVerifiedHtml(columnarVerifiedManifest, rows);
-			self.postMessage({
-				v: 1,
-				requestId,
-				generation,
-				epoch,
-				revision,
-				status: "OK",
-				data: html.artifact,
-			});
+			checkCancelled();
+			send("OK", exportVerifiedHtml(manifest, rows).artifact);
 			return;
 		}
 	}
 
 	const response = await scheduler.handleRawRequest(msg);
 	self.postMessage(response);
-};
+}

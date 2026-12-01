@@ -23,6 +23,7 @@ import {
 import type { Locale } from "../i18n.ts";
 
 interface SuggestionHubProps {
+	initialPrompt: string;
 	locale: Locale;
 	columns: readonly ColumnDescriptor[];
 	profile: ProfileReport | null;
@@ -36,6 +37,7 @@ interface SuggestionHubProps {
 }
 
 export function SuggestionHub({
+	initialPrompt,
 	locale,
 	columns,
 	profile,
@@ -47,9 +49,18 @@ export function SuggestionHub({
 	onApplySteps,
 	onOpenAiConsent,
 }: SuggestionHubProps) {
-	const [prompt, setPrompt] = useState("");
+	const [prompt, setPrompt] = useState(initialPrompt);
 	const [parsedResult, setParsedResult] =
-		useState<RichIntentParseResult | null>(null);
+		useState<RichIntentParseResult | null>(() =>
+			initialPrompt.trim()
+				? parseNaturalIntentRich(initialPrompt, columns, [], policy, {
+						seqStart: existingStepCount + 1,
+						sampleRows,
+						outlierSummary,
+						outlierColumnId: outlierColId,
+					})
+				: null,
+		);
 	const [appliedIds, setAppliedIds] = useState<Set<string>>(new Set());
 	const [optInCatCols, setOptInCatCols] = useState<string[]>([]);
 
@@ -352,6 +363,7 @@ export function SuggestionHub({
 			{/* Parsed Prompt Results: Rich Cards + Transparent Unmatched Clauses */}
 			{parsedResult && (
 				<div
+					data-testid="nl-parsed-results"
 					className="flex flex-col gap-2 pt-2 border-t"
 					style={{ borderColor: "var(--border-subtle)" }}
 				>
@@ -365,7 +377,8 @@ export function SuggestionHub({
 
 					{parsedResult.suggestions.map(renderSuggestionCard)}
 
-					{parsedResult.unmatchedClauses.length > 0 && (
+					{(parsedResult.unmatchedClauses.length > 0 ||
+						parsedResult.disambiguations.length > 0) && (
 						<div
 							data-testid="unmatched-clause-banner"
 							className="p-2.5 rounded-lg border flex flex-col gap-1.5 text-[11px]"
@@ -385,6 +398,66 @@ export function SuggestionHub({
 										: "Clauses needing clarification:"}
 								</span>
 							</div>
+							{parsedResult.disambiguations.map((item) => {
+								const rhs = item.clause.indexOf("=");
+								const token = item.token;
+								const start = token
+									? item.clause
+											.toLowerCase()
+											.indexOf(token.toLowerCase(), rhs + 1)
+									: -1;
+								return (
+									<div
+										key={`${item.clause}:${token ?? item.ambiguityType}`}
+										className="flex flex-col gap-1"
+									>
+										<span>
+											{locale === "vi" ? item.messageVi : item.messageEn}
+										</span>
+										<div className="flex flex-wrap gap-1">
+											{item.candidates
+												.filter(
+													(candidate) =>
+														candidate.suggestedStep || (token && start >= 0),
+												)
+												.map((candidate) => (
+													<button
+														type="button"
+														key={candidate.columnId}
+														className="df-btn-secondary px-2 py-1"
+														onClick={() => {
+															if (candidate.suggestedStep) {
+																onApplySteps(
+																	[candidate.suggestedStep],
+																	candidate.displayLabel,
+																);
+																return;
+															}
+															if (!token || start < 0) return;
+															const reference =
+																rhs >= 0
+																	? `[${candidate.columnId}]`
+																	: candidate.displayLabel;
+															const updatedClause =
+																item.clause.slice(0, start) +
+																reference +
+																item.clause.slice(start + token.length);
+															const updated = prompt.replace(
+																item.clause,
+																() => updatedClause,
+															);
+															setPrompt(updated);
+															runAnalyze(updated);
+														}}
+													>
+														{candidate.displayLabel}
+													</button>
+												))}
+										</div>
+									</div>
+								);
+							})}
+
 							{parsedResult.unmatchedClauses.map((u) => (
 								<div key={u.clause} className="flex flex-col gap-0.5">
 									<span className="font-mono font-semibold">“{u.clause}”</span>

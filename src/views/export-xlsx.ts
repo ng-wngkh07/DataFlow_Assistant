@@ -13,98 +13,122 @@ export interface XlsxExportArtifact {
 	writtenDataRows: number;
 }
 
-/**
- * Full verified values-only XLSX exporter per docs/algorithms/export.md (T09, T14).
- * Preserves text IDs (e.g., 0051..1250) explicitly as cell type 's' (string) and exports 100% of verified rows.
- */
+type XlsxExportResult =
+	| { ok: true; artifact: XlsxExportArtifact }
+	| { ok: false; fault: Fault };
+
+export function createVerifiedXlsxWriter(
+	manifest: VerifiedRunManifest,
+	options?: { sheetName?: string },
+) {
+	// Excel reserves one row per sheet for the header.
+	const maxDataRows = 1_048_575;
+	const sheetName = options?.sheetName ?? "CleanedData";
+	const headers = manifest.columns.map((column) => column.displayLabel);
+	const workbook = XLSX.utils.book_new();
+	let sheet: XLSX.WorkSheet;
+	let sheetRows: number;
+	let writtenDataRows = 0;
+
+	const nextSheet = () => {
+		const suffix = workbook.SheetNames.length
+			? `_${workbook.SheetNames.length + 1}`
+			: "";
+		sheet = XLSX.utils.aoa_to_sheet([headers], { dense: true });
+		XLSX.utils.book_append_sheet(
+			workbook,
+			sheet,
+			sheetName.slice(0, 31 - suffix.length) + suffix,
+		);
+		sheetRows = 0;
+	};
+	nextSheet();
+
+	return {
+		append(rows: readonly CanonicalRow[]) {
+			for (let start = 0; start < rows.length; ) {
+				if (sheetRows === maxDataRows) nextSheet();
+				const count = Math.min(rows.length - start, maxDataRows - sheetRows);
+				const values = rows.slice(start, start + count).map((row) =>
+					manifest.columns.map((column) => {
+						const cell = row.cells[column.columnId];
+						if (
+							!cell ||
+							cell.tag === "missing" ||
+							cell.tag === "null" ||
+							cell.tag === "blank"
+						)
+							return null;
+						if (cell.tag === "boolean") return cell.value;
+						if (cell.tag === "decimal" || cell.tag === "integer") {
+							const numeric = Number(cell.value);
+							if (
+								Number.isFinite(numeric) &&
+								(cell.tag === "decimal" || Number.isSafeInteger(numeric))
+							) {
+								return numeric;
+							}
+						}
+						return canonicalCellDisplay(cell);
+					}),
+				);
+				XLSX.utils.sheet_add_aoa(sheet, values, {
+					origin: { r: sheetRows + 1, c: 0 },
+					sheetStubs: true,
+				});
+				sheetRows += count;
+				writtenDataRows += count;
+				start += count;
+			}
+		},
+		finish(): XlsxExportResult {
+			if (writtenDataRows !== manifest.verifiedRowCount) {
+				return {
+					ok: false,
+					fault: createFault({
+						code: "EXPORT_FAILED",
+						reason: "xlsx_row_count_mismatch",
+						phase: "EXPORT",
+						safeArgs: {
+							expected: manifest.verifiedRowCount,
+							written: writtenDataRows,
+						},
+					}),
+				};
+			}
+			try {
+				const out = XLSX.write(workbook, {
+					type: "array",
+					bookType: "xlsx",
+					compression: true,
+				}) as ArrayBuffer | Uint8Array;
+				const bytes = out instanceof Uint8Array ? out : new Uint8Array(out);
+				return {
+					ok: true,
+					artifact: { format: "xlsx", bytes, writtenDataRows },
+				};
+			} catch {
+				return {
+					ok: false,
+					fault: createFault({
+						code: "EXPORT_FAILED",
+						reason: "xlsx_writer_failed",
+						phase: "EXPORT",
+					}),
+				};
+			}
+		},
+	};
+}
+
 export function exportVerifiedXlsx(
 	manifest: VerifiedRunManifest,
 	rows: readonly CanonicalRow[],
 	options?: { sheetName?: string },
-): { ok: true; artifact: XlsxExportArtifact } | { ok: false; fault: Fault } {
-	const sheetName = (options?.sheetName ?? "CleanedData").slice(0, 31);
-	const ws: XLSX.WorkSheet = {};
-	const colCount = manifest.columns.length;
-
-	// Header row (row 0)
-	for (let c = 0; c < colCount; c++) {
-		const col = manifest.columns[c];
-		if (!col) continue;
-		const addr = XLSX.utils.encode_cell({ r: 0, c });
-		ws[addr] = { t: "s", v: col.displayLabel };
+): XlsxExportResult {
+	const writer = createVerifiedXlsxWriter(manifest, options);
+	for (let start = 0; start < rows.length; start += 10_000) {
+		writer.append(rows.slice(start, start + 10_000));
 	}
-
-	let writtenDataRows = 0;
-	for (let r = 0; r < rows.length; r++) {
-		const row = rows[r];
-		if (!row) continue;
-		for (let c = 0; c < colCount; c++) {
-			const col = manifest.columns[c];
-			if (!col) continue;
-			const cell = row.cells[col.columnId];
-			if (
-				!cell ||
-				cell.tag === "missing" ||
-				cell.tag === "null" ||
-				cell.tag === "blank"
-			) {
-				continue;
-			}
-			const addr = XLSX.utils.encode_cell({ r: r + 1, c });
-			if (cell.tag === "boolean") {
-				ws[addr] = { t: "b", v: cell.value };
-			} else if (cell.tag === "integer" || cell.tag === "decimal") {
-				const num = Number(cell.value);
-				// Preserve huge integers (> MAX_SAFE_INTEGER) as text to avoid precision loss
-				if (
-					Number.isFinite(num) &&
-					(cell.tag === "decimal" || Number.isSafeInteger(num))
-				) {
-					ws[addr] = { t: "n", v: num };
-				} else {
-					ws[addr] = { t: "s", v: cell.value };
-				}
-			} else {
-				// Explicit string type preserves leading zeros (0051) and formula error literals
-				ws[addr] = { t: "s", v: canonicalCellDisplay(cell) };
-			}
-		}
-		writtenDataRows += 1;
-	}
-
-	if (writtenDataRows !== manifest.verifiedRowCount) {
-		return {
-			ok: false,
-			fault: createFault({
-				code: "EXPORT_FAILED",
-				reason: "xlsx_row_count_mismatch",
-				phase: "EXPORT",
-				safeArgs: {
-					expected: manifest.verifiedRowCount,
-					written: writtenDataRows,
-				},
-			}),
-		};
-	}
-
-	ws["!ref"] = XLSX.utils.encode_range({
-		s: { r: 0, c: 0 },
-		e: { r: writtenDataRows, c: Math.max(0, colCount - 1) },
-	});
-
-	const wb = XLSX.utils.book_new();
-	XLSX.utils.book_append_sheet(wb, ws, sheetName);
-	const out = XLSX.write(wb, { type: "array", bookType: "xlsx" }) as
-		| ArrayBuffer
-		| Uint8Array;
-	const bytes = out instanceof Uint8Array ? out : new Uint8Array(out);
-
-	return {
-		ok: true,
-		artifact: {
-			format: "xlsx",
-			bytes,
-			writtenDataRows,
-		},
-	};
+	return writer.finish();
 }

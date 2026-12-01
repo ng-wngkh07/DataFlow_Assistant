@@ -7,6 +7,9 @@ import {
 	isNullishCell,
 } from "../../domain/index.ts";
 
+export const COLUMNAR_CHART_ROW_LIMIT = 10_000;
+export const GROUPED_CHART_LIMITS = { categories: 80, series: 10 } as const;
+
 export type ChartFamily =
 	| "line_area"
 	| "bar"
@@ -60,6 +63,7 @@ export interface DashboardChartSeries {
 	excludedObservations: number;
 	unit?: string;
 	methodNote?: string;
+	groupedLimitExceeded?: boolean;
 	barOrLine?: BarOrLineDatum[];
 	donut?: DonutDatum[];
 	groupedStacked?: {
@@ -274,6 +278,7 @@ export function buildDashboardSeries(
 		const seriesKeySet = new Set<string>();
 		const matrix = new Map<string, Map<string, number>>();
 		let validObservations = 0;
+		let groupedLimitExceeded = false;
 
 		for (const row of scoped) {
 			const xCell = row.cells[spec.xColumnId];
@@ -290,28 +295,43 @@ export function buildDashboardSeries(
 					: canonicalCellToNumber(row.cells[spec.yColumnId]);
 			if (yVal === null) continue;
 
+			validObservations += 1;
+			if (groupedLimitExceeded) continue;
+
+			groupedLimitExceeded =
+				(!matrix.has(xKey) &&
+					matrix.size === GROUPED_CHART_LIMITS.categories) ||
+				(!seriesKeySet.has(sKey) &&
+					seriesKeySet.size === GROUPED_CHART_LIMITS.series);
+			if (groupedLimitExceeded) continue;
+
 			seriesKeySet.add(sKey);
 			const bucket = matrix.get(xKey) ?? new Map<string, number>();
 			bucket.set(sKey, (bucket.get(sKey) ?? 0) + yVal);
 			matrix.set(xKey, bucket);
-			validObservations += 1;
 		}
 
-		const seriesKeys = [...seriesKeySet].sort();
-		const points: GroupedStackedDatum[] = [...matrix.entries()]
-			.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-			.map(([key, bucket]) => {
-				const series: Record<string, number> = {};
-				for (const sk of seriesKeys) series[sk] = bucket.get(sk) ?? 0;
-				return { key, series };
-			});
-
-		return {
+		const summary = {
 			family: "grouped_stacked",
 			totalRowsInView,
 			validObservations,
 			excludedObservations: totalRowsInView - validObservations,
 			unit: spec.unit,
+		} as const;
+		if (groupedLimitExceeded) return { ...summary, groupedLimitExceeded };
+
+		const seriesKeys = [...seriesKeySet].sort();
+		const points: GroupedStackedDatum[] = [...matrix.entries()]
+			.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+			.map(([key, bucket]) => {
+				const series = Object.fromEntries(
+					seriesKeys.map((sk) => [sk, bucket.get(sk) ?? 0]),
+				);
+				return { key, series };
+			});
+
+		return {
+			...summary,
 			groupedStacked: { seriesKeys, points },
 		};
 	}

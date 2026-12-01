@@ -1,12 +1,20 @@
 import { z } from "zod";
 import {
+	AiPlanResponseSchema,
+	AiSuggestOutlierResponseSchema,
+	AliasIdSchema,
+} from "../domain/ai-responses.ts";
+import {
 	BusinessOperationSchema,
 	ColumnRoleSchema,
 	canonicalDigestHex,
 	canonicalJsonStringify,
 } from "../domain/index.ts";
 
-const AliasIdSchema = z.string().regex(/^p([1-9]|[1-3]\d|40)$/);
+export {
+	AiPlanResponseSchema,
+	AiSuggestOutlierResponseSchema,
+} from "../domain/ai-responses.ts";
 
 const MetricBandSchema = z.enum([
 	"[0,0]",
@@ -117,37 +125,28 @@ export const AiSuggestRequestSchema = z.discriminatedUnion("branch", [
 
 export type AiSuggestRequest = z.infer<typeof AiSuggestRequestSchema>;
 
-export const AiPlanResponseSchema = z
-	.object({
-		version: z.literal(1),
-		requestId: z.string().min(1).max(64),
-		proposalId: z.string().min(1).max(64),
-		origin: z.enum(["primary", "fallback", "local_fallback"]),
-		suggestions: z.array(
-			z
-				.object({
-					op: BusinessOperationSchema,
-					columnAlias: AliasIdSchema,
-					reasonCode: z.string().min(1).max(64),
-				})
-				.strict(),
-		),
-		clarifications: z.array(z.string().max(128)),
-		providerAttempts: z.number().int().nonnegative(),
-	})
-	.strict();
+export const PlanChangeRecommendations = z
+	.array(
+		z
+			.object({
+				action: z.enum(["keep", "reorder", "tune", "insert_after"]),
+				targetOp: BusinessOperationSchema,
+				columnAlias: AliasIdSchema.optional(),
+				reasonCode: z.string().min(1).max(64),
+			})
+			.strict(),
+	)
+	.min(1)
+	.max(8);
 
-export const AiSuggestOutlierResponseSchema = z
-	.object({
-		version: z.literal(1),
-		requestId: z.string().min(1).max(64),
-		proposalId: z.string().min(1).max(64),
-		origin: z.enum(["primary", "fallback", "local_fallback"]),
-		recommendedMethod: z.enum(["KEEP", "IQR", "P99", "CUSTOM_REVIEW"]),
-		reasonCode: z.string().min(1).max(64),
-		providerAttempts: z.number().int().nonnegative(),
-	})
-	.strict();
+const AiSuggestChangeResponseSchema = AiSuggestOutlierResponseSchema.omit({
+	recommendedMethod: true,
+	reasonCode: true,
+}).extend({ recommendations: PlanChangeRecommendations });
+
+export const SUGGEST_CHANGE_STRUCTURED_JSON_SCHEMA = z.toJSONSchema(
+	z.object({ recommendations: PlanChangeRecommendations }).strict(),
+);
 
 export type AiGatewayHttpResult = {
 	status: number;
@@ -179,7 +178,7 @@ export const AI_GATEWAY_LIMITS = {
  */
 export const MODEL_ROUTING_POLICY = {
 	providerVersion: "v1-2026-11",
-	primaryModel: "gemini-2.5-flash-lite",
+	primaryModel: "gemini-3.5-flash-lite",
 	fallbackModel: "llama-3.1-8b-instant",
 	maxSuggestOutputTokens: 250,
 } as const;
@@ -457,6 +456,21 @@ export class AiGatewayService {
 				}
 			}
 
+			const cacheKey = this.getMinimalPlanCacheKey(dto.data);
+			const cached = this.readCache(cacheKey);
+			if (cached) {
+				return {
+					status: 200,
+					body: {
+						...cached,
+						requestId: params.requestId,
+						providerAttempts: 0,
+					},
+					gatewayCalls: 1,
+					providerAttempts: 0,
+				};
+			}
+
 			const rl = this.checkRateLimit(params.clientKey);
 			if (!rl.allowed) {
 				return {
@@ -471,7 +485,12 @@ export class AiGatewayService {
 				};
 			}
 
-			return this.dispatchPlan(dto.data, params.requestId, colAliases);
+			return this.dispatchPlan(
+				dto.data,
+				params.requestId,
+				colAliases,
+				cacheKey,
+			);
 		}
 
 		// /api/suggest
@@ -506,22 +525,8 @@ export class AiGatewayService {
 		req: AiPlanRequest,
 		requestId: string,
 		allowedAliases: Set<string>,
+		cacheKey: string | null,
 	): Promise<AiGatewayHttpResult> {
-		const cacheKey = this.getMinimalPlanCacheKey(req);
-		const cached = this.readCache(cacheKey);
-		if (cached) {
-			return {
-				status: 200,
-				body: {
-					...cached,
-					requestId,
-					providerAttempts: 0,
-				},
-				gatewayCalls: 1,
-				providerAttempts: 0,
-			};
-		}
-
 		const startMs = this.now();
 		let attempts = 0;
 
@@ -541,11 +546,11 @@ export class AiGatewayService {
 					Math.min(timeoutMs, remaining),
 				);
 				const validated = AiPlanResponseSchema.safeParse({
+					...(typeof raw === "object" && raw !== null ? raw : {}),
 					version: 1,
 					requestId,
 					proposalId: `prop-${canonicalDigestHex(canonicalJsonStringify(raw)).slice(0, 10)}`,
 					origin,
-					...(typeof raw === "object" && raw !== null ? raw : {}),
 					providerAttempts: attempts,
 				});
 				if (!validated.success) return null;
@@ -615,15 +620,29 @@ export class AiGatewayService {
 					(sig) => provider.callSuggest(req, sig),
 					Math.min(timeoutMs, remaining),
 				);
-				const validated = AiSuggestOutlierResponseSchema.safeParse({
+				const schema =
+					req.branch === "PLAN_CHANGE"
+						? AiSuggestChangeResponseSchema
+						: AiSuggestOutlierResponseSchema;
+				const validated = schema.safeParse({
+					...(typeof raw === "object" && raw !== null ? raw : {}),
 					version: 1,
 					requestId,
 					proposalId: `sug-${canonicalDigestHex(canonicalJsonStringify(raw)).slice(0, 10)}`,
 					origin,
-					...(typeof raw === "object" && raw !== null ? raw : {}),
 					providerAttempts: attempts,
 				});
 				if (!validated.success) return null;
+				if (
+					req.branch === "PLAN_CHANGE" &&
+					"recommendations" in validated.data &&
+					validated.data.recommendations.some(
+						(r) =>
+							r.columnAlias &&
+							!req.deltas.some((d) => d.columnAlias === r.columnAlias),
+					)
+				)
+					return null;
 				return {
 					status: 200,
 					body: validated.data,

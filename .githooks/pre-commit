@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+node config/check-secret-paths.mjs
+gitleaks git --pre-commit --staged --redact --no-banner
