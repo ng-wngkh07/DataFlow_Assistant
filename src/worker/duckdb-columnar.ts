@@ -1,3 +1,6 @@
+import { oversizedQuotedCsv } from "./csv-size-preflight.ts";
+import { classifyDateString } from "../profiler/profile.ts";
+import { collectColumnRules, columnRules } from "./columnar-diagnostics.ts";
 import * as duckdb from "@duckdb/duckdb-wasm";
 import { inferColumnRoleAndType, inferTableContext } from "../adapters/csv.ts";
 import { evaluateRoundedDecimal } from "../domain/decimal-formula.ts";
@@ -43,7 +46,38 @@ type ReadbackMetadata = Pick<
 	ColumnarReadback,
 	"columns" | "rowCount" | "stepEffects" | "aggregateViews"
 >;
-type StepReadback = (prefix: Plan, metadata: ReadbackMetadata) => Promise<void>;
+type VerifiedInput = { columns: ColumnDescriptor[]; rowCount: number };
+type StepReadback = (
+	prefix: Plan,
+	metadata: ReadbackMetadata,
+	input?: VerifiedInput,
+) => Promise<void>;
+
+// These operations preserve every RID and every canonical tag after physical decoding.
+function canReuseVerifiedInput(
+	step: PlanStep,
+	columns: ColumnDescriptor[],
+): boolean {
+	if (step.op === "rename_column") return true;
+	if (step.op !== "trim_and_case" && step.op !== "fill_missing") return false;
+	if (
+		columns.find((col) => col.columnId === step.columnId)?.inferredType !==
+		"text"
+	)
+		return false;
+	return (
+		step.op === "trim_and_case" ||
+		(step.source.kind === "literal" &&
+			step.source.value.tag === "text" &&
+			step.source.value.value.trim().length > 0)
+	);
+}
+
+// RE2's ASCII whitespace class differs from ECMAScript trim and /\s/.
+const jsSpace = String.raw`[\x09-\x0D\x20\x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}]`;
+function trimSql(expr: string) {
+	return `regexp_replace(${expr}, '^${jsSpace}+|${jsSpace}+$', '', 'g')`;
+}
 
 function quoteIdent(id: string): string {
 	return `"${id.replace(/"/g, '""')}"`;
@@ -133,6 +167,27 @@ export class DuckDbColumnarSession {
 			};
 		}
 
+		const oversize = await oversizedQuotedCsv(
+			file,
+			options.delimiter,
+			options.hasHeader,
+		);
+		if (oversize) {
+			return {
+				kind: "error",
+				fault: createFault({
+					code: "RESOURCE_LIMIT",
+					family: "IMP04",
+					reason: "row_or_cell_limit_exceeded",
+					phase: "IMPORT",
+					safeArgs: {
+						...oversize,
+						limitRows: BUDGET_LIMITS.maxRows,
+						limitCells: BUDGET_LIMITS.maxLogicalCells,
+					},
+				}),
+			};
+		}
 		await this.reset();
 		let rt: DuckDbRuntime;
 		try {
@@ -417,17 +472,165 @@ export class DuckDbColumnarSession {
 
 		for (const col of columns) {
 			const cid = quoteIdent(col.columnId);
+			const target =
+				policy.columnTargetTypes[col.columnId] ??
+				(col.inferredType === "integer" || col.inferredType === "decimal"
+					? col.inferredType
+					: undefined);
+
+			const missing = this.missingSql(col.columnId, policy);
+			const numeric = target === "integer" || target === "decimal";
+			const { rules, date } = columnRules(col, cid, policy);
+			const metrics = rules
+				.map(
+					(rule) =>
+						`count(*) FILTER (WHERE NOT ${missing} AND (${rule.predicate})) AS "${rule.family}",
+				 min(_rid) FILTER (WHERE NOT ${missing} AND (${rule.predicate})) AS "${rule.family}_rid"`,
+				)
+				.join(", ");
+			const finite = `try_cast(${cid} AS DOUBLE)`;
+			const outlierMetrics =
+				col.inferredType === "integer" || col.inferredType === "decimal"
+					? `, count(*) FILTER (WHERE isfinite(${finite})) AS finite_n,
+				min(${finite}) FILTER (WHERE isfinite(${finite})) AS lo,
+				max(${finite}) FILTER (WHERE isfinite(${finite})) AS hi,
+				quantile_cont(${finite}, 0.25) FILTER (WHERE isfinite(${finite})) AS q1,
+				quantile_cont(${finite}, 0.75) FILTER (WHERE isfinite(${finite})) AS q3`
+					: "";
+			const invalidMetric = numeric
+				? `COUNT(*) FILTER (WHERE NOT ${missing} AND NOT coalesce(isfinite(try_cast(${cid} AS DOUBLE)), false))`
+				: "0";
 			const res = await rt.conn.query(`
         SELECT
-          COUNT(*) FILTER (WHERE ${cid} IS NULL OR TRIM(${cid}) = '')::BIGINT AS missing_cnt,
-          COUNT(DISTINCT ${cid})::BIGINT AS distinct_cnt,
+          COUNT(*) FILTER (WHERE ${missing})::BIGINT AS missing_cnt,
+          COUNT(DISTINCT ${cid}) FILTER (WHERE NOT ${missing})::BIGINT AS distinct_cnt,
           COUNT(*) FILTER (WHERE regexp_matches(COALESCE(${cid}, ''), '^0[0-9]+$'))::BIGINT AS lz_cnt,
           COUNT(*) FILTER (WHERE ${cid} IS NOT NULL AND ${cid} <> TRIM(${cid}))::BIGINT AS ws_cnt,
           MIN(${cid}) AS min_v,
-          MAX(${cid}) AS max_v
+          MAX(${cid}) AS max_v,
+          ${invalidMetric} AS bad_cnt,
+          ${metrics} ${outlierMetrics}
         FROM ${tableName};
       `);
 			const stats = res.toArray()[0]?.toJSON() ?? {};
+			diagnostics.push(
+				...collectColumnRules(rules, stats, col.columnId, totalRows),
+			);
+			const n = Number(stats.finite_n ?? 0);
+			if (n > 0) {
+				const q1 = Number(stats.q1),
+					q3 = Number(stats.q3);
+				const iqr = q3 - q1;
+				const base = {
+					ruleVersion: 1,
+					columnId: col.columnId,
+					scope: `column:${col.columnId}`,
+				};
+				if (n < 20 || iqr === 0) {
+					diagnostics.push({
+						...base,
+						id: `col-num10-${col.columnId}`,
+						family: "NUM10",
+						reason:
+							n < 20 ? "sample_too_small_for_tukey" : "iqr_zero_degenerate",
+						status: "NOT_APPLICABLE",
+						severity: "info",
+						messageKey: "diag.num10.insufficient",
+						count: n,
+						denominator: totalRows,
+						safeArgs: { columnId: col.columnId, n },
+					});
+				} else {
+					const lower = q1 - 1.5 * iqr,
+						upper = q3 + 1.5 * iqr;
+					if (Number(stats.lo) < lower || Number(stats.hi) > upper) {
+						const q =
+							await rt.conn.query(`SELECT count(*) AS n, min(_rid) AS rid FROM ${tableName}
+							WHERE isfinite(${finite}) AND (${finite} < cast('${lower}' AS DOUBLE) OR ${finite} > cast('${upper}' AS DOUBLE))`);
+						const v = q.toArray()[0]?.toJSON();
+						if (v && Number(v.n) > 0)
+							diagnostics.push({
+								...base,
+								id: `col-num09-${col.columnId}`,
+								family: "NUM09",
+								reason: "tukey_iqr_outliers_detected",
+								status: "NEEDS_DECISION",
+								severity: "warning",
+								messageKey: "diag.num09.outliers",
+								count: Number(v.n),
+								rid: Number(v.rid),
+								denominator: n,
+								safeArgs: { columnId: col.columnId, count: Number(v.n), upper },
+								suggestedOp: "filter_rows",
+							});
+					}
+				}
+			}
+			if (date) {
+				// Classify each distinct spelling once, retaining exact frequencies and first source row.
+				const result =
+					await rt.conn.query(`SELECT trim(${cid}) AS v, count(*) AS n, min(_rid) AS rid FROM ${tableName}
+					WHERE regexp_full_match(trim(${cid}), '[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{1,2}[-/][0-9]{1,2}[-/][0-9]{4}') GROUP BY v`);
+				const counts = {
+					dmy_only: 0,
+					mdy_only: 0,
+					ambiguous: 0,
+					invalid_calendar: 0,
+				};
+				const first = {
+					dmy_only: Infinity,
+					mdy_only: Infinity,
+					ambiguous: Infinity,
+					invalid_calendar: Infinity,
+				};
+				for (const entry of result) {
+					const kind = classifyDateString(String(entry.v));
+					if (kind === "unsupported" || kind === "iso_valid") continue;
+					counts[kind] += Number(entry.n);
+					first[kind] = Math.min(first[kind], Number(entry.rid));
+				}
+				const mixed = counts.dmy_only > 0 && counts.mdy_only > 0;
+				const dateRules = [
+					{
+						family: "DAT04",
+						count: mixed ? counts.dmy_only + counts.mdy_only : 0,
+						rid: Math.min(first.dmy_only, first.mdy_only),
+						reason: "mixed_dmy_and_mdy_conventions",
+						status: "NEEDS_DECISION",
+						severity: "error",
+						messageKey: "diag.dat04.mixed",
+					},
+					{
+						family: "DAT03",
+						count: mixed ? 0 : counts.ambiguous,
+						rid: first.ambiguous,
+						reason: "ambiguous_dmy_mdy",
+						status: "NEEDS_DECISION",
+						severity: "warning",
+						messageKey: "diag.dat03.ambiguous",
+					},
+					{
+						family: "DAT02",
+						count: counts.invalid_calendar,
+						rid: first.invalid_calendar,
+						reason: "invalid_calendar_date",
+						status: "VIOLATION",
+						severity: "error",
+						messageKey: "diag.dat02.invalid_calendar",
+					},
+				] as const;
+				for (const rule of dateRules)
+					if (rule.count > 0)
+						diagnostics.push({
+							...rule,
+							id: `col-${rule.family}-${col.columnId}`,
+							ruleVersion: 1,
+							scope: `column:${col.columnId}`,
+							columnId: col.columnId,
+							denominator: totalRows,
+							safeArgs: { columnId: col.columnId, count: rule.count },
+						});
+			}
 			const missingCount = Number(stats.missing_cnt ?? 0);
 			const distinctCount = Number(stats.distinct_cnt ?? 0);
 			const leadingZeroCount = Number(stats.lz_cnt ?? 0);
@@ -435,36 +638,30 @@ export class DuckDbColumnarSession {
 			totalNonMissing += totalRows - missingCount;
 
 			let invalidCount = 0;
-			const target =
-				policy.columnTargetTypes[col.columnId] ??
-				(col.inferredType === "integer" || col.inferredType === "decimal"
-					? col.inferredType
-					: undefined);
 
-			if (target === "integer" || target === "decimal") {
-				const valRes = await rt.conn.query(`
-          SELECT COUNT(*) FILTER (WHERE ${cid} IS NOT NULL AND TRIM(${cid}) <> '' AND TRY_CAST(${cid} AS DOUBLE) IS NULL)::BIGINT AS bad_cnt
-          FROM ${tableName};
-        `);
-				invalidCount = Number(valRes.toArray()[0]?.toJSON().bad_cnt ?? 0);
+			if (numeric) {
+				invalidCount = Number(stats.bad_cnt ?? 0);
 				const nonMissing = totalRows - missingCount;
 				totalValidityChecked += nonMissing;
 				totalValidityPassed += Math.max(0, nonMissing - invalidCount);
 			}
 
 			if (missingCount > 0) {
+				const required = policy.requiredColumns.includes(col.columnId);
 				diagnostics.push({
 					id: `col-sch03-${col.columnId}`,
-					family: "SCH03",
-					reason: "missing_or_blank_values",
+					family: required ? "SCH05" : "SCH03",
+					reason: required
+						? "required_column_missing"
+						: "missing_or_blank_values",
 					ruleVersion: 1,
 					status: "VIOLATION",
-					severity: "info",
+					severity: required ? "error" : "info",
 					scope: `column:${col.columnId}`,
 					columnId: col.columnId,
 					count: missingCount,
 					denominator: totalRows,
-					messageKey: "diag.sch03.missing",
+					messageKey: required ? "diag.sch05.required" : "diag.sch03.missing",
 					safeArgs: { columnId: col.columnId, count: missingCount },
 					suggestedOp: "handle_missing",
 				});
@@ -800,6 +997,7 @@ export class DuckDbColumnarSession {
 		policy: PolicySnapshot,
 		metadata: ReadbackMetadata,
 		checkCancelled: () => void,
+		input?: VerifiedInput,
 	): Promise<Fault | null> {
 		const desc = this.descriptor;
 		if (!desc)
@@ -840,8 +1038,10 @@ export class DuckDbColumnarSession {
 			"SELECT count(*) AS c FROM working_table;",
 		);
 		const { columns } = metadata;
+		const source = input ? { ...desc, ...input } : desc;
+		const inputTable = input ? "verified_step_input" : "raw_table";
 		const fault = await verifyColumnarReadback(
-			desc,
+			source,
 			plan,
 			policy,
 			{
@@ -852,8 +1052,8 @@ export class DuckDbColumnarSession {
 				aggregateViews: metadata.aggregateViews,
 				readRaw: (afterRid, limit) =>
 					readRows(
-						`SELECT * FROM raw_table WHERE _rid > ${afterRid} ORDER BY _rid LIMIT ${limit};`,
-						desc.columns,
+						`SELECT * FROM ${inputTable} WHERE _rid > ${afterRid} ORDER BY _rid LIMIT ${limit};`,
+						source.columns,
 					),
 				readStage: (afterRid, throughRid) =>
 					readRows(
@@ -877,7 +1077,7 @@ export class DuckDbColumnarSession {
 	async discardWorkingTable(): Promise<void> {
 		const { conn } = await this.ensureRuntime();
 		await conn.query(
-			"DROP TABLE IF EXISTS working_table; DROP TABLE IF EXISTS working_next;",
+			"DROP TABLE IF EXISTS working_table; DROP TABLE IF EXISTS working_next; DROP TABLE IF EXISTS verified_step_input;",
 		);
 	}
 
@@ -920,10 +1120,14 @@ export class DuckDbColumnarSession {
 		);
 
 		const activeSteps = plan.steps.filter((s) => s.enabled !== false);
-		const prefixes = Math.max(
-			1,
-			(activeSteps.length * (activeSteps.length + 1)) / 2,
-		);
+		const checkpointPlan =
+			activeSteps.length > 1 &&
+			activeSteps
+				.slice(0, -1)
+				.every((step) => canReuseVerifiedInput(step, desc.columns));
+		const prefixes = checkpointPlan
+			? activeSteps.length
+			: Math.max(1, (activeSteps.length * (activeSteps.length + 1)) / 2);
 		const maxColumns =
 			desc.columns.length +
 			activeSteps.filter(
@@ -978,6 +1182,16 @@ export class DuckDbColumnarSession {
 				"SELECT COUNT(*)::BIGINT AS c FROM working_table;",
 			);
 			const inputRowCount = Number(beforeCntRes.toArray()[0]?.toJSON().c ?? 0);
+			let input: VerifiedInput | undefined;
+			if (verifyStep && checkpointPlan && stepEffects.length) {
+				input = {
+					columns: columns.map((col) => ({ ...col })),
+					rowCount: inputRowCount,
+				};
+				await rt.conn.query(
+					"CREATE OR REPLACE TEMP TABLE verified_step_input AS SELECT * FROM working_table;",
+				);
+			}
 			let writtenColumns: string[] = [];
 			let modifiedCellCount = 0;
 			let flaggedCellCount = 0;
@@ -985,21 +1199,23 @@ export class DuckDbColumnarSession {
 
 			if (step.op === "trim_and_case") {
 				const cid = quoteIdent(step.columnId);
-				let expr = cid;
-				if (step.trim) expr = `TRIM(${expr})`;
+				let expr = step.nfc ? `nfc_normalize(${cid})` : cid;
+				if (step.trim) expr = trimSql(expr);
 				if (step.collapseSpaces)
-					expr = `regexp_replace(${expr}, '\\s+', ' ', 'g')`;
+					expr = `regexp_replace(${expr}, '${jsSpace}+', ' ', 'g')`;
 				if (step.casing === "lower") expr = `LOWER(${expr})`;
 				else if (step.casing === "upper") expr = `UPPER(${expr})`;
 				else if (step.casing === "title") {
 					expr = `array_to_string(list_transform(regexp_extract_all(${expr}, '\\s+|\\S+'), word -> upper(substr(word, 1, 1)) || lower(substr(word, 2))), '')`;
 				}
+				if (step.nfc) expr = `nfc_normalize(${expr})`;
+				const changed = `NOT regexp_full_match(${cid}, '${jsSpace}*') AND ${cid} <> (${expr})`;
 				const diffRes = await rt.conn.query(
-					`SELECT COUNT(*)::BIGINT AS m FROM working_table WHERE ${cid} IS NOT NULL AND ${cid} <> (${expr});`,
+					`SELECT COUNT(*)::BIGINT AS m FROM working_table WHERE ${changed};`,
 				);
 				modifiedCellCount = Number(diffRes.toArray()[0]?.toJSON().m ?? 0);
 				await rt.conn.query(
-					`UPDATE working_table SET ${cid} = ${expr} WHERE ${cid} IS NOT NULL;`,
+					`UPDATE working_table SET ${cid} = ${expr} WHERE ${changed};`,
 				);
 				writtenColumns = [step.columnId];
 			} else if (step.op === "normalize_date") {
@@ -1053,6 +1269,7 @@ export class DuckDbColumnarSession {
         `);
 			} else if (step.op === "fill_missing") {
 				const cid = quoteIdent(step.columnId);
+				const missing = this.missingSql(step.columnId, policy);
 				let fillLiteral: string | null = null;
 				if (
 					step.source.kind === "literal" &&
@@ -1062,18 +1279,18 @@ export class DuckDbColumnarSession {
 				} else if (step.source.kind === "statistic") {
 					const fn = step.source.stat === "median" ? "MEDIAN" : "AVG";
 					const statRes = await rt.conn.query(
-						`SELECT ${fn}(TRY_CAST(${cid} AS DOUBLE)) AS s FROM working_table WHERE TRY_CAST(${cid} AS DOUBLE) IS NOT NULL;`,
+						`SELECT ${fn}(TRY_CAST(${cid} AS DOUBLE)) AS s FROM working_table WHERE NOT ${missing} AND isfinite(TRY_CAST(${cid} AS DOUBLE));`,
 					);
 					const s = statRes.toArray()[0]?.toJSON().s;
 					if (s != null) fillLiteral = Number(s).toFixed(step.source.scale);
 				}
 				if (fillLiteral !== null) {
 					const diffRes = await rt.conn.query(
-						`SELECT COUNT(*)::BIGINT AS m FROM working_table WHERE ${cid} IS NULL OR TRIM(${cid}) = '';`,
+						`SELECT COUNT(*)::BIGINT AS m FROM working_table WHERE ${missing};`,
 					);
 					modifiedCellCount = Number(diffRes.toArray()[0]?.toJSON().m ?? 0);
 					await rt.conn.query(
-						`UPDATE working_table SET ${cid} = ${quoteLiteral(fillLiteral)} WHERE ${cid} IS NULL OR TRIM(${cid}) = '';`,
+						`UPDATE working_table SET ${cid} = ${quoteLiteral(fillLiteral)} WHERE ${missing};`,
 					);
 				}
 				writtenColumns = [step.columnId];
@@ -1259,9 +1476,19 @@ export class DuckDbColumnarSession {
 				warnings: [],
 			});
 			await verifyStep?.(
-				{ ...plan, steps: activeSteps.slice(0, stepEffects.length) },
-				{ columns, rowCount: outputRowCount, stepEffects, aggregateViews },
+				{
+					...plan,
+					steps: input ? [step] : activeSteps.slice(0, stepEffects.length),
+				},
+				{
+					columns,
+					rowCount: outputRowCount,
+					stepEffects: input ? stepEffects.slice(-1) : stepEffects,
+					aggregateViews,
+				},
+				input,
 			);
+			if (input) await rt.conn.query("DROP TABLE verified_step_input;");
 		}
 
 		checkCancelled();
@@ -1398,7 +1625,7 @@ export class DuckDbColumnarSession {
 	private missingSql(columnId: string, policy: PolicySnapshot): string {
 		const col = quoteIdent(columnId);
 		const tokens = policy.missingTokensByColumn[columnId] ?? [];
-		const trimmed = `regexp_replace(${col}, '^\\s+|\\s+$', '', 'g')`;
+		const trimmed = trimSql(col);
 		const matchesToken = tokens.length
 			? ` OR lower(${trimmed}) IN (${tokens.map((value) => quoteLiteral(value.toLowerCase()))})`
 			: "";

@@ -866,11 +866,17 @@ async function handleMessage(msg: Record<string, unknown>) {
 					columnarLastPolicy,
 					grant.draftSeq,
 					checkCancelled,
-					async (prefix, metadata) => {
+					async (prefix, metadata, input) => {
 						const policy = columnarLastPolicy;
 						if (!policy) throw new Error("COLUMNAR_POLICY_MISSING");
 						const fault = await columnarSession
-							?.verifyWorkingTable(prefix, policy, metadata, checkCancelled)
+							?.verifyWorkingTable(
+								prefix,
+								policy,
+								metadata,
+								checkCancelled,
+								input,
+							)
 							.catch((error: unknown) => {
 								if (error === cancelledJob) throw error;
 								return createFault({
