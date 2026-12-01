@@ -61,5 +61,10 @@
     "typescript": "^5.9.3",
     "vite": "^8.4.0",
     "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "repomix": {
+      "tar": "8.0.4"
+    }
   }
 }
