@@ -1,3 +1,4 @@
+import { normalizationCollisionWarning } from "../domain/normalization-warning.ts";
 import { oversizedQuotedCsv } from "./csv-size-preflight.ts";
 import { classifyDateString } from "../profiler/profile.ts";
 import { collectColumnRules, columnRules } from "./columnar-diagnostics.ts";
@@ -1192,6 +1193,7 @@ export class DuckDbColumnarSession {
 					"CREATE OR REPLACE TEMP TABLE verified_step_input AS SELECT * FROM working_table;",
 				);
 			}
+			const warnings: DiagnosticRecord[] = [];
 			let writtenColumns: string[] = [];
 			let modifiedCellCount = 0;
 			let flaggedCellCount = 0;
@@ -1211,12 +1213,22 @@ export class DuckDbColumnarSession {
 				if (step.nfc) expr = `nfc_normalize(${expr})`;
 				const changed = `NOT regexp_full_match(${cid}, '${jsSpace}*') AND ${cid} <> (${expr})`;
 				const diffRes = await rt.conn.query(
-					`SELECT COUNT(*)::BIGINT AS m FROM working_table WHERE ${changed};`,
+					`SELECT COUNT(*) FILTER (WHERE changed) AS modified,
+						COUNT(DISTINCT original) - COUNT(DISTINCT normalized) AS merged
+					 FROM (SELECT ${cid} AS original, ${changed} AS changed,
+						CASE WHEN ${changed} THEN ${expr} ELSE ${cid} END AS normalized FROM working_table);`,
 				);
-				modifiedCellCount = Number(diffRes.toArray()[0]?.toJSON().m ?? 0);
-				await rt.conn.query(
-					`UPDATE working_table SET ${cid} = ${expr} WHERE ${changed};`,
-				);
+				const counts = diffRes.toArray()[0].toJSON();
+				modifiedCellCount = Number(counts.modified);
+				const mergedGroups = Number(counts.merged);
+				if (mergedGroups > 0) {
+					warnings.push(normalizationCollisionWarning(step.id, step.columnId, mergedGroups));
+				}
+				if (modifiedCellCount > 0) {
+					await rt.conn.query(
+						`UPDATE working_table SET ${cid} = ${expr} WHERE ${changed};`,
+					);
+				}
 				writtenColumns = [step.columnId];
 			} else if (step.op === "normalize_date") {
 				const cid = quoteIdent(step.columnId);
@@ -1473,7 +1485,7 @@ export class DuckDbColumnarSession {
 				flaggedCellCount,
 				unknownCount,
 				writtenColumns,
-				warnings: [],
+				warnings,
 			});
 			await verifyStep?.(
 				{
