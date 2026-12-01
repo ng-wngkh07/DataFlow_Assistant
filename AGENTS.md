@@ -13,3 +13,9 @@
 - Thay đổi điểm nối cập nhật producer, consumer, version và test tương ứng. Thay đổi phép đọc/ghi dữ liệu cập nhật preview, compiler, verifier, manifest, lỗi và ca kiểm chịu ảnh hưởng.
 - Khi thêm workflow, đặt trong nhóm thư mục hiện có, liên kết từ workflow tổng thể. Giữ một đường dẫn chuẩn cho mỗi công đoạn.
 - Kiểm liên kết, ID yêu cầu/lỗi/ca test và quy tắc qua nhiều giai đoạn. Khi có mã chạy, kiểm trong target thực theo ma trận và ghi bản build, fixture, expected, kết quả và bằng chứng. Ca chưa chạy trên ứng dụng ghi `NOT_RUN_REAL`.
+
+## Quy tắc đưa tệp lên Git
+
+- Chỉ đưa mã nguồn sản phẩm, cấu hình kỹ thuật có thể chia sẻ, manifest/lockfile, tài liệu kỹ thuật và công cụ phục vụ kiểm tra bản phát hành lên Git. Giữ secrets, token, API key, chứng chỉ/khóa riêng, cấu hình API/host thực, dữ liệu yêu cầu/phản hồi, và hồ sơ vận hành bảo mật ở máy hoặc nơi lưu trữ nội bộ. Mã tích hợp API dùng chung được đưa lên Git khi lấy khóa và cấu hình thật từ môi trường chạy.
+- Giữ bộ kiểm thử, cấu hình test, mock, fixture, benchmark, mô phỏng, nhật ký, ảnh và báo cáo từng lượt ở máy. Dùng `.qa/` cho bằng chứng và bản thử. Xem quy trình tại [hướng dẫn nghiệm thu](docs/quality/acceptance.md).
+- Trong mỗi clone, bật hook bằng `git config core.hooksPath .githooks` và cài `gitleaks`. Hook kiểm index trước commit và kiểm snapshot cùng các commit mới đối với đích nhận trước push. CI kiểm snapshot và lịch sử secrets. Chạy kiểm thử cục bộ trên đúng bản cần giao trước khi push.

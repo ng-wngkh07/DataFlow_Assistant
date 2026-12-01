@@ -521,6 +521,32 @@ export function importXlsxBytes(
 			const canonical = sheetCellToCanonical(wsCell);
 			cells[colId] = canonical;
 
+			const serial60 =
+				dateSystem === "1900" &&
+				wsCell?.t === "n" &&
+				wsCell.v === 60 &&
+				typeof wsCell.z === "string" &&
+				XLSX.SSF.is_date(wsCell.z);
+			const errorCell = canonical.tag === "error" && !wsCell?.f;
+			if (serial60 || errorCell) {
+				const family = serial60 ? "DAT06" : "FX02";
+				importDiagnostics.push({
+					id: `imp-${family}-${addr}`,
+					family,
+					ruleVersion: 1,
+					reason: serial60 ? "excel_1900_serial_60" : "workbook_cell_error",
+					status: "VIOLATION",
+					severity: "error",
+					scope: `cell:${addr}`,
+					columnId: colId,
+					locator: { kind: "xlsx", sheetId: selectedSheetName, address: addr },
+					count: 1,
+					messageKey: serial60
+						? "diag.dat06.serial60"
+						: "diag.fx02.cache_error",
+					safeArgs: { address: addr },
+				});
+			}
 			if (wsCell?.f) {
 				const hasCachedValue = wsCell.v !== undefined && wsCell.v !== null;
 				formulas.push({
