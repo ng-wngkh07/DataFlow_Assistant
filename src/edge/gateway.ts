@@ -1,12 +1,20 @@
 import { z } from "zod";
 import {
+	AiPlanResponseSchema,
+	AiSuggestOutlierResponseSchema,
+	AliasIdSchema,
+} from "../domain/ai-responses.ts";
+import {
 	BusinessOperationSchema,
 	ColumnRoleSchema,
 	canonicalDigestHex,
 	canonicalJsonStringify,
 } from "../domain/index.ts";
 
-const AliasIdSchema = z.string().regex(/^p([1-9]|[1-3]\d|40)$/);
+export {
+	AiPlanResponseSchema,
+	AiSuggestOutlierResponseSchema,
+} from "../domain/ai-responses.ts";
 
 const MetricBandSchema = z.enum([
 	"[0,0]",
@@ -116,38 +124,6 @@ export const AiSuggestRequestSchema = z.discriminatedUnion("branch", [
 ]);
 
 export type AiSuggestRequest = z.infer<typeof AiSuggestRequestSchema>;
-
-export const AiPlanResponseSchema = z
-	.object({
-		version: z.literal(1),
-		requestId: z.string().min(1).max(64),
-		proposalId: z.string().min(1).max(64),
-		origin: z.enum(["primary", "fallback", "local_fallback"]),
-		suggestions: z.array(
-			z
-				.object({
-					op: BusinessOperationSchema,
-					columnAlias: AliasIdSchema,
-					reasonCode: z.string().min(1).max(64),
-				})
-				.strict(),
-		),
-		clarifications: z.array(z.string().max(128)),
-		providerAttempts: z.number().int().nonnegative(),
-	})
-	.strict();
-
-export const AiSuggestOutlierResponseSchema = z
-	.object({
-		version: z.literal(1),
-		requestId: z.string().min(1).max(64),
-		proposalId: z.string().min(1).max(64),
-		origin: z.enum(["primary", "fallback", "local_fallback"]),
-		recommendedMethod: z.enum(["KEEP", "IQR", "P99", "CUSTOM_REVIEW"]),
-		reasonCode: z.string().min(1).max(64),
-		providerAttempts: z.number().int().nonnegative(),
-	})
-	.strict();
 
 export const PlanChangeRecommendations = z
 	.array(
