@@ -6,3 +6,11 @@ test-results/
 .vite/
 *.local
 data_test_kaggle/
+.env
+.env.*
+*.pem
+*.p12
+*.pfx
+*.key
+.dev.vars
+.dev.vars.*

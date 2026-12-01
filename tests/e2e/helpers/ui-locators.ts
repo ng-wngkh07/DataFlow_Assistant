@@ -29,11 +29,13 @@ export function attachNetworkAndErrorGuards(page: Page): NetworkAndErrorGuards {
 		failedRequests: [],
 	};
 
+	const origin = new URL(
+		process.env.DATAFLOW_E2E_BASE_URL || "http://127.0.0.1:5173",
+	).origin;
 	page.on("request", (req) => {
 		const url = req.url();
 		if (
-			!url.startsWith("http://localhost:") &&
-			!url.startsWith("http://127.0.0.1:") &&
+			new URL(url).origin !== origin &&
 			!url.startsWith("blob:") &&
 			!url.startsWith("data:")
 		) {
@@ -180,7 +182,9 @@ export async function goToStage(
 	page: Page,
 	stageNum: 1 | 2 | 3 | 4,
 ): Promise<void> {
-	const nav = page.getByRole("navigation", { name: "Workspace stages" });
+	const nav = page.getByRole("navigation", {
+		name: /Workspace stages|Các chặng xử lý/,
+	});
 	await nav
 		.getByRole("button")
 		.nth(stageNum - 1)
@@ -248,11 +252,10 @@ export function getStage1NlGoalBar(page: Page): Locator {
 		.first();
 }
 
-export function getBlueprintMiniDag(page: Page): Locator {
-	return page
-		.getByTestId("blueprint-mini-dag")
-		.or(page.getByRole("region", { name: /blueprint|workflow preview/i }))
-		.first();
+export function getSampleWorkflowGuide(page: Page): Locator {
+	return page.getByRole("region", {
+		name: /Hướng dẫn chạy mẫu|Sample workflow guide/,
+	});
 }
 
 export function getStatusFaultBanner(page: Page): Locator {

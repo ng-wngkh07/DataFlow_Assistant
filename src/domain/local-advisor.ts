@@ -384,15 +384,6 @@ const FILTER_CONTEXT_RE =
 const PREDICATE_LOOKALIKE_RE =
 	/(?:>=|<=|!=|<>|>|<|=|(?:^|[^a-zA-ZÀ-ỹ0-9_])(?:lớn\s+hơn|lon\s+hon|nhỏ\s+hơn|nho\s+hon|bằng|bang|khác|khac|thuộc|thuoc|in\s*\[|between|is\s+null|not\s+null|greater\s+than|less\s+than|equals)(?=$|[^a-zA-ZÀ-ỹ0-9_[]))/i;
 
-const EXTRACT_TRIGGER_RE =
-	/(tach ma|tach cot|extract|prefix|ky tu dau|cat chuoi|slice|split)/;
-
-const NULL_FILTER_TRIGGER_RE =
-	/(bo dong (trong|rong|thieu|null)|xoa dong (trong|rong|thieu|null)|drop null|not null|is null|is not null|khong rong|khong trong|khong thieu|bi thieu)/;
-
-const NON_NULL_PREDICATE_OPERATOR_RE =
-	/(?:>=|<=|!=|<>|>|<|=|(?:^|[^a-z0-9_])(?:lon\s+hon|nho\s+hon|khac|thuoc|in\s*\[|between|greater\s+than|less\s+than|equals)(?=$|[^a-z0-9_[]))/i;
-
 const FORMULA_ASSIGNMENT_LOOKALIKE_RE =
 	/^[^=<>!]+(?<![<>!])=(?!=).*(?:[+\-*/×÷%]|\b(?:sum|tong|tổng)\s*\()/i;
 
@@ -746,38 +737,6 @@ function splitFilterAtoms(body: string, connectorRe: RegExp): string[] {
 	return out;
 }
 
-function stripOuterGroupingParens(expr: string): string {
-	let cur = expr.trim();
-	while (cur.startsWith("(") && cur.endsWith(")")) {
-		let depth = 0;
-		let quote: string | null = null;
-		let enclosesAll = true;
-		for (let i = 0; i < cur.length; i++) {
-			const ch = cur[i] ?? "";
-			if (quote) {
-				if (ch === quote) quote = null;
-				continue;
-			}
-			if (ch === '"' || ch === "'") {
-				quote = ch;
-				continue;
-			}
-			if (ch === "(") {
-				depth += 1;
-			} else if (ch === ")") {
-				depth -= 1;
-				if (depth === 0 && i < cur.length - 1) {
-					enclosesAll = false;
-					break;
-				}
-			}
-		}
-		if (!enclosesAll || depth !== 0) break;
-		cur = cur.slice(1, -1).trim();
-	}
-	return cur;
-}
-
 type AtomicFilterResult =
 	| { ok: true; predicate: FilterPredicate }
 	| { ok: false; disambiguation?: DisambiguationItem };
@@ -1013,51 +972,6 @@ function parseAtomicPredicate(
 	return { ok: false };
 }
 
-function parseFilterExpression(
-	expr: string,
-	clauseForFeedback: string,
-	virtualColumns: readonly ColumnDescriptor[],
-	depth = 0,
-): AtomicFilterResult {
-	if (depth > 8) return { ok: false };
-	const clean = stripOuterGroupingParens(expr);
-	if (!clean) return { ok: false };
-
-	const orSegments = splitFilterAtoms(clean, /^\s+(?:hoặc|hoac|or)\s+/i);
-	if (orSegments.length > 1) {
-		const children: FilterPredicate[] = [];
-		for (const seg of orSegments) {
-			const sub = parseFilterExpression(
-				seg,
-				clauseForFeedback,
-				virtualColumns,
-				depth + 1,
-			);
-			if (!sub.ok) return sub;
-			children.push(sub.predicate);
-		}
-		return { ok: true, predicate: { kind: "or", children } };
-	}
-
-	const andSegments = splitFilterAtoms(clean, /^\s+(?:và|va|and)\s+/i);
-	if (andSegments.length > 1) {
-		const children: FilterPredicate[] = [];
-		for (const seg of andSegments) {
-			const sub = parseFilterExpression(
-				seg,
-				clauseForFeedback,
-				virtualColumns,
-				depth + 1,
-			);
-			if (!sub.ok) return sub;
-			children.push(sub.predicate);
-		}
-		return { ok: true, predicate: { kind: "and", children } };
-	}
-
-	return parseAtomicPredicate(clean, clauseForFeedback, virtualColumns);
-}
-
 /**
  * Deep multi-clause Vietnamese & English Natural Language Intent Parser covering all allowlist operations,
  * recursive-descent FormulaExprAst, bilingual synonym matching, and explicit DisambiguationItem[] feedback.
@@ -1173,9 +1087,14 @@ export function parseNaturalIntentRich(
 	for (const clause of clauses) {
 		const folded = foldVi(clause);
 
-		// 0. Per-clause pure auto-clean (NEVER hijacks when prompt contains explicit ops or formulas)
+		// A separate cleanup command can coexist with a formula. A qualifier
+		// such as "for all rows" must not add cleanup to an explicit operation.
+		const requestsCleanup =
+			/^(?:(?:hay|please)\s+)?(?:lam sach|don sach|auto clean|clean all)\b/.test(
+				folded,
+			);
 		if (
-			!promptHasExplicitOp &&
+			(!promptHasExplicitOp || requestsCleanup) &&
 			isPureAutoCleanClause(clause) &&
 			diagnostics.length > 0
 		) {
@@ -1364,6 +1283,20 @@ export function parseNaturalIntentRich(
 						hintEn: parsed.messageEn,
 					});
 				}
+				continue;
+			}
+
+			const dateOperand = virtualColumns.find(
+				(col) =>
+					col.inferredType === "date" &&
+					parsed.referencedColumnIds.includes(col.columnId),
+			);
+			if (dateOperand) {
+				unmatchedClauses.push({
+					clause,
+					hintVi: `Cột ngày "${dateOperand.displayLabel}" không dùng được trong phép tính số.`,
+					hintEn: `Date column "${dateOperand.displayLabel}" cannot be used in arithmetic.`,
+				});
 				continue;
 			}
 
@@ -2026,6 +1959,7 @@ export function parseNaturalIntentRich(
 		) {
 			const isUsd = /usd|\$/.test(folded);
 			const isEur = /eur|€/.test(folded);
+			const isInr = /\binr\b|₹/.test(folded);
 			const mentions = findClauseColumnMentions(clause, virtualColumns);
 			const topScore = mentions[0]?.score ?? 0;
 			const tied = mentions.filter((m) => topScore - m.score <= 5);
@@ -2074,8 +2008,8 @@ export function parseNaturalIntentRich(
 					op: "parse_currency",
 					columnId: col.columnId,
 					locale: isUsd ? "en-US" : "vi-VN",
-					currency: isUsd ? "USD" : isEur ? "EUR" : "VND",
-					scale: isUsd || isEur ? 2 : 0,
+					currency: isInr ? "INR" : isUsd ? "USD" : isEur ? "EUR" : "VND",
+					scale: isInr || isUsd || isEur ? 2 : 0,
 					rounding: "half_up",
 					onInvalid: "keep_and_flag",
 				};
@@ -2137,7 +2071,9 @@ export function parseNaturalIntentRich(
 					folded,
 				);
 				const delimM =
-					/(?:theo dau|by|delimiter)\s*["']?([^"'\s]{1,4})["']?/i.exec(clause);
+					/(?:theo d[ấa]u|by|delimiter)\s*["']?([^"'\s]{1,4})["']?/i.exec(
+						clause,
+					);
 				const idxM = /(?:phan|index|vi tri)\s*(\d+)/.exec(folded);
 
 				const strategy: Extract<

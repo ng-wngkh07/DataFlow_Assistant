@@ -1,33 +1,22 @@
 import { readFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
+import { attachNetworkAndErrorGuards, goToStage } from "./helpers/ui-locators";
 
 test.describe("KNdataflow Real Browser E2E (T01, T05, T08, T09, T13, T14, T21 & 5-Round Visual Flow Studio)", () => {
 	test("T01 + T05 + T08 + T09 + T14 + T21: Offline flow after bootstrap, 1,250->1,200 full CSV/XLSX/HTML export, themes & VI/EN", async ({
 		page,
 		context,
 	}) => {
-		const externalRequests: string[] = [];
-		page.on("request", (req) => {
-			const url = req.url();
-			if (
-				!url.startsWith("http://localhost:") &&
-				!url.startsWith("blob:") &&
-				!url.startsWith("data:")
-			) {
-				externalRequests.push(url);
-			}
-		});
+		const { externalRequests } = attachNetworkAndErrorGuards(page);
 
 		await page.goto("/");
-		await expect(page.getByText("KNdataflow")).toBeVisible();
+		await expect(page.getByText("KNdataflow", { exact: true })).toBeVisible();
 
 		// T21: Toggle VI/EN and Daylight Office / Data Exorcist themes
-		await page.getByRole("button", { name: "EN", exact: true }).click();
-		await expect(
-			page.getByText(
-				"Local-First Data Cleaning, Verification & Analytics Workspace",
-			),
-		).toBeVisible();
+		await page
+			.getByRole("button", { name: "Switch to English", exact: true })
+			.click();
+		await expect(page.getByText("Get started with KNdataflow")).toBeVisible();
 		await page
 			.getByRole("button", { name: "Data Exorcist", exact: true })
 			.click();
@@ -35,7 +24,9 @@ test.describe("KNdataflow Real Browser E2E (T01, T05, T08, T09, T13, T14, T21 & 
 			"data-theme",
 			"exorcist",
 		);
-		await page.getByRole("button", { name: "VI", exact: true }).click();
+		await page
+			.getByRole("button", { name: "Chuyển sang tiếng Việt", exact: true })
+			.click();
 		await page
 			.getByRole("button", { name: "Daylight Office", exact: true })
 			.click();
@@ -49,7 +40,7 @@ test.describe("KNdataflow Real Browser E2E (T01, T05, T08, T09, T13, T14, T21 & 
 		await context.setOffline(true);
 
 		// Go to Stage 2: Add filter > 50 (removes 50 rows -> 1,200 retained; preview capped at 1,000)
-		await page.getByRole("button", { name: /2\. Lập kế hoạch/ }).click();
+		await goToStage(page, 2);
 		await page.getByTestId("add-filter-gt50-step").click();
 		await page.getByTestId("btn-preview").click();
 		await expect(page.getByTestId("preview-counts")).toContainText("1,200");
@@ -63,7 +54,7 @@ test.describe("KNdataflow Real Browser E2E (T01, T05, T08, T09, T13, T14, T21 & 
 		await expect(page.getByTestId("verified-row-count")).toHaveText("1200");
 
 		// Stage 4: Export CSV (100% 1,200 rows) + HTML offline while network is OFF
-		await page.getByRole("button", { name: /4\. Tải kết quả/ }).click();
+		await goToStage(page, 4);
 
 		const csvDownloadPromise = page.waitForEvent("download");
 		await page.getByTestId("btn-export-csv").click();
@@ -190,7 +181,15 @@ test.describe("KNdataflow Real Browser E2E (T01, T05, T08, T09, T13, T14, T21 & 
 
 		// Stage 3 Verified Clean Table tab
 		await expect(page.getByTestId("verified-row-count")).toBeVisible();
-		await page.getByRole("button", { name: /Bảng sạch đã kiểm chứng/ }).click();
+		const filter = page.getByLabel("Lọc theo bước");
+		const taskRows = page.getByRole("table").locator("tbody tr");
+		const allTasks = await taskRows.count();
+		expect(allTasks).toBeGreaterThan(1);
+		await filter.selectOption({ index: 1 });
+		await expect(taskRows).toHaveCount(1);
+		await filter.selectOption("");
+		await expect(taskRows).toHaveCount(allTasks);
+		await page.getByRole("button", { name: /Bảng đã kiểm chứng/ }).click();
 		await expect(page.getByText("0012").first()).toBeVisible();
 	});
 });

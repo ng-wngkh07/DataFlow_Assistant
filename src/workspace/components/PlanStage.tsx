@@ -16,21 +16,26 @@ import {
 	Zap,
 } from "lucide-react";
 import { useState } from "react";
-import type {
-	ApprovalGrant,
-	ColumnDescriptor,
-	OutlierSummary,
-	PlanStep,
-	PolicySnapshot,
-	PreviewReport,
-	PreviewRowSample,
-	ProfileReport,
-	SnapshotDescriptor,
-	UnknownPolicy,
-	VerifiedRunManifest,
+import {
+	type ApprovalGrant,
+	BUDGET_LIMITS,
+	type ColumnDescriptor,
+	type OutlierSummary,
+	type PlanStep,
+	type PolicySnapshot,
+	type PreviewReport,
+	type PreviewRowSample,
+	type ProfileReport,
+	type SnapshotDescriptor,
+	type UnknownPolicy,
+	type VerifiedRunManifest,
 } from "../../domain/index.ts";
 import type { Recipe } from "../../storage/recipes.ts";
 import { type Locale, t } from "../i18n.ts";
+import {
+	type AiSuggestionResult,
+	AiSuggestionResultCard,
+} from "./AiSuggestionResult.tsx";
 import { type ColumnQuickAction, DataGrid } from "./DataGrid.tsx";
 import { NodeInspectorDrawer } from "./NodeInspectorDrawer.tsx";
 import { OutlierAdvisorPanel } from "./OutlierAdvisorPanel.tsx";
@@ -38,8 +43,14 @@ import { PlanFlowCanvas } from "./PlanFlowCanvas.tsx";
 import { RecipeGalleryPanel } from "./RecipeGalleryPanel.tsx";
 import { SuggestionHub } from "./SuggestionHub.tsx";
 
+type LeftTab = "advisor" | "palette" | "gallery" | "tools";
+
 interface PlanStageProps {
+	initialPrompt: string;
+	leftTab: LeftTab;
+	onLeftTabChange: (tab: LeftTab) => void;
 	locale: Locale;
+	busy: boolean;
 	descriptor: SnapshotDescriptor | null;
 	profile: ProfileReport | null;
 	verifiedManifest: VerifiedRunManifest | null;
@@ -58,6 +69,8 @@ interface PlanStageProps {
 	recipes: readonly Recipe[];
 	numericColumns: readonly ColumnDescriptor[];
 	selectedOutlierColId: string;
+	aiSuggestion: AiSuggestionResult | null;
+	onAddAiStep: (step: PlanStep) => void;
 	outlierData: {
 		columnId: string;
 		columnLabel: string;
@@ -80,6 +93,7 @@ interface PlanStageProps {
 	onRedo: () => void;
 	onToggleAutoPreview: () => void;
 	onOpenAiConsent: (optInCategoryCols: string[]) => void;
+	onOpenOutlierAiConsent: () => void;
 	onSaveRecipe: () => void;
 	onApplyRecipe: (recipe: Recipe) => void;
 	onSelectOutlierColumn: (columnId: string) => void;
@@ -112,7 +126,7 @@ const NODE_PALETTE_GROUPS: {
 		groupKey: "cleaner",
 		titleVi: "Làm sạch (Cleaners)",
 		titleEn: "Cleaners",
-		accent: "#0d9488",
+		accent: "var(--status-ok)",
 		items: [
 			{
 				op: "trim_and_case",
@@ -141,7 +155,7 @@ const NODE_PALETTE_GROUPS: {
 		groupKey: "transform",
 		titleVi: "Biến đổi (Transformers)",
 		titleEn: "Transformers",
-		accent: "#2563eb",
+		accent: "var(--info-text)",
 		items: [
 			{
 				op: "normalize_date",
@@ -184,7 +198,7 @@ const NODE_PALETTE_GROUPS: {
 		groupKey: "filter_agg",
 		titleVi: "Lọc nhánh & Tổng hợp",
 		titleEn: "Filter & Aggregate",
-		accent: "#d97706",
+		accent: "var(--status-warn)",
 		items: [
 			{
 				op: "filter_rows",
@@ -205,7 +219,11 @@ const NODE_PALETTE_GROUPS: {
 ];
 
 export function PlanStage({
+	initialPrompt,
+	leftTab,
+	onLeftTabChange,
 	locale,
+	busy,
 	descriptor,
 	profile,
 	verifiedManifest,
@@ -224,6 +242,8 @@ export function PlanStage({
 	recipes,
 	numericColumns,
 	selectedOutlierColId,
+	aiSuggestion,
+	onAddAiStep,
 	outlierData,
 	onSelectStep,
 	onInspectNode,
@@ -240,6 +260,7 @@ export function PlanStage({
 	onRedo,
 	onToggleAutoPreview,
 	onOpenAiConsent,
+	onOpenOutlierAiConsent,
 	onSaveRecipe,
 	onApplyRecipe,
 	onSelectOutlierColumn,
@@ -249,9 +270,6 @@ export function PlanStage({
 	onRunVerify,
 	onConfirmEmptyChange,
 }: PlanStageProps) {
-	const [leftTab, setLeftTab] = useState<
-		"advisor" | "palette" | "gallery" | "tools"
-	>("advisor");
 	const [previewPage, setPreviewPage] = useState(0);
 
 	if (!descriptor) {
@@ -425,6 +443,18 @@ export function PlanStage({
 
 	return (
 		<section className="flex flex-col gap-4">
+			<header className="df-card df-dataset">
+				<div>
+					<h1>
+						{locale === "vi" ? "Lập quy trình xử lý" : "Build a data workflow"}
+					</h1>
+					<p>
+						{locale === "vi"
+							? "Chọn thao tác, xem trước thay đổi, rồi duyệt và chạy để kiểm chứng."
+							: "Choose operations, preview changes, then approve and run to verify them."}
+					</p>
+				</div>
+			</header>
 			{/* TOP STUDIO ACTION BAR: Undo/Redo + Reactive Auto-Preview + Guided 1-2-3 Execution */}
 			<div className="df-card px-4 py-3 flex flex-wrap items-center justify-between gap-3">
 				<div className="flex flex-wrap items-center gap-2">
@@ -501,6 +531,7 @@ export function PlanStage({
 					<button
 						type="button"
 						data-testid="btn-preview"
+						disabled={busy}
 						className="df-btn-secondary px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5"
 						onClick={() => {
 							setPreviewPage(0);
@@ -525,7 +556,11 @@ export function PlanStage({
 					<button
 						type="button"
 						data-testid="btn-approve"
-						disabled={!preview}
+						disabled={
+							busy ||
+							!preview ||
+							(preview.requiresEmptyConfirm && !confirmEmpty)
+						}
 						className="df-btn-secondary px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5"
 						style={{
 							borderColor: approval
@@ -542,7 +577,7 @@ export function PlanStage({
 					<button
 						type="button"
 						data-testid="btn-run-verify"
-						disabled={!approval}
+						disabled={busy || !approval}
 						className="df-btn-primary px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5"
 						onClick={onRunVerify}
 					>
@@ -566,11 +601,11 @@ export function PlanStage({
 			</div>
 
 			{/* 3-PANE VISUAL DATA FLOW STUDIO */}
-			<div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+			<div className="df-workbench">
 				{/* LEFT PANE: Tabbed Advisor / Draggable Node Palette / Outliers & Recipes */}
-				<div className="xl:col-span-3 flex flex-col gap-3">
+				<div className="df-workbench-tools flex flex-col gap-3">
 					<div
-						className="grid grid-cols-4 gap-1 p-1 rounded-xl border"
+						className="grid grid-cols-2 gap-1 p-1 rounded-xl border"
 						style={{
 							backgroundColor: "var(--bg-muted)",
 							borderColor: "var(--border-subtle)",
@@ -579,7 +614,11 @@ export function PlanStage({
 						{(
 							[
 								["advisor", locale === "vi" ? "Đề xuất" : "Advisor", Sparkles],
-								["palette", locale === "vi" ? "Node" : "Nodes", Layers],
+								[
+									"palette",
+									locale === "vi" ? "Thao tác" : "Operations",
+									Layers,
+								],
 								["gallery", locale === "vi" ? "Mẫu" : "Recipes", BookOpen],
 								["tools", locale === "vi" ? "Ngoại lệ" : "Outliers", Wand2],
 							] as const
@@ -593,23 +632,37 @@ export function PlanStage({
 									className="px-2 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer inline-flex items-center justify-center gap-1 transition-all"
 									style={{
 										backgroundColor: active
-											? "var(--accent-primary)"
+											? "var(--accent-button)"
 											: "transparent",
 										color: active
 											? "var(--accent-contrast)"
 											: "var(--text-primary)",
 									}}
-									onClick={() => setLeftTab(id)}
+									onClick={() => onLeftTabChange(id)}
 								>
 									<Icon className="w-3.5 h-3.5 shrink-0" />
-									<span className="truncate">{label}</span>
+									<span>{label}</span>
 								</button>
 							);
 						})}
 					</div>
 
+					{leftTab === "advisor" && aiSuggestion?.kind === "plan" && (
+						<AiSuggestionResultCard
+							result={aiSuggestion}
+							locale={locale}
+							draftActions={{
+								steps: planSteps,
+								disabled:
+									busy || planSteps.length >= BUDGET_LIMITS.maxPlanSteps,
+								onAdd: onAddAiStep,
+							}}
+						/>
+					)}
+
 					{leftTab === "advisor" && (
 						<SuggestionHub
+							initialPrompt={initialPrompt}
 							locale={locale}
 							columns={cols}
 							profile={profile}
@@ -706,6 +759,10 @@ export function PlanStage({
 						/>
 					)}
 
+					{leftTab === "tools" && aiSuggestion?.kind === "outlier" && (
+						<AiSuggestionResultCard result={aiSuggestion} locale={locale} />
+					)}
+
 					{leftTab === "tools" && (
 						<div className="flex flex-col gap-3">
 							{/* Multi-Column Outlier Advisor */}
@@ -740,6 +797,7 @@ export function PlanStage({
 											sortedFinite={outlierData.sortedFinite}
 											unknownCount={outlierData.unknownCount}
 											onApplyFilter={onApplyOutlierFilter}
+											onAiSuggest={onOpenOutlierAiConsent}
 										/>
 									)}
 								</div>
@@ -792,8 +850,11 @@ export function PlanStage({
 				</div>
 
 				{/* CENTER PANE: KNIME / n8n / dbt Visual Flow Canvas + Full Pipeline Diff Preview */}
-				<div className="xl:col-span-6 flex flex-col gap-4">
+				<div className="flex flex-col gap-4">
 					<div className="df-card p-3.5">
+						<h2 className="px-1 pb-2 text-sm font-bold">
+							{locale === "vi" ? "Sơ đồ quy trình" : "Workflow map"}
+						</h2>
 						<PlanFlowCanvas
 							locale={locale}
 							descriptor={descriptor}
@@ -820,17 +881,19 @@ export function PlanStage({
 							<div className="flex flex-wrap items-center justify-between gap-2 text-xs">
 								<span className="font-bold">
 									{locale === "vi"
-										? "Xem trước toàn luồng (Live Diff Trước → Sau)"
-										: "Full Pipeline Live Diff Preview (Before → After)"}
+										? "Xem trước thay đổi"
+										: "Preview workflow changes"}
 								</span>
 								<span
 									data-testid="preview-counts"
 									className="font-mono font-semibold"
 									style={{ color: "var(--accent-primary)" }}
 								>
-									Exact: {preview.outputRowCount.toLocaleString()} /{" "}
-									{preview.inputRowCount.toLocaleString()} rows (sample:{" "}
-									{preview.sampleRows.length})
+									{preview.outputRowCount.toLocaleString()} /{" "}
+									{preview.inputRowCount.toLocaleString()}{" "}
+									{locale === "vi" ? "dòng" : "rows"} ·{" "}
+									{locale === "vi" ? "Hiển thị" : "Showing"}{" "}
+									{preview.sampleRows.length}
 								</span>
 							</div>
 
@@ -851,8 +914,9 @@ export function PlanStage({
 				</div>
 
 				{/* RIGHT PANE: 4-Tab Node Inspector Drawer (Config / Data at Node / SQL & JSON / Lineage) */}
-				<div className="xl:col-span-3">
+				<div className="df-workbench-inspector">
 					<NodeInspectorDrawer
+						samples={rawSampleRows}
 						locale={locale}
 						selectedNodeId={selectedStepId}
 						steps={planSteps}

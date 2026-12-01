@@ -12,6 +12,7 @@ import {
 	type StepEffectSummary,
 	type WorkerCommandOp,
 } from "../domain/index.ts";
+import DataFlowWorker from "./dataflow.worker.ts?worker&inline";
 
 export interface NodeBundleData {
 	targetNodeId: string;
@@ -115,12 +116,7 @@ export class DataFlowWorkerClient {
 		this.pendingAux.clear();
 
 		const gen = this.generation;
-		const worker = new Worker(
-			new URL("./dataflow.worker.ts", import.meta.url),
-			{
-				type: "module",
-			},
-		);
+		const worker = new DataFlowWorker();
 
 		worker.onmessage = (event: MessageEvent) => {
 			const data = event.data as Record<string, unknown> | null;

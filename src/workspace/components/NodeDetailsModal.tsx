@@ -12,7 +12,6 @@ import {
 	describeStepHuman,
 	describeStepSql,
 	type PlanStep,
-	type PreviewRowSample,
 } from "../../domain/index.ts";
 import type { NodeBundleData } from "../../worker/client.ts";
 import type { Locale } from "../i18n.ts";
@@ -31,31 +30,8 @@ interface NodeDetailsModalProps {
 	onClose: () => void;
 	onUpdateStep: (updated: PlanStep) => void;
 	onRefresh: () => void;
-}
-
-function buildRejectedCsvBlob(
-	columns: readonly ColumnDescriptor[],
-	rows: readonly PreviewRowSample[],
-): Blob {
-	const esc = (v: string) => {
-		const guarded = /^[=+\-@]/.test(v.trimStart()) ? `'${v}` : v;
-		return guarded.includes(",") ||
-			guarded.includes('"') ||
-			guarded.includes("\n")
-			? `"${guarded.replace(/"/g, '""')}"`
-			: guarded;
-	};
-	const header = ["rid", ...columns.map((c) => c.displayLabel)]
-		.map(esc)
-		.join(",");
-	const body = rows.map((r) =>
-		[String(r.rid), ...columns.map((c) => r.values[c.columnId] ?? "")]
-			.map(esc)
-			.join(","),
-	);
-	return new Blob([`\uFEFF${[header, ...body].join("\r\n")}\r\n`], {
-		type: "text/csv;charset=utf-8",
-	});
+	canExportRejected: boolean;
+	onExportRejected: () => void;
 }
 
 export function NodeDetailsModal({
@@ -70,12 +46,17 @@ export function NodeDetailsModal({
 	onClose,
 	onUpdateStep,
 	onRefresh,
+	canExportRejected,
+	onExportRejected,
 }: NodeDetailsModalProps) {
 	const [leftMode, setLeftMode] = useState<"schema" | "table" | "json">(
 		"schema",
 	);
 	const [rightMode, setRightMode] = useState<"output" | "rejected" | "json">(
 		initialRightTab,
+	);
+	const [mobilePane, setMobilePane] = useState<"input" | "config" | "output">(
+		"config",
 	);
 	const [inPage, setInPage] = useState(0);
 	const [outPage, setOutPage] = useState(0);
@@ -136,17 +117,6 @@ export function NodeDetailsModal({
 		}
 	};
 
-	const handleDownloadRejected = () => {
-		if (rejectedRows.length === 0) return;
-		const blob = buildRejectedCsvBlob(inputCols, rejectedRows);
-		const url = URL.createObjectURL(blob);
-		const a = document.createElement("a");
-		a.href = url;
-		a.download = `kndataflow-rejected-${nodeId}.csv`;
-		a.click();
-		setTimeout(() => URL.revokeObjectURL(url), 1000);
-	};
-
 	const pageSize = 20;
 
 	return (
@@ -156,10 +126,10 @@ export function NodeDetailsModal({
 			aria-label={title}
 			data-testid="ndv-3col-modal"
 			className="fixed inset-0 z-50 flex items-center justify-center p-3 md:p-6"
-			style={{ backgroundColor: "rgba(2, 6, 23, 0.72)" }}
+			style={{ backgroundColor: "var(--bg-overlay)" }}
 		>
 			<div
-				className="w-full max-w-[1520px] max-h-[92vh] rounded-2xl border flex flex-col overflow-hidden shadow-2xl"
+				className="w-full max-w-[1520px] max-h-[92vh] rounded-2xl border flex flex-col overflow-hidden shadow-[var(--shadow-md)]"
 				style={{
 					backgroundColor: "var(--bg-surface)",
 					borderColor: "var(--border-strong)",
@@ -236,11 +206,33 @@ export function NodeDetailsModal({
 					</div>
 				</div>
 
+				<div className="grid grid-cols-3 gap-1 px-4 lg:hidden">
+					{(["input", "config", "output"] as const).map((pane) => (
+						<button
+							key={pane}
+							type="button"
+							aria-pressed={mobilePane === pane}
+							onClick={() => setMobilePane(pane)}
+							className={
+								mobilePane === pane
+									? "df-btn-primary p-2"
+									: "df-btn-secondary p-2"
+							}
+						>
+							{locale === "vi"
+								? { input: "Đầu vào", config: "Cấu hình", output: "Đầu ra" }[
+										pane
+									]
+								: pane}
+						</button>
+					))}
+				</div>
+
 				{/* 3-Column n8n NDV Body: INPUT | CONFIG | OUTPUT & REJECTED */}
 				<div className="flex-1 overflow-auto p-4 grid grid-cols-1 lg:grid-cols-12 gap-4">
 					{/* LEFT COLUMN: INPUT DATA (Schema / Table / JSON) */}
 					<div
-						className="lg:col-span-4 rounded-xl border p-3.5 flex flex-col gap-3"
+						className={`${mobilePane === "input" ? "flex" : "hidden"} lg:flex min-w-0 lg:col-span-4 rounded-xl border p-3.5 flex-col gap-3`}
 						style={{
 							backgroundColor: "var(--bg-canvas)",
 							borderColor: "var(--border-subtle)",
@@ -259,7 +251,7 @@ export function NodeDetailsModal({
 										style={{
 											backgroundColor:
 												leftMode === m
-													? "var(--accent-primary)"
+													? "var(--accent-button)"
 													: "var(--bg-surface)",
 											color:
 												leftMode === m
@@ -369,7 +361,7 @@ export function NodeDetailsModal({
 
 					{/* CENTER COLUMN: PARAMETERS & COMPILED SQL */}
 					<div
-						className="lg:col-span-4 rounded-xl border p-3.5 flex flex-col gap-3"
+						className={`${mobilePane === "config" ? "flex" : "hidden"} lg:flex min-w-0 lg:col-span-4 rounded-xl border p-3.5 flex-col gap-3`}
 						style={{
 							backgroundColor: "var(--bg-canvas)",
 							borderColor: "var(--border-subtle)",
@@ -407,7 +399,7 @@ export function NodeDetailsModal({
 
 					{/* RIGHT COLUMN: OUTPUT (LIVE DIFF) & SPLIT-QUARANTINE REJECTED ROWS */}
 					<div
-						className="lg:col-span-4 rounded-xl border p-3.5 flex flex-col gap-3"
+						className={`${mobilePane === "output" ? "flex" : "hidden"} lg:flex min-w-0 lg:col-span-4 rounded-xl border p-3.5 flex-col gap-3`}
 						style={{
 							backgroundColor: "var(--bg-canvas)",
 							borderColor: "var(--border-subtle)",
@@ -425,7 +417,7 @@ export function NodeDetailsModal({
 									style={{
 										backgroundColor:
 											rightMode === "output"
-												? "var(--accent-primary)"
+												? "var(--accent-button)"
 												: "var(--bg-surface)",
 										color:
 											rightMode === "output"
@@ -443,11 +435,11 @@ export function NodeDetailsModal({
 									style={{
 										backgroundColor:
 											rightMode === "rejected"
-												? "var(--status-warn)"
+												? "var(--status-warn-bg)"
 												: "var(--bg-surface)",
 										color:
 											rightMode === "rejected"
-												? "#ffffff"
+												? "var(--text-primary)"
 												: rejectedCount > 0
 													? "var(--status-warn)"
 													: "var(--text-secondary)",
@@ -463,7 +455,7 @@ export function NodeDetailsModal({
 									style={{
 										backgroundColor:
 											rightMode === "json"
-												? "var(--accent-primary)"
+												? "var(--accent-button)"
 												: "var(--bg-surface)",
 										color:
 											rightMode === "json"
@@ -526,11 +518,13 @@ export function NodeDetailsModal({
 												? `Tách nhánh ${rejectedCount.toLocaleString()} dòng bị loại (${bundle?.rejectedReason === "duplicate_removed" ? "trùng lặp" : "không đạt điều kiện lọc"}).`
 												: `Quarantined ${rejectedCount.toLocaleString()} dropped row(s) (${bundle?.rejectedReason}).`}
 									</span>
-									{rejectedRows.length > 0 && (
+									{rejectedCount > 0 && (
 										<button
 											type="button"
 											className="df-btn-secondary px-2 py-1 rounded text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
-											onClick={handleDownloadRejected}
+											data-testid="ndv-export-rejected-csv"
+											disabled={!canExportRejected}
+											onClick={onExportRejected}
 										>
 											<Download className="w-3 h-3" />
 											CSV

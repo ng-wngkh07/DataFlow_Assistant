@@ -20,10 +20,10 @@ import {
 	type ChartFamily,
 	type ViewFilterSpec,
 } from "../views/dashboard/series.ts";
-import { exportVerifiedCsv } from "../views/export-csv.ts";
+import { exportVerifiedCsv, rejectedCsvColumns } from "../views/export-csv.ts";
 import { exportVerifiedHtml } from "../views/export-html.ts";
 import { exportVerifiedXlsx } from "../views/export-xlsx.ts";
-import { WorkerScheduler } from "./scheduler.ts";
+import { type StoredVerifiedRun, WorkerScheduler } from "./scheduler.ts";
 
 /**
  * Creates a fully wired WorkerScheduler connecting all adapters, profiler, planner,
@@ -135,6 +135,8 @@ export function createDataFlowScheduler(options?: {
 					aggregateViews: {},
 				};
 				const stepEffects: StepEffectSummary[] = [];
+				const rejectedByStep: NonNullable<StoredVerifiedRun["rejectedByStep"]> =
+					Object.create(null);
 
 				for (const step of validated.normalized.activeSteps) {
 					if (token.cancelled) {
@@ -148,6 +150,24 @@ export function createDataFlowScheduler(options?: {
 						};
 					}
 					const res = executePlanStep(state, step, policy);
+					if (res.effect.removedRowCount > 0) {
+						const kept = new Set(res.nextState.rows.map((row) => row.rid));
+						const reason =
+							step.op === "deduplicate" ? "duplicate_removed" : "filtered_out";
+						rejectedByStep[step.id] = {
+							columns: rejectedCsvColumns(state.columns),
+							rows: state.rows
+								.filter((row) => !kept.has(row.rid))
+								.map((row) => ({
+									...row,
+									cells: {
+										...row.cells,
+										_rid: { tag: "integer", value: String(row.rid) },
+										_reason: { tag: "text", value: reason },
+									},
+								})),
+						};
+					}
 					state = res.nextState;
 					stepEffects.push(res.effect);
 				}
@@ -177,12 +197,36 @@ export function createDataFlowScheduler(options?: {
 					run: {
 						manifest: verified.manifest,
 						rows: verified.rows,
+						rejectedByStep,
 						aggregateViews: verified.aggregateViews,
 					},
 				};
 			},
 
 			async onExport(run, format, options) {
+				if (format === "csv" && typeof options.rejectedStepId === "string") {
+					const rejected = run.rejectedByStep?.[options.rejectedStepId];
+					const expected = run.manifest.stepEffects.find(
+						(effect) => effect.stepId === options.rejectedStepId,
+					)?.removedRowCount;
+					if (!rejected || expected !== rejected.rows.length) {
+						return {
+							kind: "error",
+							fault: createFault({
+								code: "EXPORT_FAILED",
+								reason: "verified_rejected_rows_unavailable",
+								phase: "EXPORT",
+							}),
+						};
+					}
+					const res = exportVerifiedCsv(
+						{ columns: rejected.columns, verifiedRowCount: expected },
+						rejected.rows,
+					);
+					return res.ok
+						? { kind: "ok", data: { ...res.artifact } }
+						: { kind: "error", fault: res.fault };
+				}
 				if (format === "csv") {
 					const res = exportVerifiedCsv(run.manifest, run.rows, {
 						formulaEscape: options.formulaEscape !== false,

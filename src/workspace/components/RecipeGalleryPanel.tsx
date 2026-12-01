@@ -125,7 +125,7 @@ export function RecipeGalleryPanel({
 							className="px-2 py-0.5 rounded-full text-[10px] font-semibold border cursor-pointer"
 							style={{
 								backgroundColor: active
-									? "var(--accent-primary)"
+									? "var(--accent-button)"
 									: "var(--bg-canvas)",
 								color: active
 									? "var(--accent-contrast)"

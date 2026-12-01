@@ -1,13 +1,24 @@
 import { SlidersHorizontal } from "lucide-react";
-import type { ColumnDescriptor, PlanStep } from "../../domain/index.ts";
+import type {
+	ColumnDescriptor,
+	PlanStep,
+	PreviewRowSample,
+} from "../../domain/index.ts";
+import { FormulaStudio } from "./FormulaStudio.tsx";
 
 interface StepInspectorProps {
 	step: PlanStep | null;
 	columns: readonly ColumnDescriptor[];
+	samples?: readonly PreviewRowSample[];
 	onChange: (updated: PlanStep) => void;
 }
 
-export function StepInspector({ step, columns, onChange }: StepInspectorProps) {
+export function StepInspector({
+	step,
+	columns,
+	samples = [],
+	onChange,
+}: StepInspectorProps) {
 	if (!step) {
 		return (
 			<div
@@ -532,86 +543,15 @@ export function StepInspector({ step, columns, onChange }: StepInspectorProps) {
 				</div>
 			)}
 
-			{step.op === "derive_formula_check" &&
-				step.expression.kind === "binary" && (
-					<div className="grid grid-cols-2 gap-2">
-						<label className="flex flex-col gap-1">
-							<span>Left Column</span>
-							<select
-								value={
-									step.expression.left.kind === "column"
-										? step.expression.left.columnId
-										: (columns[0]?.columnId ?? "c1")
-								}
-								style={inputStyle}
-								className="px-2 py-1.5 rounded border"
-								onChange={(e) =>
-									onChange({
-										...step,
-										expression: {
-											...step.expression,
-											left: { kind: "column", columnId: e.target.value },
-										} as typeof step.expression,
-									})
-								}
-							>
-								{columns.map((c) => (
-									<option key={c.columnId} value={c.columnId}>
-										{c.displayLabel}
-									</option>
-								))}
-							</select>
-						</label>
-						<label className="flex flex-col gap-1">
-							<span>Op &amp; Right Column</span>
-							<div className="flex gap-1">
-								<select
-									value={step.expression.op}
-									style={inputStyle}
-									className="px-1.5 py-1.5 rounded border"
-									onChange={(e) =>
-										onChange({
-											...step,
-											expression: {
-												...step.expression,
-												op: e.target.value as "+" | "-" | "*" | "/",
-											} as typeof step.expression,
-										})
-									}
-								>
-									<option value="*">×</option>
-									<option value="+">+</option>
-									<option value="-">−</option>
-									<option value="/">÷</option>
-								</select>
-								<select
-									value={
-										step.expression.right.kind === "column"
-											? step.expression.right.columnId
-											: (columns[0]?.columnId ?? "c1")
-									}
-									style={inputStyle}
-									className="px-1.5 py-1.5 rounded border flex-1"
-									onChange={(e) =>
-										onChange({
-											...step,
-											expression: {
-												...step.expression,
-												right: { kind: "column", columnId: e.target.value },
-											} as typeof step.expression,
-										})
-									}
-								>
-									{columns.map((c) => (
-										<option key={c.columnId} value={c.columnId}>
-											{c.displayLabel}
-										</option>
-									))}
-								</select>
-							</div>
-						</label>
-					</div>
-				)}
+			{step.op === "derive_formula_check" && (
+				<FormulaStudio
+					key={step.id}
+					step={step}
+					columns={columns}
+					samples={samples}
+					onChange={onChange}
+				/>
+			)}
 
 			{step.op === "aggregate_group" && (
 				<div className="grid grid-cols-2 gap-2">
