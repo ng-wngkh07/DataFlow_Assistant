@@ -114,7 +114,6 @@ export function ImportStage({
 			<input
 				ref={fileInput}
 				type="file"
-				accept=".csv,.xlsx,.json"
 				data-testid="file-input"
 				hidden
 				onChange={(event) => {

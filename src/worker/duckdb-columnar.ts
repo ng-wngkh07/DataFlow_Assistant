@@ -640,8 +640,11 @@ export class DuckDbColumnarSession {
 
 			let invalidCount = 0;
 
-			if (numeric) {
-				invalidCount = Number(stats.bad_cnt ?? 0);
+			if (
+				policy.columnTargetTypes[col.columnId] ||
+				(numeric && !Object.keys(policy.columnTargetTypes).length)
+			) {
+				invalidCount = Number(stats.SCH06 ?? stats.bad_cnt ?? 0);
 				const nonMissing = totalRows - missingCount;
 				totalValidityChecked += nonMissing;
 				totalValidityPassed += Math.max(0, nonMissing - invalidCount);

@@ -202,6 +202,10 @@ export function formatDiagnosticTitle(
 			`Có ${diag.count} ô chứa ký hiệu nghi rỗng (N/A, null, -)${col}`,
 			`${diag.count} candidate missing tokens (N/A, null, -)${col}`,
 		],
+		SCH06: [
+			`Có ${diag.count} ô sai kiểu đã xác nhận${col}`,
+			`${diag.count} cells differ from the confirmed type${col}`,
+		],
 		SCH05: [
 			`Cột bắt buộc thiếu ${diag.count} giá trị${col}`,
 			`Required column missing ${diag.count} values${col}`,

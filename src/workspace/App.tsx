@@ -26,6 +26,7 @@ import {
 	type UnknownPolicy,
 	type VerifiedRunManifest,
 } from "../domain/index.ts";
+import { type HistorySession, rememberExport } from "../storage/history.ts";
 import {
 	createRecipeStore,
 	extractRecipeFromPlan,
@@ -52,6 +53,7 @@ import {
 	ImportStage,
 	type NeedsInputContext,
 } from "./components/ImportStage.tsx";
+import { LocalHistory } from "./components/LocalHistory.tsx";
 import { NodeDetailsModal } from "./components/NodeDetailsModal.tsx";
 import { PlanStage } from "./components/PlanStage.tsx";
 import { ResultsStage, type ResultTab } from "./components/ResultsStage.tsx";
@@ -80,6 +82,11 @@ function buildSampleF06Csv(): string {
 }
 
 export function App() {
+	const [historySession, setHistorySession] = useState<HistorySession | null>(
+		null,
+	);
+	const [historyRevision, setHistoryRevision] = useState(0);
+	const historySource = useRef("");
 	const [locale, setLocale] = useState<Locale>("vi");
 	const [theme, setTheme] = useState<ThemeMode>("daylight");
 	const [stage, setStage] = useState<StageId>("import");
@@ -323,6 +330,9 @@ export function App() {
 					importDiagnostics: DiagnosticRecord[];
 				};
 
+				historySource.current =
+					source.file?.name ??
+					(locale === "vi" ? "Dữ liệu mẫu" : "Sample data");
 				setDescriptor(data.descriptor);
 				setImportTab("diagnostics");
 				setPlanTab("advisor");
@@ -383,6 +393,31 @@ export function App() {
 					family: "IMP01",
 					reason: "unsupported_format",
 					phase: "IMPORT",
+				}),
+			);
+			return;
+		}
+		const limit =
+			format === "json"
+				? BUDGET_LIMITS.maxJsonBytes
+				: format === "xlsx"
+					? BUDGET_LIMITS.maxXlsxCompressedBytes
+					: BUDGET_LIMITS.maxCsvBytes;
+		if (file.size > limit) {
+			setNeedsInput(null);
+			setStatusMessage("");
+			const reason = {
+				xlsx: "xlsx_compressed_size_exceeded",
+				json: "json_file_exceeds_byte_budget",
+				csv: "csv_file_exceeds_byte_budget",
+			}[format];
+			setActiveFault(
+				createFault({
+					code: "RESOURCE_LIMIT",
+					phase: "IMPORT",
+					family: "IMP04",
+					reason,
+					safeArgs: { bytes: file.size, limit, limitMiB: limit / 1048576 },
 				}),
 			);
 			return;
@@ -1107,6 +1142,27 @@ export function App() {
 				? `kndataflow-rejected-${rejectedStepId}.csv`
 				: `kndataflow-${verifiedManifest.runId}.${format}`;
 			a.click();
+			if (
+				historySession &&
+				!rejectedStepId &&
+				(format === "csv" || format === "xlsx")
+			) {
+				try {
+					await rememberExport(
+						historySession,
+						a.download,
+						historySource.current,
+						new Uint8Array(art.bytes),
+					);
+					setHistoryRevision((value) => value + 1);
+				} catch {
+					setStatusMessage(
+						locale === "vi"
+							? "Đã tải tệp. Lưu vào lịch sử thất bại, hãy kiểm tra dung lượng trình duyệt."
+							: "Downloaded. Saving to history failed. Check available browser storage.",
+					);
+				}
+			}
 
 			setExportLog((prev) => [
 				`[${format.toUpperCase()}] ${a.download} · ${(art.bytes.byteLength / 1024).toFixed(1)} KiB${
@@ -1231,6 +1287,13 @@ export function App() {
 					)
 				}
 			>
+				<LocalHistory
+					session={historySession}
+					onUnlock={setHistorySession}
+					revision={historyRevision}
+					busy={busy}
+					vi={locale === "vi"}
+				/>
 				{stage === "import" && (
 					<ImportStage
 						busy={busy}
