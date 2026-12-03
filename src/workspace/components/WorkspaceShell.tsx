@@ -44,7 +44,7 @@ const NAV_ITEMS: Array<{
 ];
 
 export function WorkspaceShell({ ws, children }: WorkspaceShellProps) {
-	const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+	const [sidebarCollapsed, setSidebarCollapsed] = useState(true);
 
 	const hasData = Boolean(ws.descriptor);
 	const hasPreview = Boolean(ws.previewReport);
@@ -78,7 +78,9 @@ export function WorkspaceShell({ ws, children }: WorkspaceShellProps) {
 					data-testid="workspace-sidebar"
 				>
 					<div className="flex flex-col gap-3">
-						<div className="flex items-center justify-between gap-2">
+						<div
+							className={`flex ${sidebarCollapsed ? "flex-col items-center gap-2" : "items-center justify-between gap-2"}`}
+						>
 							<button
 								type="button"
 								className="kn-logo-btn flex-1 min-w-0"
@@ -88,7 +90,7 @@ export function WorkspaceShell({ ws, children }: WorkspaceShellProps) {
 							>
 								<ChibiGhostAvatar
 									variant="logo"
-									size={34}
+									size={sidebarCollapsed ? 30 : 34}
 									reducedMotion={ws.reducedMotion}
 								/>
 								{!sidebarCollapsed ? (
@@ -184,7 +186,7 @@ export function WorkspaceShell({ ws, children }: WorkspaceShellProps) {
 							type="button"
 							onClick={() => ws.requestThemeSwitch(nextTheme)}
 							data-testid="theme-toggle-btn"
-							className="kn-btn w-full justify-start"
+							className={`kn-btn w-full ${sidebarCollapsed ? "justify-center px-0" : "justify-start"}`}
 							title={tr(
 								ws.locale,
 								ws.theme === "exorcist"
@@ -214,7 +216,7 @@ export function WorkspaceShell({ ws, children }: WorkspaceShellProps) {
 							onClick={() => ws.setReducedMotion(!ws.reducedMotion)}
 							aria-pressed={ws.reducedMotion}
 							data-testid="reduced-motion-toggle"
-							className={`kn-btn w-full justify-start ${ws.reducedMotion ? "kn-btn-mint" : ""}`}
+							className={`kn-btn w-full ${sidebarCollapsed ? "justify-center px-0" : "justify-start"} ${ws.reducedMotion ? "kn-btn-mint" : ""}`}
 							title={tr(
 								ws.locale,
 								"Bật/tắt Tối giản hiệu ứng chuyển động & VFX",
@@ -272,10 +274,20 @@ export function WorkspaceShell({ ws, children }: WorkspaceShellProps) {
 									))}
 								</div>
 							</div>
-						) : null}
+						) : (
+							<button
+								type="button"
+								onClick={() => ws.setLocale(ws.locale === "vi" ? "en" : "vi")}
+								data-testid="locale-toggle-compact"
+								className="kn-btn kn-btn-sm justify-center font-bold"
+								title={tr(ws.locale, "Đổi ngôn ngữ", "Switch language")}
+							>
+								{ws.locale.toUpperCase()}
+							</button>
+						)}
 
 						<div
-							className="rounded-xl p-2.5 border flex items-center gap-2"
+							className={`rounded-xl p-2 border flex items-center gap-2 ${sidebarCollapsed ? "justify-center" : ""}`}
 							data-testid="privacy-shield-badge"
 							style={{
 								background: "var(--color-secondary-soft)",
