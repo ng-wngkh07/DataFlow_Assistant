@@ -425,13 +425,13 @@ html[data-theme="daylight"] {
 	color: var(--color-error-ink);
 }
 
-/* Synchronized Night-Sky + Shooting Stars + Dot-Grid Canvas */
+/* Abstract Dark Data-Viz Backdrop for Sơ đồ quy trình + Starry Shooting-Star Sky for Dragon */
 .kn-dot-canvas {
 	background-color: var(--color-dot-bg);
 	position: relative;
 }
 
-.kn-night-sky-backdrop {
+.kn-dataviz-backdrop {
 	position: absolute;
 	inset: 0;
 	pointer-events: none;
@@ -439,47 +439,75 @@ html[data-theme="daylight"] {
 	overflow: hidden;
 }
 
-.kn-night-sky-photo {
+.kn-dataviz-photo {
 	position: absolute;
 	inset: 0;
 	background-size: cover;
 	background-position: center;
 	background-repeat: no-repeat;
-	opacity: 0.66;
-	filter: saturate(0.96) contrast(1.12) brightness(1.06);
+	opacity: 0.52;
+	filter: saturate(1.06) contrast(1.08);
 }
 
-.kn-night-sky-backdrop.is-daylight .kn-night-sky-photo {
-	opacity: 0.42;
-	filter: saturate(0.92) contrast(1.1);
+.kn-dataviz-backdrop.is-daylight .kn-dataviz-photo {
+	opacity: 0.24;
+	filter: invert(0.92) hue-rotate(180deg) saturate(0.85) contrast(0.95);
 }
 
-.kn-night-sky-scrim {
+.kn-dataviz-scrim {
 	position: absolute;
 	inset: 0;
 	background:
 		radial-gradient(rgba(163, 158, 194, 0.14) 1.2px, transparent 1.2px),
 		linear-gradient(
 			180deg,
-			rgba(9, 8, 18, 0.24) 0%,
-			rgba(12, 10, 24, 0.44) 100%
+			rgba(8, 7, 16, 0.34) 0%,
+			rgba(12, 10, 24, 0.56) 100%
 		);
 	background-size:
 		24px 24px,
 		auto;
 }
 
-.kn-night-sky-backdrop.is-daylight .kn-night-sky-scrim {
+.kn-dataviz-backdrop.is-daylight .kn-dataviz-scrim {
 	background:
 		radial-gradient(rgba(124, 58, 237, 0.12) 1.2px, transparent 1.2px),
 		linear-gradient(
 			180deg,
-			rgba(220, 216, 246, 0.46) 0%,
-			rgba(236, 233, 252, 0.58) 100%
+			rgba(235, 232, 248, 0.72) 0%,
+			rgba(246, 244, 253, 0.82) 100%
 		);
 	background-size:
 		24px 24px,
 		auto;
+}
+
+/* Dark Minimal Cosmos with Sparse Subtle Stars & Prominent Meteors Behind Dragon */
+.kn-dragon-night-sky {
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+	z-index: 0;
+	overflow: hidden;
+	background:
+		radial-gradient(
+			110% 95% at 32% 45%,
+			rgba(28, 22, 56, 0.45),
+			transparent 70%
+		),
+		linear-gradient(180deg, #06050e 0%, #0a0818 60%, #0d0a1f 100%);
+}
+
+.kn-dragon-sparse-stars {
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+}
+
+.kn-sparse-star {
+	position: absolute;
+	border-radius: 999px;
+	background: #d8d5f5;
 }
 
 .kn-shooting-stars-layer {
@@ -496,10 +524,10 @@ html[data-theme="daylight"] {
 	background: linear-gradient(
 		90deg,
 		rgba(45, 212, 191, 0),
-		rgba(168, 85, 247, 0.72) 52%,
-		rgba(248, 250, 255, 0.98) 100%
+		rgba(168, 85, 247, 0.78) 48%,
+		rgba(255, 255, 255, 0.98) 100%
 	);
-	box-shadow: 0 0 10px rgba(45, 212, 191, 0.6);
+	box-shadow: 0 0 12px rgba(45, 212, 191, 0.65);
 	opacity: 0;
 	transform-origin: right center;
 	will-change: transform, opacity;
@@ -513,8 +541,8 @@ html[data-theme="daylight"] {
 	position: absolute;
 	right: -1px;
 	top: -2px;
-	width: 6px;
-	height: 6px;
+	width: 5.5px;
+	height: 5.5px;
 	border-radius: 999px;
 	background: #ffffff;
 	box-shadow:
@@ -522,37 +550,22 @@ html[data-theme="daylight"] {
 		0 0 16px #a855f7;
 }
 
-.kn-night-sky-backdrop.is-daylight .kn-shooting-star {
-	background: linear-gradient(
-		90deg,
-		rgba(124, 58, 237, 0),
-		rgba(13, 148, 136, 0.48) 55%,
-		rgba(91, 33, 182, 0.85) 100%
-	);
-	box-shadow: 0 0 6px rgba(124, 58, 237, 0.35);
-}
-
-.kn-night-sky-backdrop.is-daylight .kn-shooting-star::after {
-	background: #5b21b6;
-	box-shadow: 0 0 8px rgba(13, 148, 136, 0.65);
-}
-
 @keyframes kn-meteor-fall {
 	0% {
 		opacity: 0;
-		transform: translate3d(-140px, -100px, 0) rotate(28deg) scaleX(0.45);
+		transform: translate3d(-110px, -65px, 0) rotate(24deg) scaleX(0.45);
 	}
-	12% {
-		opacity: 0.95;
+	14% {
+		opacity: 0.98;
 	}
-	38% {
+	44% {
 		opacity: 0.92;
-		transform: translate3d(280px, 165px, 0) rotate(28deg) scaleX(1.1);
+		transform: translate3d(210px, 110px, 0) rotate(24deg) scaleX(1.1);
 	}
-	48%,
+	55%,
 	100% {
 		opacity: 0;
-		transform: translate3d(380px, 220px, 0) rotate(28deg) scaleX(0.2);
+		transform: translate3d(290px, 150px, 0) rotate(24deg) scaleX(0.2);
 	}
 }
 
@@ -720,13 +733,7 @@ html[data-theme="daylight"] {
 	position: relative;
 	border-radius: 12px;
 	border: 1px solid var(--color-border);
-	background:
-		radial-gradient(
-			110% 90% at 28% 35%,
-			var(--color-accent-soft),
-			transparent 70%
-		),
-		linear-gradient(180deg, var(--color-dot-bg), var(--color-card));
+	background: #06050e;
 	overflow: hidden;
 	min-height: 164px;
 	display: flex;
@@ -738,12 +745,13 @@ html[data-theme="daylight"] {
 	position: absolute;
 	inset: 0;
 	pointer-events: none;
+	z-index: 1;
 	background: radial-gradient(
 		circle at 28% 44%,
-		color-mix(in srgb, var(--color-secondary) 28%, transparent),
-		transparent 65%
+		rgba(45, 212, 191, 0.22),
+		transparent 62%
 	);
-	opacity: 0.45;
+	opacity: 0.22;
 	transition:
 		opacity 260ms ease,
 		transform 320ms ease;
@@ -752,22 +760,26 @@ html[data-theme="daylight"] {
 .arcane-dragon-stage.is-typing .arcane-dragon-aura,
 .arcane-dragon-stage.is-speaking .arcane-dragon-aura,
 .arcane-dragon-stage.is-thinking .arcane-dragon-aura {
-	opacity: 0.98;
-	transform: scale(1.1);
+	opacity: 0.65;
+	transform: scale(1.06);
 }
 
 .arcane-dragon-stage.is-idle .arcane-dragon-aura {
-	opacity: 0.35;
+	opacity: 0.16;
 	transform: scale(0.92);
 }
 
 .arcane-dragon-webgl {
 	width: 100%;
 	height: 144px;
+	position: relative;
+	z-index: 2;
 }
 
 .arcane-dragon-lottie,
 .arcane-dragon-svg-fallback {
+	position: relative;
+	z-index: 2;
 	width: 100%;
 	height: 128px;
 	display: flex;

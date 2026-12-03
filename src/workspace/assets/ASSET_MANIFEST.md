@@ -28,9 +28,9 @@ Cam kết Local-First: toàn bộ asset đã được tải về và đóng gói
 
 ## 2b. Ảnh nền cục bộ (`src/workspace/assets/backgrounds/`)
 
-| ID          | Định dạng | Vai trò UI                           | Nguồn gốc                                                                                            | Giấy phép    | Đường dẫn cục bộ                                        |
-| :---------- | :-------- | :----------------------------------- | :--------------------------------------------------------------------------------------------------- | :----------- | :------------------------------------------------------ |
-| `night-sky` | JPEG      | Nền bầu trời đêm cho Sơ đồ quy trình | `https://commons.wikimedia.org/wiki/File:M45-Les_Pl%C3%A9iades_Hamois_le_28-12-2024-Luc_Viatour.jpg` | CC BY-SA 4.0 | `src/workspace/assets/backgrounds/arcane-night-sky.jpg` |
+| ID         | Định dạng | Vai trò UI                                       | Nguồn gốc                                                      | Giấy phép        | Đường dẫn cục bộ                                     |
+| :--------- | :-------- | :----------------------------------------------- | :------------------------------------------------------------- | :--------------- | :--------------------------------------------------- |
+| `data-viz` | JPEG      | Nền trừu tượng dark data-viz cho Sơ đồ quy trình | `https://images.unsplash.com/photo-1639322537228-f710d846310a` | Unsplash License | `src/workspace/assets/backgrounds/dark-data-viz.jpg` |
 
 ## 3. SVG Icons (`src/workspace/assets/icons/`)
 
