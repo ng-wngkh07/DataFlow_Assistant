@@ -100,6 +100,9 @@ export function App() {
 	const [verifyTab, setVerifyTab] = useState<ResultTab>("audit");
 
 	const clientRef = useRef<DataFlowWorkerClient | null>(null);
+	const rawPageRequest = useRef(0);
+	const policyRevision = useRef(0);
+	const policyRefresh = useRef(Promise.resolve());
 	const recipeStoreRef = useRef(createRecipeStore());
 	const objectUrlsRef = useRef<string[]>([]);
 
@@ -211,8 +214,10 @@ export function App() {
 		async (page: number, filterRids?: number[]) => {
 			const client = clientRef.current;
 			if (!client) return;
+			const request = ++rawPageRequest.current;
+			setRawRows([]);
 			const res = await client.getRawPage(page * 50, 50, filterRids);
-			if (res) {
+			if (res && request === rawPageRequest.current) {
 				setRawRows(res.rows);
 				setRawTotal(res.total);
 				setRawPage(page);
@@ -220,6 +225,11 @@ export function App() {
 		},
 		[],
 	);
+
+	const loadSourceRows = useCallback(async (ids: number[]) => {
+		const page = await clientRef.current?.getRawPage(0, ids.length, ids);
+		return page?.rows ?? [];
+	}, []);
 
 	const loadOutlierForColumn = useCallback(
 		async (
@@ -278,6 +288,8 @@ export function App() {
 			setBusy(true);
 			setActiveFault(null);
 			setNeedsInput(null);
+			rawPageRequest.current++;
+			policyRevision.current++;
 			setRawFilterRids(undefined);
 			setActiveFilterLabel(null);
 			setStatusMessage(
@@ -427,18 +439,39 @@ export function App() {
 		void runImport({ format, file });
 	};
 
-	const handlePolicyChange = async (nextPolicy: PolicySnapshot) => {
+	const handlePolicyChange = (nextPolicy: PolicySnapshot) => {
+		const revision = ++policyRevision.current;
 		setPolicy(nextPolicy);
-		await invalidateDraftOnWorker();
-		if (clientRef.current && descriptor) {
-			const profRes = await clientRef.current.send("PROFILE", {
-				policy: nextPolicy,
+		const invalidated = invalidateDraftOnWorker();
+		policyRefresh.current = policyRefresh.current
+			.then(async () => {
+				await invalidated;
+				const client = clientRef.current;
+				if (!client || !descriptor || revision !== policyRevision.current)
+					return;
+				const response = await client.send("PROFILE", { policy: nextPolicy });
+				if (revision !== policyRevision.current) return;
+				if (response.status !== "OK") {
+					setActiveFault(response.error ?? null);
+					return;
+				}
+				setActiveFault(null);
+				setProfile(response.data as ProfileReport);
+				if (rawFilterRids) {
+					setRawFilterRids(undefined);
+					setActiveFilterLabel(null);
+					await loadRawPage(0);
+				}
+			})
+			.catch((error) => {
+				if (revision === policyRevision.current)
+					setStatusMessage(String(error));
 			});
-			if (profRes.status === "OK") setProfile(profRes.data as ProfileReport);
-		}
 	};
 
 	const handleReset = async () => {
+		policyRevision.current++;
+		rawPageRequest.current++;
 		aiSession.current += 1;
 		setAiConsent(null);
 		setAiSuggestion(null);
@@ -1389,6 +1422,7 @@ export function App() {
 
 				{stage === "plan" && (
 					<PlanStage
+						loadSourceRows={loadSourceRows}
 						locale={locale}
 						initialPrompt={welcomeGoal}
 						leftTab={planTab}
@@ -1489,6 +1523,7 @@ export function App() {
 
 				{stage === "verify" && (
 					<ResultsStage
+						loadSourceRows={loadSourceRows}
 						locale={locale}
 						verifiedManifest={verifiedManifest}
 						verifyTab={verifyTab}

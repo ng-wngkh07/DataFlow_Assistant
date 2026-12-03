@@ -10,6 +10,7 @@ import {
 	type Fault,
 	type SnapshotTable,
 } from "../domain/index.ts";
+import { binaryInputFault } from "./binary-input.ts";
 import { inferColumnRoleAndType, inferTableContext } from "./csv.ts";
 
 export interface JsonImportOptions {
@@ -482,6 +483,9 @@ export function importJsonBytes(
 			}),
 		};
 	}
+
+	const binaryFault = binaryInputFault(bytes);
+	if (binaryFault) return { kind: "error", fault: binaryFault };
 
 	let decodeSlice = bytes;
 	if (

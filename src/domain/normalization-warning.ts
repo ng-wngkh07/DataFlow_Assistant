@@ -4,6 +4,7 @@ export function normalizationCollisionWarning(
 	stepId: string,
 	columnId: string,
 	mergedGroups: number,
+	affectedRids?: number[],
 ): DiagnosticRecord {
 	return {
 		id: `step-${stepId}-txt09`,
@@ -15,6 +16,7 @@ export function normalizationCollisionWarning(
 		scope: `column:${columnId}`,
 		columnId,
 		count: mergedGroups,
+		...(affectedRids && { affectedRids }),
 		messageKey: "diag.txt09.collision",
 		safeArgs: { mergedGroups },
 	};
@@ -25,6 +27,7 @@ export function textRuleWarning(
 	stepId: string,
 	count: number,
 	denominator: number,
+	affectedRids?: number[],
 ): DiagnosticRecord {
 	return {
 		family,
@@ -39,6 +42,7 @@ export function textRuleWarning(
 		scope: `step:${stepId}`,
 		count,
 		denominator,
+		...(affectedRids && { affectedRids }),
 		messageKey: `diag.${family.toLowerCase()}`,
 		safeArgs: { count },
 	};
@@ -49,6 +53,7 @@ export function profileDecision(
 	scope: string,
 	reason: string,
 	count: number,
+	affectedRids?: number[],
 ): DiagnosticRecord {
 	return {
 		id: `${family}-${scope}`,
@@ -59,6 +64,7 @@ export function profileDecision(
 		severity: "info",
 		scope,
 		count,
+		...(affectedRids && { affectedRids }),
 		messageKey: `diag.${family.toLowerCase()}`,
 		safeArgs: { count },
 	};
@@ -68,6 +74,7 @@ export function dimensionWarning(
 	stepId: string,
 	kind: "currency" | "unit",
 	count: number,
+	affectedRids?: number[],
 ): DiagnosticRecord {
 	const family = kind === "currency" ? "NUM05" : "NUM06";
 	return {
@@ -79,6 +86,7 @@ export function dimensionWarning(
 		severity: "warning",
 		scope: `step:${stepId}`,
 		count,
+		...(affectedRids && { affectedRids }),
 		messageKey: `diag.${family.toLowerCase()}`,
 		safeArgs: { count },
 	};

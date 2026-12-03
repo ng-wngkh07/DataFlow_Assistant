@@ -1,4 +1,4 @@
-import { MODEL_ROUTING_POLICY, SUGGEST_CHANGE_STRUCTURED_JSON_SCHEMA, PLAN_STRUCTURED_JSON_SCHEMA, SUGGEST_OUTLIER_STRUCTURED_JSON_SCHEMA } from "../src/edge/gateway.ts";
+import { ProviderRateLimitError, MODEL_ROUTING_POLICY, SUGGEST_CHANGE_STRUCTURED_JSON_SCHEMA, PLAN_STRUCTURED_JSON_SCHEMA, SUGGEST_OUTLIER_STRUCTURED_JSON_SCHEMA } from "../src/edge/gateway.ts";
 
 export function createGeminiProvider(key, send = fetch) {
 	if (!key) return undefined;
@@ -15,6 +15,7 @@ export function createGeminiProvider(key, send = fetch) {
 				generationConfig: { responseMimeType: "application/json", responseJsonSchema: schema, maxOutputTokens: 2048 },
 			}),
 		});
+		if (response.status === 429) throw new ProviderRateLimitError("Provider rate limited");
 		if (!response.ok) throw new Error("Provider unavailable");
 		const body = await response.json();
 		const raw = JSON.parse(body.candidates?.[0]?.content?.parts?.map(part => part.text ?? "").join("") ?? "");

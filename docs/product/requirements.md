@@ -10,7 +10,7 @@
 |---|---|
 | DF-R01 | App mở qua HTTPS. Sau khởi tạo, toàn bộ đường import tới export hoạt động trong trình duyệt khi ngắt mạng. File và bản ghi nguồn giữ tại máy. |
 | DF-R02 | Bốn cổng nhập kiểm định dạng/ngân sách, bảng có dữ liệu, schema và kiểu/vai trò. Với lựa chọn mơ hồ, trả ngữ cảnh và điều kiện tiếp tục. |
-| DF-R03 | Giữ snapshot bất biến, định danh dòng/cột, biểu diễn nguồn, chẩn đoán có locator và mẫu số. Hồ sơ ghi phần đã kiểm, chưa kiểm, loại theo chính sách. |
+| DF-R03 | Giữ snapshot bất biến, định danh dòng/cột, biểu diễn nguồn, chẩn đoán có locator và mẫu số. Hồ sơ ghi phần đã kiểm, chưa kiểm, loại theo chính sách. Người dùng xác nhận cột bắt buộc và kiểu đích theo cột. Xem trước và nhật ký hiển thị mã chẩn đoán theo bước cùng dòng nguồn liên quan, kể cả dòng đã lọc khỏi kết quả. |
 | DF-R04 | Cho tạo và chỉnh draft, xem tác động, chọn cách xử lý mơ hồ và duyệt một plan cụ thể. Thu hồi grant khi dữ liệu, plan hoặc policy liên quan đổi. |
 | DF-R05 | Chạy đúng chín thao tác nghiệp vụ được đăng ký, trong đó `load_data` là IMPORT. Quyền đọc/ghi, tập dòng, kiểu, thứ tự và schema của mỗi variant phải rõ. |
 | DF-R06 | Kiểm chứng độc lập theo bước và lần đọc lại cuối. Chỉ run đã kiểm chứng có quyền xuất. Trạng thái kiểm chứng thực thi và chẩn đoán chất lượng hiển thị riêng. |

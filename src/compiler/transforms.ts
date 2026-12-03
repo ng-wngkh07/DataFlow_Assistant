@@ -46,6 +46,10 @@ export interface StepExecutionResult {
 	effect: StepEffectSummary;
 }
 
+function sampleRid(sample: number[], rid: number): void {
+	if (sample.length < 500) sample.push(rid);
+}
+
 function cloneRow(row: CanonicalRow): CanonicalRow {
 	const cells: Record<string, CanonicalCell> = {};
 	for (const [k, v] of Object.entries(row.cells)) {
@@ -525,6 +529,8 @@ export function executePlanStep(
 		const seen = new Set<string>();
 		const keptRows: CanonicalRow[] = [];
 		let incompleteKeyRows = 0;
+		const incompleteRids: number[] = [];
+		const duplicateRids: number[] = [];
 
 		for (const row of state.rows) {
 			if (step.mode === "key") {
@@ -534,6 +540,7 @@ export function executePlanStep(
 				if (hasMissingKey) {
 					// incompleteKey = 'keep' per requirements & DQ05
 					incompleteKeyRows += 1;
+					sampleRid(incompleteRids, row.rid);
 					keptRows.push(cloneRow(row));
 					continue;
 				}
@@ -542,6 +549,7 @@ export function executePlanStep(
 				.map((cid) => canonicalCellKey(row.cells[cid]))
 				.join("\u001f");
 			if (seen.has(tupleKey)) {
+				sampleRid(duplicateRids, row.rid);
 				continue;
 			}
 			seen.add(tupleKey);
@@ -555,6 +563,7 @@ export function executePlanStep(
 					step.id,
 					inputRowCount - keptRows.length,
 					inputRowCount - incompleteKeyRows,
+					duplicateRids,
 				),
 			);
 		if (incompleteKeyRows > 0) {
@@ -567,6 +576,7 @@ export function executePlanStep(
 				severity: "info",
 				scope: `step:${step.id}`,
 				count: incompleteKeyRows,
+				affectedRids: incompleteRids,
 				denominator: inputRowCount,
 				messageKey: "diag.txt06.incomplete_key",
 				safeArgs: { count: incompleteKeyRows },
@@ -596,6 +606,7 @@ export function executePlanStep(
 
 	if (step.op === "trim_and_case") {
 		let casingChanges = 0;
+		const casingRids: number[] = [];
 		const nextRows = state.rows.map(cloneRow);
 		for (const row of nextRows) {
 			const cell = row.cells[step.columnId];
@@ -609,7 +620,10 @@ export function executePlanStep(
 			else if (step.casing === "upper")
 				val = val.toLocaleUpperCase(step.locale);
 			else if (step.casing === "title") val = toTitleCase(val, step.locale);
-			if (val !== beforeCase) casingChanges++;
+			if (val !== beforeCase) {
+				casingChanges++;
+				sampleRid(casingRids, row.rid);
+			}
 			if (step.nfc) val = val.normalize("NFC");
 
 			if (val !== cell.value) {
@@ -620,21 +634,38 @@ export function executePlanStep(
 
 		if (casingChanges)
 			warnings.push(
-				textRuleWarning("TXT03", step.id, casingChanges, inputRowCount),
+				textRuleWarning(
+					"TXT03",
+					step.id,
+					casingChanges,
+					inputRowCount,
+					casingRids,
+				),
 			);
 		// Detect TXT09 key collision created after normalization
-		const oldDistinct = new Set(
-			state.rows.map((r) => canonicalCellKey(r.cells[step.columnId])),
-		).size;
-		const newDistinct = new Set(
-			nextRows.map((r) => canonicalCellKey(r.cells[step.columnId])),
-		).size;
-		if (newDistinct < oldDistinct) {
+		const originalKeys = new Set<string>();
+		const firstOriginalByKey = new Map<string, string>();
+		const collisions = new Set<string>();
+		for (const [index, row] of nextRows.entries()) {
+			const before = canonicalCellKey(state.rows[index]?.cells[step.columnId]);
+			const after = canonicalCellKey(row.cells[step.columnId]);
+			originalKeys.add(before);
+			if (!firstOriginalByKey.has(after)) firstOriginalByKey.set(after, before);
+			else if (firstOriginalByKey.get(after) !== before) collisions.add(after);
+		}
+		if (collisions.size) {
+			const affectedRids: number[] = [];
+			for (const row of nextRows) {
+				if (collisions.has(canonicalCellKey(row.cells[step.columnId])))
+					affectedRids.push(row.rid);
+				if (affectedRids.length === 500) break;
+			}
 			warnings.push(
 				normalizationCollisionWarning(
 					step.id,
 					step.columnId,
-					oldDistinct - newDistinct,
+					originalKeys.size - firstOriginalByKey.size,
+					affectedRids,
 				),
 			);
 		}
@@ -685,6 +716,7 @@ export function executePlanStep(
 					scope: `column:${step.columnId}`,
 					columnId: step.columnId,
 					count: 0,
+					affectedRids: state.rows.slice(0, 500).map((row) => row.rid),
 					messageKey: "diag.sch07.no_stat",
 					safeArgs: { columnId: step.columnId },
 				});
@@ -762,6 +794,7 @@ export function executePlanStep(
 					scope: `cell:${step.columnId}:${row.rid}`,
 					columnId: step.columnId,
 					rid: row.rid,
+					affectedRids: [row.rid],
 					locator: row.locator,
 					count: 1,
 					messageKey: `diag.${parsed.family.toLowerCase()}.invalid_date`,
@@ -827,6 +860,7 @@ export function executePlanStep(
 					scope: `cell:${step.columnId}:${row.rid}`,
 					columnId: step.columnId,
 					rid: row.rid,
+					affectedRids: [row.rid],
 					locator: row.locator,
 					count: 1,
 					messageKey: "diag.num02.currency",
@@ -872,7 +906,13 @@ export function executePlanStep(
 
 		if (inputRowCount > 0 && keptRows.length === 0)
 			warnings.push(
-				profileDecision("SCH08", "step:" + step.id, "no_retained_rows", 0),
+				profileDecision(
+					"SCH08",
+					`step:${step.id}`,
+					"no_retained_rows",
+					0,
+					state.rows.slice(0, 500).map((row) => row.rid),
+				),
 			);
 		return {
 			nextState: {
@@ -941,6 +981,7 @@ export function executePlanStep(
 						scope: `cell:${step.targetColumnId}:${row.rid}`,
 						columnId: step.targetColumnId,
 						rid: row.rid,
+						affectedRids: [row.rid],
 						locator: row.locator,
 						count: 1,
 						messageKey: "diag.fx06.eval_error",
@@ -985,7 +1026,11 @@ export function executePlanStep(
 				);
 				if (warning) {
 					flaggedCellCount++;
-					warnings.push({ ...warning, locator: row.locator });
+					warnings.push({
+						...warning,
+						locator: row.locator,
+						affectedRids: [row.rid],
+					});
 				}
 				continue;
 			}
@@ -1007,6 +1052,7 @@ export function executePlanStep(
 					scope: `cell:${step.targetColumnId}:${row.rid}`,
 					columnId: step.targetColumnId,
 					rid: row.rid,
+					affectedRids: [row.rid],
 					locator: row.locator,
 					count: 1,
 					messageKey: "diag.fx07.mismatch",
@@ -1100,6 +1146,7 @@ export function executePlanStep(
 					scope: `cell:${step.sourceColumnId}:${row.rid}`,
 					columnId: step.sourceColumnId,
 					rid: row.rid,
+					affectedRids: [row.rid],
 					locator: row.locator,
 					count: 1,
 					messageKey: "diag.txt10.unmatched",
@@ -1173,6 +1220,7 @@ export function executePlanStep(
 
 	const dimensionId = step.dimension?.columnId;
 	let blockedGroups = 0;
+	const blockedRids: number[] = [];
 	for (const [, grp] of sortedEntries) {
 		let metricValue: number | null = null;
 		if (
@@ -1188,6 +1236,10 @@ export function executePlanStep(
 			)
 		) {
 			blockedGroups++;
+			for (const row of grp.rows) {
+				if (blockedRids.length === 500) break;
+				blockedRids.push(row.rid);
+			}
 		} else if (step.aggregation === "count_rows") {
 			metricValue = grp.rows.length;
 		} else if (step.measureColumnId) {
@@ -1219,7 +1271,12 @@ export function executePlanStep(
 
 	if (blockedGroups && step.dimension)
 		warnings.push(
-			dimensionWarning(step.id, step.dimension.kind, blockedGroups),
+			dimensionWarning(
+				step.id,
+				step.dimension.kind,
+				blockedGroups,
+				blockedRids,
+			),
 		);
 
 	return {

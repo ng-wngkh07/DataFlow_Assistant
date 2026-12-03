@@ -316,6 +316,7 @@ export function auditSheetFormulas(
 	formulas: readonly FormulaCellMetadata[],
 	rawCellMap: ReadonlyMap<string, CanonicalCell>,
 	options?: {
+		ridBySheetRow?: ReadonlyMap<number, number>;
 		tolerance?: number;
 		hasComparisonPolicy?: boolean;
 		cleanedCellMap?: ReadonlyMap<string, CanonicalCell>;
@@ -704,6 +705,15 @@ export function auditSheetFormulas(
 				if (cleanRes.ok) {
 					expectedAfterClean = cleanRes.value;
 				}
+			}
+		}
+
+		const sheetRow = parseA1(addr)?.row;
+		const rid = sheetRow && options?.ridBySheetRow?.get(sheetRow);
+		if (rid !== undefined) {
+			for (const diag of diagnostics) {
+				diag.rid = rid;
+				diag.affectedRids = [rid];
 			}
 		}
 

@@ -155,6 +155,22 @@ export type AiGatewayHttpResult = {
 	providerAttempts: number;
 };
 
+export class ProviderRateLimitError extends Error {}
+
+function upstreamRateLimitResult(attempts: number): AiGatewayHttpResult {
+	return {
+		status: 503,
+		body: {
+			code: "AI_UNAVAILABLE",
+			subcode: "UPSTREAM_429",
+			retryable: false,
+			providerAttempts: attempts,
+		},
+		gatewayCalls: 1,
+		providerAttempts: attempts,
+	};
+}
+
 export interface EdgeProviderAdapter {
 	name: string;
 	callPlan(req: AiPlanRequest, signal: AbortSignal): Promise<unknown>;
@@ -167,6 +183,7 @@ export const AI_GATEWAY_LIMITS = {
 	perDayLimit: 30,
 	primaryTimeoutMs: 5_500,
 	fallbackTimeoutMs: 4_500,
+	minFallbackRemainingMs: 2_500,
 	clientTotalDeadlineMs: 12_000,
 	cacheTtlMs: 24 * 60 * 60 * 1000, // 24 hours per interfaces.md §2
 	maxCacheEntries: 256,
@@ -325,10 +342,23 @@ export class AiGatewayService {
 		});
 	}
 
+	private pruneExpiredRateKeys(
+		window: Map<string, number[]>,
+		cutoffMs: number,
+	): void {
+		// Accepted requests move their keys to the end, ordered by last use.
+		for (const [key, events] of window) {
+			if ((events.at(-1) ?? -Infinity) > cutoffMs) break;
+			window.delete(key);
+		}
+	}
+
 	private checkRateLimit(
 		clientKey: string,
 	): { allowed: true } | { allowed: false; retryAfterSec: number } {
 		const nowMs = this.now();
+		this.pruneExpiredRateKeys(this.minuteWindow, nowMs - 60_000);
+		this.pruneExpiredRateKeys(this.dayWindow, nowMs - 86_400_000);
 		const minEvents = (this.minuteWindow.get(clientKey) ?? []).filter(
 			(ts) => nowMs - ts < 60_000,
 		);
@@ -350,6 +380,8 @@ export class AiGatewayService {
 		}
 		minEvents.push(nowMs);
 		dayEvents.push(nowMs);
+		this.minuteWindow.delete(clientKey);
+		this.dayWindow.delete(clientKey);
 		this.minuteWindow.set(clientKey, minEvents);
 		this.dayWindow.set(clientKey, dayEvents);
 		return { allowed: true };
@@ -539,6 +571,11 @@ export class AiGatewayService {
 			const elapsed = this.now() - startMs;
 			const remaining = this.totalDeadlineMs - elapsed;
 			if (remaining <= 0) return null;
+			if (
+				origin === "fallback" &&
+				remaining < AI_GATEWAY_LIMITS.minFallbackRemainingMs
+			)
+				return null;
 			attempts += 1;
 			try {
 				const raw = await this.runWithTimeout(
@@ -566,7 +603,9 @@ export class AiGatewayService {
 					gatewayCalls: 1,
 					providerAttempts: attempts,
 				};
-			} catch {
+			} catch (error) {
+				if (error instanceof ProviderRateLimitError)
+					return upstreamRateLimitResult(attempts);
 				return null;
 			}
 		};
@@ -614,6 +653,11 @@ export class AiGatewayService {
 			const elapsed = this.now() - startMs;
 			const remaining = this.totalDeadlineMs - elapsed;
 			if (remaining <= 0) return null;
+			if (
+				origin === "fallback" &&
+				remaining < AI_GATEWAY_LIMITS.minFallbackRemainingMs
+			)
+				return null;
 			attempts += 1;
 			try {
 				const raw = await this.runWithTimeout(
@@ -649,7 +693,9 @@ export class AiGatewayService {
 					gatewayCalls: 1,
 					providerAttempts: attempts,
 				};
-			} catch {
+			} catch (error) {
+				if (error instanceof ProviderRateLimitError)
+					return upstreamRateLimitResult(attempts);
 				return null;
 			}
 		};

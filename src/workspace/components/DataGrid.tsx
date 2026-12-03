@@ -61,7 +61,7 @@ const COLUMN_ACTIONS: {
 	{ action: "rename", vi: "Đổi tên cột", en: "Rename Column" },
 ];
 
-function formatLocator(loc: PreviewRowSample["locator"]): string {
+export function formatLocator(loc: PreviewRowSample["locator"]): string {
 	if (loc.kind === "csv") return `L${loc.startLine}`;
 	if (loc.kind === "xlsx") return loc.address;
 	return loc.pointer;

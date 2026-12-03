@@ -1,4 +1,5 @@
 import * as duckdb from "@duckdb/duckdb-wasm";
+import { binaryInputFault } from "../adapters/binary-input.ts";
 import { inferColumnRoleAndType, inferTableContext } from "../adapters/csv.ts";
 import {
 	parseCurrencyText,
@@ -53,6 +54,7 @@ import {
 } from "../views/export-csv.ts";
 import { collectColumnRules, columnRules } from "./columnar-diagnostics.ts";
 import { oversizedQuotedCsv } from "./csv-size-preflight.ts";
+import { indexCsvSourceLines } from "./csv-source-lines.ts";
 import {
 	createLocalDuckDbRuntime,
 	type DuckDbRuntime,
@@ -103,6 +105,36 @@ function quoteLiteral(val: string): string {
 	return `'${val.replace(/'/g, "''")}'`;
 }
 
+// All queries supplied here select original _rid values, including rows removed by a step.
+async function sourceRows(rt: DuckDbRuntime, selectRids: string) {
+	const rows = await rt.conn.query(
+		`SELECT _rid FROM (${selectRids}) evidence ORDER BY _rid LIMIT 500`,
+	);
+	const affectedRids = Array.from(rows, (row) => Number(row._rid));
+	return { rid: affectedRids[0], affectedRids };
+}
+
+function collectRowWarning(
+	warnings: DiagnosticRecord[],
+	warning: DiagnosticRecord,
+	rid: number,
+) {
+	const existing = warnings.find(
+		(w) => w.family === warning.family && w.reason === warning.reason,
+	);
+	if (existing) {
+		existing.count++;
+		if (existing.affectedRids && existing.affectedRids.length < 500)
+			existing.affectedRids.push(rid);
+	} else {
+		warnings.push({
+			...warning,
+			scope: `column:${warning.columnId}`,
+			affectedRids: [rid],
+		});
+	}
+}
+
 /**
  * Vectorized DuckDB-WASM Columnar Streaming Engine for large CSV files (up to 200 MiB / 2M rows).
  * Uses zero-copy BROWSER_FILEREADER handles so 200 MiB files never bloat V8 JS heap.
@@ -110,6 +142,8 @@ function quoteLiteral(val: string): string {
 export class DuckDbColumnarSession {
 	private runtime: DuckDbRuntime | null = null;
 	private descriptor: SnapshotDescriptor | null = null;
+	private sourceLines: Awaited<ReturnType<typeof indexCsvSourceLines>> | null =
+		null;
 	private registeredFileName: string | null = null;
 	private importDiagnostics: DiagnosticRecord[] = [];
 
@@ -138,6 +172,7 @@ export class DuckDbColumnarSession {
 			}
 		}
 		this.descriptor = null;
+		this.sourceLines = null;
 		this.importDiagnostics = [];
 		this.registeredFileName = null;
 	}
@@ -186,6 +221,11 @@ export class DuckDbColumnarSession {
 				}),
 			};
 		}
+
+		const binaryFault = binaryInputFault(
+			new Uint8Array(await file.slice(0, 8).arrayBuffer()),
+		);
+		if (binaryFault) return { kind: "error", fault: binaryFault };
 
 		const oversize = await oversizedQuotedCsv(
 			file,
@@ -418,6 +458,23 @@ export class DuckDbColumnarSession {
 				`${file.name}:${file.size}:${file.lastModified}:${settingsDigest}`,
 			);
 
+			const sniff = await rt.conn.query(
+				`SELECT Delimiter, Quote, Escape, Comment, SkipRows FROM sniff_csv(${quoteLiteral(vfile)}${delimClause}${headerClause}${skipClause})`,
+			);
+			const dialect = sniff.toArray()[0];
+			this.sourceLines = await indexCsvSourceLines(
+				file,
+				{
+					Delimiter: dialect.Delimiter,
+					Quote: dialect.Quote,
+					Escape: dialect.Escape,
+					Comment: dialect.Comment,
+					SkipRows: Number(dialect.SkipRows),
+				},
+				options.hasHeader !== false,
+				columns.length,
+				rowCount,
+			);
 			this.descriptor = {
 				workspaceKey: {
 					generation: workspace.generation,
@@ -539,9 +596,10 @@ export class DuckDbColumnarSession {
 				.map(
 					(rule) =>
 						`count(*) FILTER (WHERE NOT ${missing} AND (${rule.predicate})) AS "${rule.family}",
-				 min(_rid) FILTER (WHERE NOT ${missing} AND (${rule.predicate})) AS "${rule.family}_rid"`,
+				 min(_rid, 500) FILTER (WHERE NOT ${missing} AND (${rule.predicate})) AS "${rule.family}_rids"`,
 				)
 				.join(", ");
+			const leadingZero = `regexp_matches(COALESCE(${cid}, ''), '^0[0-9]+$')`;
 			const finite = `try_cast(${cid} AS DOUBLE)`;
 			const outlierMetrics =
 				col.inferredType === "integer" || col.inferredType === "decimal"
@@ -558,7 +616,7 @@ export class DuckDbColumnarSession {
         SELECT
           COUNT(*) FILTER (WHERE ${missing})::BIGINT AS missing_cnt,
           COUNT(DISTINCT ${cid}) FILTER (WHERE NOT ${missing})::BIGINT AS distinct_cnt,
-          COUNT(*) FILTER (WHERE regexp_matches(COALESCE(${cid}, ''), '^0[0-9]+$'))::BIGINT AS lz_cnt,
+          COUNT(*) FILTER (WHERE ${leadingZero})::BIGINT AS lz_cnt,
           COUNT(*) FILTER (WHERE ${cid} IS NOT NULL AND ${cid} <> TRIM(${cid}))::BIGINT AS ws_cnt,
           MIN(${cid}) AS min_v,
           MAX(${cid}) AS max_v,
@@ -599,7 +657,7 @@ export class DuckDbColumnarSession {
 						upper = q3 + 1.5 * iqr;
 					if (Number(stats.lo) < lower || Number(stats.hi) > upper) {
 						const q =
-							await rt.conn.query(`SELECT count(*) AS n, min(_rid) AS rid FROM ${tableName}
+							await rt.conn.query(`SELECT count(*) AS n, min(_rid, 500) AS rids FROM ${tableName}
 							WHERE isfinite(${finite}) AND (${finite} < cast('${lower}' AS DOUBLE) OR ${finite} > cast('${upper}' AS DOUBLE))`);
 						const v = q.toArray()[0]?.toJSON();
 						if (v && Number(v.n) > 0)
@@ -612,7 +670,8 @@ export class DuckDbColumnarSession {
 								severity: "warning",
 								messageKey: "diag.num09.outliers",
 								count: Number(v.n),
-								rid: Number(v.rid),
+								affectedRids: Array.from(v.rids, Number),
+								rid: Number(v.rids.get(0)),
 								denominator: n,
 								safeArgs: { columnId: col.columnId, count: Number(v.n), upper },
 								suggestedOp: "filter_rows",
@@ -621,34 +680,37 @@ export class DuckDbColumnarSession {
 				}
 			}
 			if (date) {
-				// Classify each distinct spelling once, retaining exact frequencies and first source row.
 				const result =
-					await rt.conn.query(`SELECT trim(${cid}) AS v, count(*) AS n, min(_rid) AS rid FROM ${tableName}
-					WHERE regexp_full_match(trim(${cid}), '[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{1,2}[-/][0-9]{1,2}[-/][0-9]{4}') GROUP BY v`);
+					await rt.conn.send(`SELECT _rid, trim(${cid}) AS v FROM ${tableName}
+					WHERE regexp_full_match(trim(${cid}), '[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{1,2}[-/][0-9]{1,2}[-/][0-9]{4}') ORDER BY _rid`);
 				const counts = {
 					dmy_only: 0,
 					mdy_only: 0,
 					ambiguous: 0,
 					invalid_calendar: 0,
 				};
-				const first = {
-					dmy_only: Infinity,
-					mdy_only: Infinity,
-					ambiguous: Infinity,
-					invalid_calendar: Infinity,
+				const rows: Record<keyof typeof counts, number[]> = {
+					dmy_only: [],
+					mdy_only: [],
+					ambiguous: [],
+					invalid_calendar: [],
 				};
-				for (const entry of result) {
-					const kind = classifyDateString(String(entry.v));
-					if (kind === "unsupported" || kind === "iso_valid") continue;
-					counts[kind] += Number(entry.n);
-					first[kind] = Math.min(first[kind], Number(entry.rid));
+				for await (const batch of result) {
+					for (const row of batch) {
+						const kind = classifyDateString(String(row.v));
+						if (kind === "unsupported" || kind === "iso_valid") continue;
+						counts[kind]++;
+						if (rows[kind].length < 500) rows[kind].push(Number(row._rid));
+					}
 				}
 				const mixed = counts.dmy_only > 0 && counts.mdy_only > 0;
 				const dateRules = [
 					{
 						family: "DAT04",
 						count: mixed ? counts.dmy_only + counts.mdy_only : 0,
-						rid: Math.min(first.dmy_only, first.mdy_only),
+						affectedRids: [...rows.dmy_only, ...rows.mdy_only]
+							.sort((a, b) => a - b)
+							.slice(0, 500),
 						reason: "mixed_dmy_and_mdy_conventions",
 						status: "NEEDS_DECISION",
 						severity: "error",
@@ -657,7 +719,7 @@ export class DuckDbColumnarSession {
 					{
 						family: "DAT03",
 						count: mixed ? 0 : counts.ambiguous,
-						rid: first.ambiguous,
+						affectedRids: rows.ambiguous,
 						reason: "ambiguous_dmy_mdy",
 						status: "NEEDS_DECISION",
 						severity: "warning",
@@ -666,7 +728,7 @@ export class DuckDbColumnarSession {
 					{
 						family: "DAT02",
 						count: counts.invalid_calendar,
-						rid: first.invalid_calendar,
+						affectedRids: rows.invalid_calendar,
 						reason: "invalid_calendar_date",
 						status: "VIOLATION",
 						severity: "error",
@@ -677,6 +739,7 @@ export class DuckDbColumnarSession {
 					if (rule.count > 0)
 						diagnostics.push({
 							...rule,
+							rid: rule.affectedRids[0],
 							id: `col-${rule.family}-${col.columnId}`,
 							ruleVersion: 1,
 							scope: `column:${col.columnId}`,
@@ -717,6 +780,10 @@ export class DuckDbColumnarSession {
 					scope: `column:${col.columnId}`,
 					columnId: col.columnId,
 					count: missingCount,
+					...(await sourceRows(
+						rt,
+						`SELECT _rid FROM ${tableName} WHERE ${missing}`,
+					)),
 					denominator: totalRows,
 					messageKey: required ? "diag.sch05.required" : "diag.sch03.missing",
 					safeArgs: { columnId: col.columnId, count: missingCount },
@@ -734,6 +801,10 @@ export class DuckDbColumnarSession {
 					scope: `column:${col.columnId}`,
 					columnId: col.columnId,
 					count: wsCount,
+					...(await sourceRows(
+						rt,
+						`SELECT _rid FROM ${tableName} WHERE ${cid} <> TRIM(${cid})`,
+					)),
 					denominator: totalRows,
 					messageKey: "diag.txt01.whitespace",
 					safeArgs: { columnId: col.columnId, count: wsCount },
@@ -759,6 +830,10 @@ export class DuckDbColumnarSession {
 						"identifier_leading_zero",
 						leadingZeroCount,
 					),
+					...(await sourceRows(
+						rt,
+						`SELECT _rid FROM ${tableName} WHERE ${leadingZero}`,
+					)),
 					columnId: col.columnId,
 				});
 			if (
@@ -807,6 +882,10 @@ export class DuckDbColumnarSession {
 		if (distinctRows < totalRows) {
 			diagnostics.push({
 				id: "col-txt07-wholerow",
+				...(await sourceRows(
+					rt,
+					`SELECT _rid FROM ${tableName} QUALIFY row_number() OVER (PARTITION BY ${colList} ORDER BY _rid) > 1`,
+				)),
 				family: "TXT07",
 				reason: "exact_duplicate_rows",
 				ruleVersion: 1,
@@ -966,6 +1045,16 @@ export class DuckDbColumnarSession {
 		};
 	}
 
+	private csvLocator(rid: number) {
+		const startLine = this.sourceLines?.starts[rid - 1];
+		if (!startLine || !this.sourceLines) throw new Error("unknown_source_row");
+		return {
+			kind: "csv" as const,
+			record: this.sourceLines.firstRecord + rid - 1,
+			startLine,
+		};
+	}
+
 	async getPagedRawRows(
 		offset: number,
 		limit: number,
@@ -1019,7 +1108,7 @@ export class DuckDbColumnarSession {
 			}
 			return {
 				rid,
-				locator: { kind: "csv", record: rid + 1, startLine: rid + 1 },
+				locator: this.csvLocator(rid),
 				values,
 				tags,
 				diffs: {},
@@ -1066,7 +1155,7 @@ export class DuckDbColumnarSession {
 			}
 			return {
 				rid,
-				locator: { kind: "csv", record: rid + 1, startLine: rid + 1 },
+				locator: this.csvLocator(rid),
 				values,
 				tags,
 				diffs: {},
@@ -1304,19 +1393,32 @@ export class DuckDbColumnarSession {
 				const counts = diffRes.toArray()[0].toJSON();
 				modifiedCellCount = Number(counts.modified);
 				if (step.casing && step.casing !== "none" && Number(counts.recased) > 0)
-					warnings.push(
-						textRuleWarning(
+					warnings.push({
+						...textRuleWarning(
 							"TXT03",
 							step.id,
 							Number(counts.recased),
 							inputRowCount,
 						),
-					);
+						...(await sourceRows(
+							rt,
+							`SELECT _rid FROM working_table WHERE (${beforeCase}) <> (${expr})`,
+						)),
+					});
 				const mergedGroups = Number(counts.merged);
 				if (mergedGroups > 0) {
-					warnings.push(
-						normalizationCollisionWarning(step.id, step.columnId, mergedGroups),
-					);
+					warnings.push({
+						...normalizationCollisionWarning(
+							step.id,
+							step.columnId,
+							mergedGroups,
+						),
+						...(await sourceRows(
+							rt,
+							`WITH normalized AS (SELECT _rid, ${cid} AS original, CASE WHEN ${changed} THEN ${expr} ELSE ${cid} END AS result FROM working_table)
+						    SELECT _rid FROM normalized WHERE result IN (SELECT result FROM normalized GROUP BY result HAVING count(DISTINCT original) > 1)`,
+						)),
+					});
 				}
 				if (modifiedCellCount > 0) {
 					await rt.conn.query(
@@ -1330,7 +1432,7 @@ export class DuckDbColumnarSession {
 				const cid = quoteIdent(step.columnId);
 				const invalid = new Map<
 					DiagnosticRecord["family"],
-					{ count: number; rid: number }
+					{ count: number; rid: number; affectedRids: number[] }
 				>();
 				let cursor = 0;
 				while (true) {
@@ -1363,8 +1465,14 @@ export class DuckDbColumnarSession {
 							else value = roundDecimal(amount, step.scale, step.rounding);
 						}
 						if (family) {
-							const stat = invalid.get(family) ?? { count: 0, rid: cursor };
+							const stat = invalid.get(family) ?? {
+								count: 0,
+								rid: cursor,
+								affectedRids: [],
+							};
 							stat.count++;
+							if (stat.affectedRids.length < 500)
+								stat.affectedRids.push(cursor);
 							invalid.set(family, stat);
 							flaggedCellCount++;
 						} else if (value !== undefined && raw !== value) {
@@ -1421,6 +1529,10 @@ export class DuckDbColumnarSession {
 						warnings.push({
 							id: `step-${step.id}-txt06`,
 							family: "TXT06",
+							...(await sourceRows(
+								rt,
+								`SELECT _rid FROM working_table WHERE ${missingKey}`,
+							)),
 							reason: "incomplete_key_kept",
 							ruleVersion: 1,
 							status: "VIOLATION",
@@ -1442,6 +1554,28 @@ export class DuckDbColumnarSession {
             FROM working_table
           ) WHERE _rn = 1
           ORDER BY _rid;
+        `);
+				if (step.mode === "key") {
+					const removed = await sourceRows(
+						rt,
+						"SELECT _rid FROM working_table ANTI JOIN working_next USING (_rid)",
+					);
+					if (removed.affectedRids.length) {
+						const kept = await rt.conn.query(
+							"SELECT count(*) AS n FROM working_next",
+						);
+						warnings.push({
+							...textRuleWarning(
+								"TXT08",
+								step.id,
+								inputRowCount - Number(kept.toArray()[0].n),
+								inputRowCount,
+							),
+							...removed,
+						});
+					}
+				}
+				await rt.conn.query(`
           DROP TABLE working_table;
           ALTER TABLE working_next RENAME TO working_table;
         `);
@@ -1457,7 +1591,7 @@ export class DuckDbColumnarSession {
 				} else if (step.source.kind === "statistic") {
 					const fn = step.source.stat === "median" ? "MEDIAN" : "AVG";
 					const statRes = await rt.conn.query(
-						`SELECT ${fn}(TRY_CAST(${cid} AS DOUBLE)) AS s FROM working_table WHERE NOT ${missing} AND isfinite(TRY_CAST(${cid} AS DOUBLE));`,
+						`SELECT ${fn}(TRY_CAST(${cid} AS DOUBLE)) FILTER (WHERE NOT ${missing} AND isfinite(TRY_CAST(${cid} AS DOUBLE))) AS s, count(*) FILTER (WHERE ${missing}) AS n FROM working_table;`,
 					);
 					const s = statRes.toArray()[0]?.toJSON().s;
 					if (s != null) fillLiteral = Number(s).toFixed(step.source.scale);
@@ -1471,7 +1605,11 @@ export class DuckDbColumnarSession {
 							severity: "error",
 							scope: `column:${step.columnId}`,
 							columnId: step.columnId,
-							count: 0,
+							count: Number(statRes.toArray()[0].n),
+							...(await sourceRows(
+								rt,
+								`SELECT _rid FROM working_table WHERE ${missing}`,
+							)),
 							messageKey: "diag.sch07.no_stat",
 							safeArgs: { columnId: step.columnId },
 						});
@@ -1493,9 +1631,20 @@ export class DuckDbColumnarSession {
 					policy,
 				);
 				const unknown = await rt.conn.query(
-					`SELECT count(*) AS c FROM working_table WHERE (${predSql}) IS NULL;`,
+					`SELECT count(*) FILTER (WHERE (${predSql}) IS NULL) AS c, count(*) FILTER (WHERE COALESCE((${predSql}), ${step.unknownPolicy === "keep"})) AS kept FROM working_table;`,
 				);
 				unknownCount = Number(unknown.toArray()[0]?.c ?? 0);
+				if (inputRowCount && Number(unknown.toArray()[0].kept) === 0) {
+					warnings.push({
+						...profileDecision(
+							"SCH08",
+							`step:${step.id}`,
+							"no_retained_rows",
+							inputRowCount,
+						),
+						...(await sourceRows(rt, "SELECT _rid FROM working_table")),
+					});
+				}
 				await rt.conn.query(
 					`DELETE FROM working_table WHERE NOT COALESCE((${predSql}), ${step.unknownPolicy === "keep"});`,
 				);
@@ -1541,7 +1690,27 @@ export class DuckDbColumnarSession {
 							afterRid = Number(row._rid);
 							ids.push(afterRid);
 							values.push(quoteLiteral(output.ok ? output.value : "#CALC!"));
-							if (!output.ok) flaggedCellCount += 1;
+							if (!output.ok) {
+								flaggedCellCount++;
+								collectRowWarning(
+									warnings,
+									{
+										id: `step-${step.id}-fx06-${output.reason}`,
+										family: "FX06",
+										reason: output.reason,
+										ruleVersion: 1,
+										status: "VIOLATION",
+										severity: "warning",
+										scope: `column:${step.targetColumnId}`,
+										columnId: step.targetColumnId,
+										rid: afterRid,
+										count: 1,
+										messageKey: "diag.fx06.eval_error",
+										safeArgs: { reason: output.reason, rid: afterRid },
+									},
+									afterRid,
+								);
+							}
 						}
 						await rt.conn.query(`
 							UPDATE working_table SET ${outCid} = patch.value
@@ -1567,7 +1736,7 @@ export class DuckDbColumnarSession {
 								cursor,
 							);
 							if (warning) {
-								warnings.push(warning);
+								collectRowWarning(warnings, warning, cursor);
 								flaggedCellCount++;
 							}
 						}
@@ -1575,15 +1744,15 @@ export class DuckDbColumnarSession {
 				} else {
 					const exprSql = this.compileFormulaExprSql(step.expression);
 					const t = `TRY_CAST(${quoteIdent(step.targetColumnId)} AS DOUBLE)`;
-					const result = await rt.conn.query(`
-						WITH comparison AS (
+					const checked = `WITH comparison AS (
 							SELECT _rid, ${exprSql} AS expected, ${t} AS observed FROM working_table
 						), checked AS (
 							SELECT *, COALESCE(isfinite(expected) AND isfinite(observed), false) AS comparable,
 								abs(expected - observed) > ${Number(step.tolerance)} AS differs
 							FROM comparison
-						)
-						SELECT count(*) FILTER (WHERE NOT comparable OR differs) AS flagged,
+						)`;
+					const result =
+						await rt.conn.query(`${checked} SELECT count(*) FILTER (WHERE NOT comparable OR differs) AS flagged,
 							count(*) FILTER (WHERE comparable AND differs) AS mismatches,
 							min(_rid) FILTER (WHERE comparable AND differs) AS rid,
 							arg_min(expected, _rid) FILTER (WHERE comparable AND differs) AS expected,
@@ -1602,7 +1771,10 @@ export class DuckDbColumnarSession {
 							severity: "warning",
 							scope: `column:${step.targetColumnId}`,
 							columnId: step.targetColumnId,
-							rid,
+							...(await sourceRows(
+								rt,
+								`${checked} SELECT _rid FROM checked WHERE comparable AND differs`,
+							)),
 							count: Number(facts.mismatches),
 							messageKey: "diag.fx07.mismatch",
 							safeArgs: {
@@ -1662,6 +1834,10 @@ export class DuckDbColumnarSession {
 						scope: `column:${step.sourceColumnId}`,
 						columnId: step.sourceColumnId,
 						count: flaggedCellCount,
+						...(await sourceRows(
+							rt,
+							`SELECT _rid FROM working_table WHERE ${present} AND ${outCid} IS NULL`,
+						)),
 						messageKey: "diag.txt10.unmatched",
 						safeArgs: {
 							columnId: step.sourceColumnId,
@@ -1696,9 +1872,14 @@ export class DuckDbColumnarSession {
 					);
 					const count = Number(blocked.toArray()[0]?.toJSON().n ?? 0);
 					if (count)
-						warnings.push(
-							dimensionWarning(step.id, step.dimension.kind, count),
-						);
+						warnings.push({
+							...dimensionWarning(step.id, step.dimension.kind, count),
+							...(await sourceRows(
+								rt,
+								`WITH blocked AS (SELECT ${grpCols} FROM working_table ${whereMissing} GROUP BY ${grpCols} HAVING ${invalid})
+									SELECT w._rid FROM working_table w SEMI JOIN blocked b ON ${step.groupColumnIds.map((id) => `w.${quoteIdent(id)} IS NOT DISTINCT FROM b.${quoteIdent(id)}`).join(" AND ")}`,
+							)),
+						});
 
 					aggExpr = `CASE WHEN ${invalid} THEN NULL ELSE ${aggExpr} END`;
 				}
@@ -1737,27 +1918,6 @@ export class DuckDbColumnarSession {
 				"SELECT COUNT(*)::BIGINT AS c FROM working_table;",
 			);
 			const outputRowCount = Number(afterCntRes.toArray()[0]?.toJSON().c ?? 0);
-			if (
-				step.op === "filter_rows" &&
-				inputRowCount > 0 &&
-				outputRowCount === 0
-			)
-				warnings.push(
-					profileDecision("SCH08", "step:" + step.id, "no_retained_rows", 0),
-				);
-			if (
-				step.op === "deduplicate" &&
-				step.mode === "key" &&
-				outputRowCount < inputRowCount
-			)
-				warnings.push(
-					textRuleWarning(
-						"TXT08",
-						step.id,
-						inputRowCount - outputRowCount,
-						inputRowCount,
-					),
-				);
 			stepEffects.push({
 				stepId: step.id,
 				op: step.op,
@@ -1859,7 +2019,7 @@ export class DuckDbColumnarSession {
 			}
 			return {
 				rid,
-				locator: { kind: "csv", record: rid + 1, startLine: rid + 1 },
+				locator: this.csvLocator(rid),
 				values,
 				tags,
 				diffs,
@@ -2136,7 +2296,7 @@ export class DuckDbColumnarSession {
 			}
 			return {
 				rid,
-				locator: { kind: "csv", record: rid + 1, startLine: rid + 1 },
+				locator: this.csvLocator(rid),
 				cells,
 			};
 		});

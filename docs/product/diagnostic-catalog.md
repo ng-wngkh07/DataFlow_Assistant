@@ -10,7 +10,7 @@ Có **60 họ lõi và 12 họ ngữ cảnh**. Một họ sinh nhiều record ch
 
 | Mã | Điều kiện phát hiện | Hành vi và ca đối chiếu |
 |---|---|---|
-| IMP01 | Phần mở rộng hoặc cấu trúc thực tế nằm ngoài CSV, XLSX, JSON | Chặn và hướng dẫn định dạng tương thích. File XLS cũ hoặc file ảnh đổi đuôi XLSX bị từ chối. |
+| IMP01 | Phần mở rộng hoặc cấu trúc thực tế nằm ngoài CSV, XLSX, JSON | Chặn và hướng dẫn định dạng tương thích. File XLS cũ hoặc file ảnh đổi đuôi XLSX bị từ chối. Chữ ký PNG, JPEG, ZIP hoặc OLE trong tệp mang đuôi CSV/JSON trả IMP01 trước khi giải mã UTF-8. |
 | IMP02 | Dữ liệu văn bản không giải mã được bằng UTF-8 theo hợp đồng | Chặn và hướng dẫn chuyển mã. BOM UTF-8 đầu file hợp lệ, UTF-16 bị báo riêng. |
 | IMP03 | File 0 byte, bảng chỉ có tiêu đề hoặc tất cả ô trống sau khi xác định cấu trúc | Chặn với mã chi tiết đúng nguyên nhân. Bảng một ô có giá trị hợp lệ vẫn được tiếp nhận nếu đã xác nhận cấu trúc. |
 | IMP04 | Dung lượng, lượng giải nén, số entry, tọa độ ô, số hàng/cột/ô, độ sâu hoặc độ dài ô vượt giới hạn đang cấu hình | Chặn tại bước sớm nhất có đủ bằng chứng. Một XLSX nhỏ khi nén nhưng vượt trần giải nén phải bị chặn trước khi chuyển vào parser workbook. |
@@ -94,7 +94,7 @@ Có **60 họ lõi và 12 họ ngữ cảnh**. Một họ sinh nhiều record ch
 | FX06 | Công thức hợp lệ nhưng toán hạng hoặc phép tính không hợp lệ, như text trong biểu thức số, chia 0, tràn | Báo nguyên nhân đánh giá; tái dùng quy tắc số khi phù hợp. FX06 là trạng thái của công thức, NUM08 có thể là nguyên nhân chi tiết. |
 | FX07 | Giá trị cache hoặc cột dẫn xuất lệch kết quả tính lại quá quy tắc so sánh đã định | Báo giá trị kỳ vọng, giá trị quan sát, sai lệch và tọa độ. 3 × 10 = 30 nhưng cache là 29 bị đánh dấu. |
 | FX08 | Phụ thuộc thay đổi hoặc dòng tham chiếu bị loại sau khi làm sạch | Báo cache gốc đã cũ đối với bảng mới. Nếu còn đủ toán hạng, đánh giá kỳ vọng sau xử lý riêng và ghi nguồn. |
-| FX09 | Chuỗi tính có khác biệt về làm tròn/độ chính xác hoặc chưa có policy so sánh phù hợp | Đề nghị chốt quy tắc so sánh khi được yêu cầu. Đối chiếu tiền theo decimal và scale đã duyệt; sai số float dùng ngưỡng được công bố nếu có. |
+| FX09 | Chuỗi tính có khác biệt về làm tròn/độ chính xác hoặc chưa có policy so sánh phù hợp | Trong đối chiếu cache XLSX, bỏ chọn chính sách sai số sẽ hiện FX09 tại ô công thức. CSV/JSON giữ giá trị đầu vào, phép kiểm công thức dẫn xuất dùng ngưỡng đã chọn. Đối chiếu tiền theo decimal và scale đã duyệt; sai số float dùng ngưỡng được công bố nếu có. |
 
 Các trạng thái công thức cần có thứ tự đánh giá rõ. Báo cache và khả năng đánh giá bằng hai trường để một ô có thể vừa thiếu cache vừa dùng công thức ngoài tập hỗ trợ. Chỉ tính kết quả phù hợp hoặc sai lệch khi đạt điều kiện so sánh. Khi các tầng cùng báo một nguyên nhân, liên kết chẩn đoán và dùng đúng mẫu số để tránh phạt hai lần cho cùng tiêu chí.
 
