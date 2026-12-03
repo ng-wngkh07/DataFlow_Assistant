@@ -75,6 +75,9 @@ export function DashboardPanel({ ws, runId, columns }: DashboardPanelProps) {
 	const [agg, setAgg] = useState<"sum" | "mean" | "count">(
 		numericColumns.length > 0 ? "sum" : "count",
 	);
+	const [genreAttr, setGenreAttr] = useState<
+		"auto" | "equal_split" | "primary" | "none"
+	>("auto");
 	const [customBar, setCustomBar] = useState<DashboardChartSeries | null>(null);
 	const [customLine, setCustomLine] = useState<DashboardChartSeries | null>(
 		null,
@@ -102,8 +105,25 @@ export function DashboardPanel({ ws, runId, columns }: DashboardPanelProps) {
 		nextX = xColId,
 		nextY = yColId,
 		nextAgg = agg,
+		nextAttr = genreAttr,
 	) => {
 		const yId = nextAgg === "count" ? undefined : nextY || undefined;
+		const col = columns.find((c) => c.columnId === nextX);
+		const isMultiGenreCol =
+			ws.plan.steps.some(
+				(s) =>
+					s.enabled &&
+					s.op === "extract_code_pattern" &&
+					s.targetColumnId === nextX &&
+					s.strategy.kind === "json_dict_array" &&
+					s.strategy.outputMode !== "primary",
+			) || Boolean(col && /genre|the_loai/i.test(col.displayLabel));
+		const resolvedAttr: "none" | "equal_split" | "primary" =
+			nextAttr === "auto"
+				? isMultiGenreCol
+					? "equal_split"
+					: "none"
+				: nextAttr;
 		const [b, l, d, h, s] = await Promise.all([
 			queryDashboardSeries(ws.client, {
 				runId,
@@ -111,6 +131,7 @@ export function DashboardPanel({ ws, runId, columns }: DashboardPanelProps) {
 				xColumnId: nextX,
 				yColumnId: yId,
 				aggregation: nextAgg,
+				genreAttribution: resolvedAttr,
 			}),
 			queryDashboardSeries(ws.client, {
 				runId,
@@ -125,6 +146,7 @@ export function DashboardPanel({ ws, runId, columns }: DashboardPanelProps) {
 				xColumnId: nextX,
 				yColumnId: yId,
 				aggregation: nextAgg,
+				genreAttribution: resolvedAttr,
 			}),
 			yId
 				? queryDashboardSeries(ws.client, {
@@ -228,7 +250,7 @@ export function DashboardPanel({ ws, runId, columns }: DashboardPanelProps) {
 							onChange={(e) => {
 								const nextAgg = e.target.value as "sum" | "mean" | "count";
 								setAgg(nextAgg);
-								void refreshCustomCharts(xColId, yColId, nextAgg);
+								void refreshCustomCharts(xColId, yColId, nextAgg, genreAttr);
 							}}
 							className="px-2.5 py-1 rounded-lg border text-[12px]"
 							style={{ background: "var(--color-surface)" }}
@@ -236,6 +258,38 @@ export function DashboardPanel({ ws, runId, columns }: DashboardPanelProps) {
 							<option value="sum">SUM</option>
 							<option value="mean">AVG</option>
 							<option value="count">COUNT</option>
+						</select>
+					</label>
+
+					<label className="flex items-center gap-1.5 text-[12px] font-semibold">
+						<span style={{ color: "var(--color-text-secondary)" }}>
+							{tr(ws.locale, "Phân bổ thể loại:", "Genre Attribution:")}
+						</span>
+						<select
+							value={genreAttr}
+							data-testid="chart-genre-attr-select"
+							onChange={(e) => {
+								const nextAttr = e.target.value as
+									| "auto"
+									| "equal_split"
+									| "primary"
+									| "none";
+								setGenreAttr(nextAttr);
+								void refreshCustomCharts(xColId, yColId, agg, nextAttr);
+							}}
+							className="px-2.5 py-1 rounded-lg border text-[12px]"
+							style={{ background: "var(--color-surface)" }}
+						>
+							<option value="auto">Auto</option>
+							<option value="equal_split">
+								{tr(ws.locale, "Chia đều (equal_split)", "Equal split")}
+							</option>
+							<option value="primary">
+								{tr(ws.locale, "Thể loại chính (primary)", "Primary genre")}
+							</option>
+							<option value="none">
+								{tr(ws.locale, "Thô (none)", "None")}
+							</option>
 						</select>
 					</label>
 				</div>
@@ -274,9 +328,17 @@ export function DashboardPanel({ ws, runId, columns }: DashboardPanelProps) {
 							)}
 						</h3>
 						{barSeries ? (
-							<span className="kn-pill font-mono-code">
-								n={barSeries.validObservations.toLocaleString()}
-							</span>
+							<div className="flex items-center gap-1.5">
+								{barSeries.genreAttribution &&
+								barSeries.genreAttribution !== "none" ? (
+									<span className="kn-pill kn-pill-mint font-mono-code">
+										{barSeries.genreAttribution}
+									</span>
+								) : null}
+								<span className="kn-pill font-mono-code">
+									n={barSeries.validObservations.toLocaleString()}
+								</span>
+							</div>
 						) : null}
 					</div>
 					<div className="h-[220px] w-full">

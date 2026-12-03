@@ -1,20 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AiPlanResponseSchema } from "../../domain/ai-responses.ts";
 import type { BoundRule } from "../../domain/bound-rules.ts";
 import {
 	type ApprovalGrant,
 	BUDGET_LIMITS,
+	buildLocalFallbackDashboardSpecs,
 	type ColumnDescriptor,
 	createDefaultPolicy,
 	createFault,
 	type DiagnosticRecord,
 	type Fault,
+	inferAiGoalsFromIntentAndDiagnostics,
+	looksLikeDictArrayColumn,
 	type OutlierMethod,
 	type Plan,
 	type PlanStep,
 	type PolicySnapshot,
 	type PreviewReport,
 	type ProfileReport,
+	parseExtractedGenresCell,
 	parseNaturalIntentRich,
 	type SnapshotDescriptor,
 	type VerifiedRunManifest,
@@ -38,10 +41,17 @@ import { formatFaultMessage, type Locale, type ThemeMode } from "../i18n.ts";
 import { buildOfflineSampleFile, type OfflineSampleId } from "../samples.ts";
 import { captureDarkUiSnapshot } from "../vfx/captureDomSnapshot.ts";
 import type { ThemeTransitionState } from "../vfx/ThemeTransitionOverlay.tsx";
+import {
+	executeConsentedAiPlanRequest,
+	executeConsentedDashboardRequest,
+	isConsentFenceValid,
+	type LiveWorkspaceFence,
+} from "./ai-consent-flow.ts";
 import type {
 	AdvisorTabId,
 	AiGatewayResultState,
 	ExportArtifactDownload,
+	ExportDashboardState,
 	ExportFormatId,
 	IntentFeedbackState,
 	NeedsInputPromptState,
@@ -62,6 +72,9 @@ interface DashboardQuerySpec {
 	yColumnId?: string;
 	seriesColumnId?: string;
 	aggregation?: "sum" | "mean" | "count";
+	genreAttribution?: "none" | "equal_split" | "primary";
+	genreDelimiter?: string;
+	topN?: number;
 	viewFilter?: ViewFilterSpec;
 }
 
@@ -113,6 +126,9 @@ export async function queryDashboardSeries(
 			yColumnId: spec.yColumnId,
 			seriesColumnId: spec.seriesColumnId,
 			aggregation: spec.aggregation,
+			genreAttribution: spec.genreAttribution,
+			genreDelimiter: spec.genreDelimiter,
+			topN: spec.topN,
 			viewFilter: spec.viewFilter,
 		});
 	}
@@ -146,72 +162,6 @@ function triggerBrowserDownload(
 
 function stripExt(fileName: string): string {
 	return fileName.replace(/\.(csv|xlsx|xls|json)$/i, "") || "dataset";
-}
-
-function buildFallbackAiStep(
-	op: PlanStep["op"],
-	columnId: string,
-	seq: number,
-	policy: PolicySnapshot,
-): PlanStep | null {
-	const id = `ai_${op}_${seq}`;
-	if (op === "trim_and_case") {
-		return {
-			id,
-			enabled: true,
-			op,
-			columnId,
-			nfc: true,
-			trim: true,
-			collapseSpaces: true,
-			casing: "none",
-			locale: policy.locale,
-		};
-	}
-	if (op === "deduplicate") {
-		return {
-			id,
-			enabled: true,
-			op,
-			mode: "key",
-			columnIds: [columnId],
-			keep: "first_source",
-			incompleteKey: "keep",
-		};
-	}
-	if (op === "normalize_date") {
-		return {
-			id,
-			enabled: true,
-			op,
-			columnId,
-			inputFormat: "DMY",
-			onInvalid: "keep_and_flag",
-		};
-	}
-	if (op === "parse_currency") {
-		return {
-			id,
-			enabled: true,
-			op,
-			columnId,
-			locale: policy.locale,
-			currency: "USD",
-			scale: 2,
-			rounding: "half_up",
-			onInvalid: "keep_and_flag",
-		};
-	}
-	if (op === "filter_rows") {
-		return {
-			id,
-			enabled: true,
-			op,
-			predicate: { kind: "null_check", columnId, op: "not_null" },
-			unknownPolicy: "keep",
-		};
-	}
-	return null;
 }
 
 export function useDataFlowWorkspace(onSlashVisual?: () => void) {
@@ -330,6 +280,16 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 	const [pendingAiConsent, setPendingAiConsent] =
 		useState<PendingAiConsentState | null>(null);
 	const [aiResult, setAiResult] = useState<AiGatewayResultState | null>(null);
+	const [exportDashboard, setExportDashboard] =
+		useState<ExportDashboardState | null>(null);
+	const aiPlanAbortRef = useRef<AbortController | null>(null);
+	const aiPlanSeqRef = useRef(0);
+	const aiDashAbortRef = useRef<AbortController | null>(null);
+	const aiDashSeqRef = useRef(0);
+	const descriptorRef = useRef<SnapshotDescriptor | null>(null);
+	const manifestRef = useRef<VerifiedRunManifest | null>(null);
+	descriptorRef.current = descriptor;
+	manifestRef.current = manifest;
 	const [outliers, setOutliers] = useState<OutlierSummaryCache>({
 		byColumn: {},
 		loadingColumnId: null,
@@ -397,6 +357,34 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 		}
 	}, [reducedMotion]);
 
+	const getLiveWorkspaceFence = useCallback((): LiveWorkspaceFence => {
+		const clientState = clientRef.current?.getState();
+		return {
+			generation: clientState?.generation ?? 0,
+			epoch: clientState?.epoch ?? 0,
+			draftSeq: draftSeqRef.current,
+			revision: clientState?.revision,
+			hasDescriptor: descriptorRef.current !== null,
+			manifestRunId: manifestRef.current?.runId,
+			manifestPlanDigest: manifestRef.current?.planDigest,
+			manifestPolicyDigest: manifestRef.current?.policyDigest,
+		};
+	}, []);
+
+	const abortPendingAiRequests = useCallback((clearAll = false) => {
+		aiPlanSeqRef.current += 1;
+		aiPlanAbortRef.current?.abort();
+		aiPlanAbortRef.current = null;
+		aiDashSeqRef.current += 1;
+		aiDashAbortRef.current?.abort();
+		aiDashAbortRef.current = null;
+		setExportDashboard(null);
+		if (clearAll) {
+			setPendingAiConsent(null);
+			setAiResult(null);
+		}
+	}, []);
+
 	useEffect(() => {
 		void recipeStoreRef.current.list().then((res) => {
 			setRecipes(res.recipes);
@@ -406,6 +394,10 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 			if (commitTimerRef.current !== null) {
 				window.clearTimeout(commitTimerRef.current);
 			}
+			aiPlanSeqRef.current += 1;
+			aiPlanAbortRef.current?.abort();
+			aiDashSeqRef.current += 1;
+			aiDashAbortRef.current?.abort();
 			clientRef.current?.dispose();
 		};
 	}, []);
@@ -461,12 +453,17 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 		const client = clientRef.current;
 		if (!client) return draftSeqRef.current;
 		const draftSeq = nextDraftSeq();
+		manifestRef.current = null;
 		setApprovalGrant(null);
 		setPreviewReport(null);
 		setManifest(null);
+		abortPendingAiRequests(false);
+		setPendingAiConsent((prev) =>
+			prev && prev.kind === "export_dashboard" ? null : prev,
+		);
 		await client.send("INVALIDATE_DRAFT", { draftSeq });
 		return draftSeq;
-	}, [nextDraftSeq]);
+	}, [nextDraftSeq, abortPendingAiRequests]);
 
 	const loadRawRowsWindow = useCallback(
 		async (limit = BUDGET_LIMITS.maxPreviewRows) => {
@@ -565,8 +562,9 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 			);
 			setStatusBanner(null);
 			setNeedsInput(null);
-			setAiResult(null);
+			abortPendingAiRequests(true);
 			setIntentResult(null);
+			manifestRef.current = null;
 
 			try {
 				const buf = new Uint8Array(await file.arrayBuffer());
@@ -615,6 +613,20 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 				}
 
 				if (res.status !== "OK" || !res.data) {
+					if (
+						format === "json" &&
+						res.error?.code === "INPUT_MALFORMED" &&
+						res.error?.reason === "nested_array_requires_scalar_json_option"
+					) {
+						setNeedsInput({
+							file,
+							format: "json",
+							fault: res.error,
+							nestedArrayOption: true,
+						});
+						setBusyLabel(null);
+						return false;
+					}
 					setStatusBanner({
 						kind: "error",
 						text: res.error
@@ -638,6 +650,7 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 					locale: locale === "vi" ? "vi-VN" : "en-US",
 				});
 
+				descriptorRef.current = payload.descriptor;
 				setDescriptor(payload.descriptor);
 				setEngineMode(payload.engineMode ?? "canonical_memory");
 				setImportDiagnostics(payload.importDiagnostics ?? []);
@@ -647,6 +660,7 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 				setPlan({ schemaVersion: 1, steps: [] });
 				setPreviewReport(null);
 				setApprovalGrant(null);
+				manifestRef.current = null;
 				setManifest(null);
 				setVerifiedGrid({ total: 0, rows: [], loading: false });
 				setSelectedNodeId("source_raw");
@@ -679,7 +693,13 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 				return false;
 			}
 		},
-		[locale, policy.timezone, refreshProfile, loadRawRowsWindow],
+		[
+			locale,
+			policy.timezone,
+			refreshProfile,
+			loadRawRowsWindow,
+			abortPendingAiRequests,
+		],
 	);
 
 	const loadOfflineSample = useCallback(
@@ -927,9 +947,23 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 		async (goalText: string) => {
 			const client = clientRef.current;
 			if (!client || !descriptor) return;
-			const payload = await client.buildAiConsentPayload({
+			const sampleRows = previewReport?.sampleRows ?? rawGrid.rows;
+			const hasDictArrayColumn = descriptor.columns.some((col) => {
+				if (col.derivedFromStepId) return false;
+				const colSamples = sampleRows
+					.map((r) => r.values[col.columnId] ?? "")
+					.filter((v) => v.trim().length > 0);
+				return looksLikeDictArrayColumn(colSamples);
+			});
+			const goals = inferAiGoalsFromIntentAndDiagnostics({
+				rawIntentText: goalText,
+				diagnostics: profileReport?.diagnostics ?? importDiagnostics,
+				hasDictArrayColumn,
+			});
+			const wsStateBefore = client.getState();
+			const built = await client.buildAiConsentPayload({
 				language: locale,
-				goals: [goalText.trim() || "clean data quality issues"],
+				goals,
 				includeCategoryColumns: optInAiCategorySample
 					? descriptor.columns
 							.filter((c) => c.inferredRole === "category")
@@ -937,102 +971,294 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 							.map((c) => c.columnId)
 					: [],
 			});
-			if (!payload) return;
+			if (!built) return;
+			const wsStateAfter = client.getState();
+			if (
+				wsStateAfter.generation !== wsStateBefore.generation ||
+				wsStateAfter.epoch !== wsStateBefore.epoch ||
+				descriptorRef.current === null
+			) {
+				return;
+			}
 			setPendingAiConsent({
 				kind: "plan",
+				endpoint: "/api/plan",
 				goal: goalText,
 				includeCategoryColumns: optInAiCategorySample,
-				previewPayload: payload as unknown as Record<string, unknown>,
+				previewPayload: built.payload,
+				aliasToColumnId: built.aliasToColumnId,
+				payloadDigest: built.payloadDigest,
+				byteLength: built.byteLength,
+				fence: {
+					generation: wsStateAfter.generation,
+					epoch: wsStateAfter.epoch,
+					draftSeq: draftSeqRef.current,
+					revision: wsStateAfter.revision,
+				},
 			});
 		},
-		[descriptor, locale, optInAiCategorySample],
+		[
+			descriptor,
+			locale,
+			optInAiCategorySample,
+			previewReport,
+			rawGrid.rows,
+			profileReport,
+			importDiagnostics,
+		],
 	);
 
+	const openDashboardAiConsent = useCallback(async () => {
+		const client = clientRef.current;
+		if (!client || !manifest) return;
+		const wsStateBefore = client.getState();
+		const built = await client.buildDashboardAiConsentPayload({
+			language: locale,
+			runId: manifest.runId,
+			planSteps: plan.steps,
+		});
+		if (!built) return;
+		const wsStateAfter = client.getState();
+		if (
+			wsStateAfter.generation !== wsStateBefore.generation ||
+			wsStateAfter.epoch !== wsStateBefore.epoch ||
+			manifestRef.current?.runId !== manifest.runId
+		) {
+			return;
+		}
+		setPendingAiConsent({
+			kind: "export_dashboard",
+			endpoint: "/api/dashboard",
+			goal: "",
+			includeCategoryColumns: false,
+			previewPayload: built.payload,
+			aliasToColumnId: built.aliasToColumnId,
+			payloadDigest: built.payloadDigest,
+			byteLength: built.byteLength,
+			multiValueGenreColumnIds: built.multiValueGenreColumnIds,
+			fallbackSpecs: built.fallbackSpecs,
+			runId: built.runId,
+			planDigest: built.planDigest,
+			policyDigest: built.policyDigest,
+			fence: {
+				generation: wsStateAfter.generation,
+				epoch: wsStateAfter.epoch,
+				draftSeq: draftSeqRef.current,
+				revision: wsStateAfter.revision,
+			},
+		});
+	}, [manifest, locale, plan.steps]);
+
+	const computeExportDashboardCharts = useCallback(
+		async (
+			specs: readonly ReturnType<
+				typeof buildLocalFallbackDashboardSpecs
+			>[number][],
+			runId: string,
+		) => {
+			const client = clientRef.current;
+			if (!client) return [];
+			const results = await Promise.all(
+				specs.map(async (spec) => ({
+					spec,
+					series: await queryDashboardSeries(client, {
+						runId,
+						family: spec.family,
+						xColumnId: spec.xColumnId,
+						yColumnId: spec.yColumnId,
+						seriesColumnId: spec.seriesColumnId,
+						aggregation: spec.aggregation,
+						genreAttribution: spec.genreAttribution,
+						genreDelimiter: spec.genreDelimiter,
+						topN: spec.topN,
+					}),
+				})),
+			);
+			return results;
+		},
+		[],
+	);
+
+	const applyLocalFallbackExportDashboard = useCallback(async () => {
+		const client = clientRef.current;
+		if (!client || !manifest) return;
+		const built = await client.buildDashboardAiConsentPayload({
+			language: locale,
+			runId: manifest.runId,
+			planSteps: plan.steps,
+		});
+		const multiIds = built?.multiValueGenreColumnIds ?? [];
+		const specs =
+			built?.fallbackSpecs ??
+			buildLocalFallbackDashboardSpecs({
+				columns: manifest.columns,
+				multiValueGenreColumnIds: multiIds,
+			});
+		const charts = await computeExportDashboardCharts(specs, manifest.runId);
+		if (
+			manifestRef.current?.runId !== manifest.runId ||
+			manifestRef.current?.planDigest !== manifest.planDigest
+		) {
+			return;
+		}
+		setExportDashboard({
+			status: charts.length > 0 ? "fallback" : "empty",
+			origin: "local_fallback",
+			runId: manifest.runId,
+			planDigest: manifest.planDigest,
+			policyDigest: manifest.policyDigest,
+			multiValueGenreColumnIds: multiIds,
+			charts,
+			noteVi:
+				"Dashboard kiểm chứng được tính cục bộ tại Worker (0 dữ liệu qua mạng).",
+			noteEn:
+				"Verified dashboard computed locally in Worker (0 network calls).",
+		});
+	}, [manifest, locale, plan.steps, computeExportDashboardCharts]);
+
 	const confirmAiConsentAndSend = useCallback(async () => {
-		if (!pendingAiConsent || !descriptor) return;
 		const consent = pendingAiConsent;
+		const client = clientRef.current;
+		if (!consent || !client) return;
+
+		if (!isConsentFenceValid(consent, getLiveWorkspaceFence())) {
+			setPendingAiConsent(null);
+			setStatusBanner({
+				kind: "warning",
+				text:
+					locale === "vi"
+						? "Bối cảnh dữ liệu hoặc bản nháp đã thay đổi — đã hủy yêu cầu AI cũ."
+						: "Workspace dataset or draft changed — cancelled stale AI consent request.",
+			});
+			return;
+		}
+
 		setPendingAiConsent(null);
 
-		const localParse = parseNaturalIntentRich(
-			consent.goal,
-			descriptor.columns,
-			profileReport?.diagnostics ?? importDiagnostics,
-			policy,
-			{
-				seqStart: plan.steps.length + 1,
-				sampleRows: previewReport?.sampleRows ?? rawGrid.rows,
-				existingSteps: plan.steps,
-			},
-		);
+		if (consent.kind === "export_dashboard" && consent.runId) {
+			aiDashSeqRef.current += 1;
+			const seq = aiDashSeqRef.current;
+			aiDashAbortRef.current?.abort();
+			const controller = new AbortController();
+			aiDashAbortRef.current = controller;
 
-		const mapped = localParse.steps.slice(0, 6).map((step, i) => {
-			const colId =
-				"columnId" in step
-					? step.columnId
-					: "columnIds" in step
-						? step.columnIds?.[0]
-						: descriptor.columns[0]?.columnId;
-			const col = descriptor.columns.find((c) => c.columnId === colId);
-			const alias = `p${Math.max(1, Math.min(40, (col?.ordinal ?? 0) + 1))}`;
-			return {
-				op: step.op,
-				columnAlias: alias,
-				columnId: col?.columnId,
-				columnLabel: col?.displayLabel,
-				reasonCode: `LOCAL_SYNTH_${i + 1}`,
-				step,
-			};
-		});
+			const targetRunId = consent.runId;
+			const targetPlanDigest = consent.planDigest ?? "";
+			const targetPolicyDigest = consent.policyDigest ?? "";
+			const multiIds = consent.multiValueGenreColumnIds ?? [];
 
-		const validated = AiPlanResponseSchema.safeParse({
-			version: 1,
-			requestId: `ai-${Date.now()}`,
-			proposalId: `prop-${Date.now()}`,
-			origin: "local_fallback",
-			suggestions: mapped.map((m) => ({
-				op: m.op,
-				columnAlias: m.columnAlias,
-				reasonCode: m.reasonCode,
-			})),
-			clarifications: localParse.unmatchedClauses.map((u) => u.clause),
-			providerAttempts: 0,
-		});
+			setExportDashboard({
+				status: "pending",
+				origin: "primary",
+				runId: targetRunId,
+				planDigest: targetPlanDigest,
+				policyDigest: targetPolicyDigest,
+				multiValueGenreColumnIds: multiIds,
+				charts: [],
+				noteVi: "Đang gửi schema ẩn danh đã kiểm chứng tới /api/dashboard...",
+				noteEn: "Posting verified anonymized schema DTO to /api/dashboard...",
+			});
 
-		const draftCols: Record<string, ColumnDescriptor> = {};
-		descriptor.columns.forEach((c, idx) => {
-			draftCols[`p${idx + 1}`] = c;
-		});
+			const cols =
+				manifestRef.current?.columns ?? descriptorRef.current?.columns ?? [];
+			const outcome = await executeConsentedDashboardRequest({
+				consent,
+				columns: cols,
+				multiValueGenreColumnIds: multiIds,
+				signal: controller.signal,
+				isStillValid: () =>
+					aiDashSeqRef.current === seq &&
+					isConsentFenceValid(consent, getLiveWorkspaceFence()),
+			});
+			if (aiDashAbortRef.current === controller) {
+				aiDashAbortRef.current = null;
+			}
+			if (outcome.stale) return;
 
-		const materialized = mapped.map((item) => {
-			if (item.step) return item;
-			const fallbackStep = buildFallbackAiStep(
-				item.op as PlanStep["op"],
-				draftCols[item.columnAlias]?.columnId ??
-					descriptor.columns[0]?.columnId ??
-					"c1",
-				plan.steps.length + 1,
-				policy,
-			);
-			return { ...item, step: fallbackStep ?? undefined };
-		});
+			const charts =
+				outcome.specs.length > 0
+					? await computeExportDashboardCharts(outcome.specs, targetRunId)
+					: [];
+
+			if (
+				aiDashSeqRef.current !== seq ||
+				!isConsentFenceValid(consent, getLiveWorkspaceFence())
+			) {
+				return;
+			}
+
+			setExportDashboard({
+				status: outcome.status,
+				origin: outcome.origin,
+				proposalId: outcome.proposalId,
+				errorCode: outcome.errorCode,
+				runId: targetRunId,
+				planDigest: targetPlanDigest,
+				policyDigest: targetPolicyDigest,
+				multiValueGenreColumnIds: multiIds,
+				charts,
+				noteVi:
+					outcome.status === "empty"
+						? "AI Gateway trả về 0 biểu đồ đề xuất cho bản chạy này."
+						: outcome.status === "fallback"
+							? `AI Gateway không khả dụng (${outcome.errorCode ?? "fallback"}) — đã tính ${charts.length} biểu đồ kiểm chứng cục bộ.`
+							: `AI Gateway (${outcome.origin}) đã đề xuất ${charts.length} biểu đồ và tính số liệu trực tiếp tại Worker.`,
+				noteEn:
+					outcome.status === "empty"
+						? "AI Gateway returned 0 chart recommendations for this verified run."
+						: outcome.status === "fallback"
+							? `AI Gateway unavailable (${outcome.errorCode ?? "fallback"}) — computed ${charts.length} verified chart(s) locally.`
+							: `AI Gateway (${outcome.origin}) selected ${charts.length} chart(s), computed locally on verified rows.`,
+			});
+			return;
+		}
+
+		// Plan / Suggest consent request
+		const currentDesc = descriptorRef.current;
+		if (!currentDesc) return;
+		aiPlanSeqRef.current += 1;
+		const seq = aiPlanSeqRef.current;
+		aiPlanAbortRef.current?.abort();
+		const controller = new AbortController();
+		aiPlanAbortRef.current = controller;
 
 		setAiResult({
-			origin: validated.success ? validated.data.origin : "local_fallback",
-			proposalId: validated.success ? validated.data.proposalId : "local-prop",
-			suggestions: materialized,
-			clarifications: validated.success ? validated.data.clarifications : [],
-			noteVi:
-				"Payload ẩn danh đã được kiểm duyệt và xử lý bằng bộ suy luận AI cục bộ (0 dữ liệu thô qua mạng).",
-			noteEn:
-				"Anonymized schema payload reviewed and synthesized locally (0 raw rows transmitted).",
+			status: "pending",
+			origin: "primary",
+			proposalId: `pending-${seq}`,
+			suggestions: [],
+			clarifications: [],
+			noteVi: "Đang gửi DTO ẩn danh tới AI Gateway...",
+			noteEn: "Sending anonymized DTO to AI Gateway...",
 		});
+
+		const outcome = await executeConsentedAiPlanRequest({
+			consent,
+			columns: currentDesc.columns,
+			existingSteps: plan.steps,
+			policy,
+			locale,
+			diagnostics: profileReport?.diagnostics ?? importDiagnostics,
+			sampleRows: previewReport?.sampleRows ?? rawGrid.rows,
+			signal: controller.signal,
+			isStillValid: () =>
+				aiPlanSeqRef.current === seq &&
+				isConsentFenceValid(consent, getLiveWorkspaceFence()),
+		});
+		if (aiPlanAbortRef.current === controller) {
+			aiPlanAbortRef.current = null;
+		}
+		if (outcome.stale || aiPlanSeqRef.current !== seq) return;
+		setAiResult(outcome.result);
 	}, [
 		pendingAiConsent,
-		descriptor,
+		getLiveWorkspaceFence,
+		locale,
+		computeExportDashboardCharts,
+		plan.steps,
+		policy,
 		profileReport,
 		importDiagnostics,
-		policy,
-		plan.steps,
 		previewReport,
 		rawGrid.rows,
 	]);
@@ -1079,14 +1305,36 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 					!/^(id|seq|row_id)$/i.test(c.displayLabel),
 			);
 			const catCol =
+				columns.find(
+					(c) =>
+						c.derivedFromStepId !== undefined &&
+						(c.inferredRole === "category" ||
+							/genre|the_loai/i.test(c.displayLabel)),
+				) ??
 				columns.find((c) => c.inferredRole === "category") ??
 				nonIdText.find((c) =>
-					/region|status|category|type/i.test(c.displayLabel),
+					/genre|region|status|category|type/i.test(c.displayLabel),
 				) ??
 				nonIdText[0] ??
 				columns.find((c) => c.inferredType === "text") ??
 				columns[0];
 			if (!catCol) return;
+			const catDerivedMulti = plan.steps.some(
+				(s) =>
+					s.enabled &&
+					s.op === "extract_code_pattern" &&
+					s.targetColumnId === catCol.columnId &&
+					s.strategy.kind === "json_dict_array" &&
+					s.strategy.outputMode !== "primary",
+			);
+			const sampleRowTexts = (previewReport?.sampleRows ?? rawGrid.rows)
+				.map((r) => r.values[catCol.columnId] ?? "")
+				.filter((v) => v.trim().length > 0);
+			const isMultiGenre =
+				catDerivedMulti ||
+				(/genre|the_loai/i.test(catCol.displayLabel) &&
+					sampleRowTexts.some((t) => parseExtractedGenresCell(t).length > 1));
+			const genreAttribution = isMultiGenre ? "equal_split" : "none";
 			const dateCol = columns.find((c) => c.inferredType === "date") ?? catCol;
 			const numCol =
 				columns.find(
@@ -1112,6 +1360,7 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 					xColumnId: catCol.columnId,
 					yColumnId: numCol?.columnId,
 					aggregation: numCol ? "sum" : "count",
+					genreAttribution,
 					viewFilter: filter,
 				}),
 				queryDashboardSeries(client, {
@@ -1128,6 +1377,7 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 					xColumnId: catCol.columnId,
 					yColumnId: numCol?.columnId,
 					aggregation: numCol ? "sum" : "count",
+					genreAttribution,
 					viewFilter: filter,
 				}),
 				numCol
@@ -1157,7 +1407,7 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 				scatter,
 			});
 		},
-		[],
+		[plan.steps, previewReport, rawGrid.rows],
 	);
 
 	const approveAndRun = useCallback(
@@ -1242,7 +1492,9 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 					| { manifest: VerifiedRunManifest };
 				const verified =
 					"runId" in rawManifest ? rawManifest : rawManifest.manifest;
+				manifestRef.current = verified;
 				setManifest(verified);
+				setExportDashboard(null);
 
 				await Promise.all([
 					loadVerifiedRowsWindow(verified.runId),
@@ -1296,7 +1548,11 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 	);
 
 	const exportVerified = useCallback(
-		async (format: ExportFormatId, rejectedStepId?: string) => {
+		async (
+			format: ExportFormatId,
+			rejectedStepId?: string,
+			genreStepId?: string,
+		) => {
 			const client = clientRef.current;
 			if (!client || !manifest) return false;
 			setBusyLabel(
@@ -1305,12 +1561,58 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 					: `Exporting .${format}...`,
 			);
 			try {
+				let htmlChartPayload: Record<string, unknown>[] | undefined;
+				if (!rejectedStepId && format === "html") {
+					const matchingExportDash =
+						exportDashboard &&
+						exportDashboard.runId === manifest.runId &&
+						exportDashboard.planDigest === manifest.planDigest &&
+						exportDashboard.charts.length > 0
+							? exportDashboard
+							: null;
+					const derivedMultiCols = manifest.columns
+						.filter((c) => {
+							const step = plan.steps.find((s) => s.id === c.derivedFromStepId);
+							return (
+								(step?.op === "extract_code_pattern" &&
+									step.strategy.kind === "json_dict_array" &&
+									step.strategy.outputMode !== "primary") ||
+								/genre|the_loai/i.test(c.displayLabel)
+							);
+						})
+						.map((c) => c.columnId);
+					const specsForHtml = matchingExportDash
+						? matchingExportDash.charts.map((c) => ({
+								...c.spec,
+								origin: matchingExportDash.origin,
+							}))
+						: buildLocalFallbackDashboardSpecs({
+								columns: manifest.columns,
+								multiValueGenreColumnIds: derivedMultiCols,
+							}).map((s) => ({ ...s, origin: "local_fallback" as const }));
+					htmlChartPayload = specsForHtml.map((s) => ({
+						title: locale === "vi" ? s.titleVi : s.titleEn,
+						reasonCode: s.reasonCode,
+						origin: s.origin,
+						family: s.family,
+						xColumnId: s.xColumnId,
+						yColumnId: s.yColumnId,
+						seriesColumnId: s.seriesColumnId,
+						aggregation: s.aggregation,
+						genreAttribution: s.genreAttribution,
+						genreDelimiter: s.genreDelimiter,
+						topN: s.topN,
+					}));
+				}
+
 				const res = await client.send("EXPORT", {
 					runId: manifest.runId,
 					format: rejectedStepId ? "csv" : format,
 					options: {
 						formulaEscape: true,
 						...(rejectedStepId ? { rejectedStepId } : {}),
+						...(genreStepId ? { genreStepId } : {}),
+						...(htmlChartPayload ? { charts: htmlChartPayload } : {}),
 					},
 				});
 				if (res.status !== "OK" || !res.data) {
@@ -1332,9 +1634,11 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 						? artifact.writtenDataRows
 						: manifest.verifiedRowCount;
 				const base = stripExt(activeFileName);
-				const outName = rejectedStepId
-					? `${base}_rejected_${rejectedStepId}.csv`
-					: `${base}_verified.${format}`;
+				const outName = genreStepId
+					? `${base}_genres_${genreStepId}.csv`
+					: rejectedStepId
+						? `${base}_rejected_${rejectedStepId}.csv`
+						: `${base}_verified.${format}`;
 				const mimeMap: Record<ExportFormatId, string> = {
 					csv: "text/csv;charset=utf-8",
 					xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -1390,7 +1694,7 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 				return false;
 			}
 		},
-		[manifest, locale, activeFileName],
+		[manifest, locale, activeFileName, exportDashboard, plan.steps],
 	);
 
 	const saveCurrentPlanAsRecipe = useCallback(
@@ -1434,8 +1738,11 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 	);
 
 	const resetWorkspace = useCallback(async () => {
+		abortPendingAiRequests(true);
 		await clientRef.current?.send("RESET", {});
 		draftSeqRef.current = 0;
+		descriptorRef.current = null;
+		manifestRef.current = null;
 		setDescriptor(null);
 		setProfileReport(null);
 		setPreviewReport(null);
@@ -1449,8 +1756,9 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 		setPromptText("");
 		setIntentResult(null);
 		setAiResult(null);
+		setExportDashboard(null);
 		setStage("import");
-	}, [setStage]);
+	}, [abortPendingAiRequests, setStage]);
 
 	return {
 		client: clientRef.current,
@@ -1498,6 +1806,7 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 		pendingAiConsent,
 		setPendingAiConsent,
 		aiResult,
+		exportDashboard,
 		outliers,
 		recipes,
 		recipeWarning,
@@ -1524,6 +1833,8 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 		loadOutlierForColumn,
 		analyzePromptLocal,
 		openAiConsent,
+		openDashboardAiConsent,
+		applyLocalFallbackExportDashboard,
 		confirmAiConsentAndSend,
 		approveAndRun,
 		refreshDefaultDashboardCharts,

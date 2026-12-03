@@ -6,6 +6,7 @@ import {
 	validRule,
 } from "../../domain/bound-rules.ts";
 import {
+	allocateDerivedColumnId,
 	buildDiagnosticSuggestions,
 	type CuratedRecipeTemplate,
 	describeStepHuman,
@@ -110,12 +111,17 @@ export function SuggestionHub({
 		| "normalize_date"
 		| "parse_currency"
 		| "filter_null"
+		| "extract_genres"
 		| "derive_formula"
 	>("trim_and_case");
 	const [manualColId, setManualColId] = useState<string>(
 		() => columns[0]?.columnId ?? "c1",
 	);
 	const [dateFormat, setDateFormat] = useState<"ISO" | "DMY" | "MDY">("DMY");
+	const [genreKey, setGenreKey] = useState<string>("name");
+	const [genreOutputMode, setGenreOutputMode] = useState<
+		"distinct_list" | "primary" | "json_array"
+	>("distinct_list");
 	const [formulaLabel, setFormulaLabel] = useState<string>("calculated_metric");
 	const [formulaText, setFormulaText] = useState<string>("");
 
@@ -530,6 +536,33 @@ export function SuggestionHub({
 					unknownPolicy: "drop",
 				},
 			]);
+		} else if (manualOp === "extract_genres") {
+			const srcCol = columns.find((c) => c.columnId === manualColId);
+			const targetLabel =
+				`${srcCol?.displayLabel ?? manualColId}_extracted`.slice(0, 128);
+			const targetColumnId = allocateDerivedColumnId(
+				targetLabel,
+				columns,
+				ws.plan.steps,
+				undefined,
+				"d_genres",
+			);
+			await ws.appendSteps([
+				{
+					id: uid,
+					enabled: true,
+					op: "extract_code_pattern",
+					sourceColumnId: manualColId,
+					targetColumnId,
+					targetLabel,
+					strategy: {
+						kind: "json_dict_array",
+						key: genreKey.trim() || "name",
+						outputMode: genreOutputMode,
+						delimiter: ", ",
+					},
+				},
+			]);
 		} else if (manualOp === "derive_formula" && formulaPreview?.ok) {
 			await ws.appendSteps([
 				{
@@ -709,10 +742,13 @@ export function SuggestionHub({
 									type="button"
 									className="kn-btn kn-btn-mint"
 									data-testid="ask-ai-gateway-btn"
+									disabled={ws.aiResult?.status === "pending"}
 									onClick={() => void ws.openAiConsent(ws.promptText)}
 								>
 									<ArcaneIcon name="sparkles" size={14} />
-									{tr(ws.locale, "Hỏi AI Gateway", "Ask AI Gateway")}
+									{ws.aiResult?.status === "pending"
+										? tr(ws.locale, "Đang hỏi AI...", "Contacting AI...")
+										: tr(ws.locale, "Hỏi AI Gateway", "Ask AI Gateway")}
 								</button>
 							</div>
 
@@ -811,19 +847,47 @@ export function SuggestionHub({
 							<div
 								className="p-3 rounded-xl border flex flex-col gap-2"
 								style={{
-									background: "var(--color-accent-soft)",
-									borderColor: "var(--color-accent)",
+									background:
+										ws.aiResult.status === "fallback" ||
+										ws.aiResult.status === "error"
+											? "var(--color-warning-soft, var(--color-card))"
+											: "var(--color-accent-soft)",
+									borderColor:
+										ws.aiResult.status === "fallback" ||
+										ws.aiResult.status === "error"
+											? "var(--color-warning)"
+											: "var(--color-accent)",
 								}}
 								data-testid="ai-gateway-result"
+								data-ai-status={ws.aiResult.status}
 							>
-								<div className="flex items-center justify-between gap-2">
+								<div className="flex items-center justify-between gap-2 flex-wrap">
 									<span className="kn-pill kn-pill-accent">
-										{ws.aiResult.origin} · {ws.aiResult.proposalId}
+										{ws.aiResult.status} · {ws.aiResult.origin} ·{" "}
+										{ws.aiResult.proposalId}
 									</span>
+									{ws.aiResult.errorCode ? (
+										<span className="kn-pill kn-pill-warn font-mono-code">
+											{ws.aiResult.errorCode}
+										</span>
+									) : null}
 								</div>
 								<p className="text-[11.5px] m-0">
 									{ws.locale === "vi" ? ws.aiResult.noteVi : ws.aiResult.noteEn}
 								</p>
+								{ws.aiResult.status === "empty" ? (
+									<div
+										className="text-[11px] font-mono-code p-2 rounded-lg border"
+										style={{ background: "var(--color-surface)" }}
+										data-testid="ai-gateway-empty"
+									>
+										{tr(
+											ws.locale,
+											"Không có đề xuất mới từ AI Gateway. Bạn có thể tự thêm bước hoặc chỉnh mục tiêu.",
+											"0 suggestions returned by AI Gateway. Add manual steps or refine your goal.",
+										)}
+									</div>
+								) : null}
 								{ws.aiResult.suggestions.map((sug) => (
 									<div
 										key={`${sug.op}-${sug.columnAlias}-${sug.reasonCode}`}
@@ -834,11 +898,17 @@ export function SuggestionHub({
 											<div className="font-mono-code font-bold text-[11.5px] truncate">
 												{sug.op} ({sug.columnLabel ?? sug.columnAlias})
 											</div>
+											<div
+												className="text-[10.5px] font-mono-code truncate"
+												style={{ color: "var(--color-text-secondary)" }}
+											>
+												{sug.reasonCode}
+											</div>
 										</div>
 										{sug.step ? (
 											<button
 												type="button"
-												className="kn-btn kn-btn-sm kn-btn-mint"
+												className="kn-btn kn-btn-sm kn-btn-mint shrink-0"
 												onClick={() => void ws.appendSteps([sug.step!])}
 											>
 												+ {tr(ws.locale, "Thêm", "Add")}
@@ -954,6 +1024,13 @@ export function SuggestionHub({
 											"Filter Not Null",
 										)}
 									</option>
+									<option value="extract_genres">
+										{tr(
+											ws.locale,
+											"Tách thể loại / mảng JSON dict (không nhân dòng)",
+											"Extract Dict-Array Genres (film grain safe)",
+										)}
+									</option>
 									<option value="derive_formula">
 										{tr(
 											ws.locale,
@@ -1026,6 +1103,48 @@ export function SuggestionHub({
 									<option value="MDY">MM/DD/YYYY</option>
 									<option value="ISO">YYYY-MM-DD (ISO)</option>
 								</select>
+							) : null}
+
+							{manualOp === "extract_genres" ? (
+								<div className="flex flex-col gap-2">
+									<input
+										type="text"
+										value={genreKey}
+										onChange={(e) => setGenreKey(e.target.value)}
+										placeholder="Dict key (default: name)"
+										className="px-2.5 py-1.5 rounded-lg border font-mono-code text-[12px]"
+										style={{ background: "var(--color-surface)" }}
+									/>
+									<select
+										value={genreOutputMode}
+										onChange={(e) =>
+											setGenreOutputMode(
+												e.target.value as
+													| "distinct_list"
+													| "primary"
+													| "json_array",
+											)
+										}
+										className="px-2.5 py-1.5 rounded-lg border text-[12px]"
+										style={{ background: "var(--color-surface)" }}
+									>
+										<option value="distinct_list">
+											{tr(
+												ws.locale,
+												"Danh sách duy nhất (, )",
+												"Distinct List (, )",
+											)}
+										</option>
+										<option value="primary">
+											{tr(
+												ws.locale,
+												"Thể loại chính (Đầu tiên)",
+												"Primary Genre Only",
+											)}
+										</option>
+										<option value="json_array">JSON String Array</option>
+									</select>
+								</div>
 							) : null}
 
 							<button

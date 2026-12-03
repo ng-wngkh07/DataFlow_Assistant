@@ -16,3 +16,7 @@ Nhận relation tại đầu step, policy, normalized variant và binding. Trả
 | `rename_column` | Đổi display label theo cN, giữ ID/ordinal/raw label; kiểm giới hạn tên. | Gắn SCH01 khi nhãn hiển thị trùng, UI phân biệt bằng ID/vị trí. |
 
 Ngày có cả DMY-only và MDY-only cần policy nhóm rõ hoặc giữ ô không đọc được với cờ; chọn một định dạng không làm ô sai tự đổi. Tập giá trị thiếu và chính sách loại dòng độc lập. Kiểm fixture T06, T17, DQ05–DQ11 và phép thử property-based. V1 không tự hợp nhất hồ sơ hoặc suy luận quy tắc nghiệp vụ chưa xác nhận.
+
+## Trích danh sách thể loại
+
+Bộ phân tích có giới hạn kích thước, độ sâu và số phần tử. Nó đọc đối tượng, mảng JSON và mảng dictionary dùng dấu nháy đơn. Giá trị chuỗi được chuẩn hóa NFC, bỏ khoảng trắng ở hai đầu và khử trùng trong từng dòng theo thứ tự xuất hiện. Mảng rỗng hoặc thiếu giá trị hợp lệ cho ô dẫn xuất trống. Chế độ danh sách dùng mảng JSON khi tên thể loại chứa ký tự phân cách.

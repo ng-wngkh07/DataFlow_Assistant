@@ -24,3 +24,7 @@ Nhận mục đích VI/EN, binding, policy chia sẻ và scope đang làm việc
 - Kiểm scope request, generation, epoch, revision, draft và schema phản hồi. Bảng Đề xuất hiển thị từng thao tác, nhãn cột ánh xạ tại máy, lý do và mục cần làm rõ của PLAN. Bảng Ngoại lệ hiển thị phương pháp gợi ý và lý do cho cột đã gửi. Nút **Thêm vào bản nháp** thêm từng đề xuất PLAN vào đúng cột đã ánh xạ. Mỗi lần chọn giữ lại các đề xuất khác và thu hồi preview/phê duyệt cũ. Các bước cần tham số được thêm ở trạng thái tắt để người dùng cấu hình trước khi bật. Các mục không có bước áp dụng được vẫn hiển thị lý do. Người dùng xem trước và duyệt theo quy trình hiện có.
 - Khi fetch/timeout/quota/schema lỗi (offline, `429`, `503`, `504`), phân loại theo [workflow lỗi](error-handling.md) và chuyển liền mạch về cố vấn cục bộ 0-token kèm badge `origin: "local_fallback"`. Đếm một lượt gateway trên dispatch và số phụ gọi ở edge. Retry do người dùng khởi tạo, xem và đồng ý cho đúng payload của lượt mới. Giữ bản nháp; không reset dataset.
 - Kiểm `T11`, `T15`, `T16`, `T20` và `NL-01`–`NL-10` qua gateway và đường offline thật.
+
+## Xác nhận gửi ở bước lập kế hoạch và xuất
+
+Sau khi người dùng xác nhận, client gửi DTO đã hiển thị đến POST /api/plan hoặc POST /api/dashboard. DTO dùng bí danh cột và thuộc tính cho phép. Client kiểm phản hồi trước khi ánh xạ đề xuất sang cột hiện hành. Kết quả cục bộ được ghi nguồn local_fallback.

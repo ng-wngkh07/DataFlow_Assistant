@@ -343,23 +343,22 @@ function parseStrictJson(text: string, maxDepth: number): JsonAstValue {
 	return root;
 }
 
-function astToPlainJson(val: JsonAstValue): unknown {
+function astToExactJsonString(val: JsonAstValue): string {
 	switch (val.kind) {
 		case "null":
-			return null;
+			return "null";
 		case "boolean":
-			return val.value;
+			return val.value ? "true" : "false";
 		case "string":
-			return val.value;
+			return JSON.stringify(val.value);
 		case "number":
-			return Number(val.lexeme);
+			return val.lexeme;
 		case "array":
-			return val.items.map(astToPlainJson);
-		case "object": {
-			const obj: Record<string, unknown> = {};
-			for (const [k, v] of val.entries) obj[k] = astToPlainJson(v);
-			return obj;
-		}
+			return `[${val.items.map(astToExactJsonString).join(",")}]`;
+		case "object":
+			return `{${val.entries
+				.map(([k, v]) => `${JSON.stringify(k)}:${astToExactJsonString(v)}`)
+				.join(",")}}`;
 	}
 }
 
@@ -381,7 +380,7 @@ function astScalarToCell(val: JsonAstValue): CanonicalCell {
 			return { tag: "decimal", value: val.lexeme, lexeme: val.lexeme };
 		case "array":
 		case "object":
-			return { tag: "text", value: JSON.stringify(astToPlainJson(val)) };
+			return { tag: "text", value: astToExactJsonString(val) };
 	}
 }
 

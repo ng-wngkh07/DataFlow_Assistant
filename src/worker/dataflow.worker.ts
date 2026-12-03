@@ -1,9 +1,13 @@
 import { importCsvBytes } from "../adapters/csv.ts";
 import type { StageState } from "../compiler/transforms.ts";
 import {
+	type AiGoalEnum,
+	AiGoalEnumSchema,
 	type ApprovalGrant,
 	BUDGET_LIMITS,
+	buildConsentDashboardPayload,
 	buildConsentPlanPayload,
+	buildLocalFallbackDashboardSpecs,
 	type CanonicalRow,
 	canonicalCellDisplay,
 	canonicalCellToNumber,
@@ -29,8 +33,13 @@ import {
 	buildDashboardSeries,
 	type ChartFamily,
 	COLUMNAR_CHART_ROW_LIMIT,
+	movieIdColumn,
 	type ViewFilterSpec,
 } from "../views/dashboard/series.ts";
+import {
+	exportGenreRelation,
+	verifiedGenreStep,
+} from "../views/export-genres.ts";
 import { exportVerifiedHtml } from "../views/export-html.ts";
 import { createVerifiedJsonWriter } from "../views/export-json.ts";
 import { createVerifiedXlsxWriter } from "../views/export-xlsx.ts";
@@ -513,10 +522,34 @@ async function handleMessage(msg: Record<string, unknown>) {
 	// Real Adaptive Coverage + Privacy-Safe AI Consent Payload built directly on Worker snapshot rows
 	if (msg.type === "BUILD_AI_CONSENT") {
 		const requestId = String(msg.requestId ?? "");
+		const wsKey = scheduler.getWorkspaceKey();
+		const expectedGen =
+			typeof msg.expectedGeneration === "number"
+				? msg.expectedGeneration
+				: generation;
+		const expectedEpoch =
+			typeof msg.expectedEpoch === "number" ? msg.expectedEpoch : wsKey.epoch;
+		if (expectedGen !== generation || expectedEpoch !== wsKey.epoch) {
+			self.postMessage({
+				type: "BUILD_AI_CONSENT_RESULT",
+				requestId,
+				generation,
+				epoch: wsKey.epoch,
+				revision: wsKey.revision,
+				data: null,
+			});
+			return;
+		}
 		const language = (msg.language === "en" ? "en" : "vi") as "vi" | "en";
-		const goals = Array.isArray(msg.goals)
-			? (msg.goals as string[])
-			: ["clean_duplicates"];
+		const rawGoals = Array.isArray(msg.goals) ? msg.goals : [];
+		const goals: AiGoalEnum[] = [];
+		for (const g of rawGoals) {
+			const parsedGoal = AiGoalEnumSchema.safeParse(g);
+			if (parsedGoal.success && !goals.includes(parsedGoal.data)) {
+				goals.push(parsedGoal.data);
+			}
+		}
+		if (goals.length === 0) goals.push("general_cleaning");
 		const includeCategoryColumns = Array.isArray(msg.includeCategoryColumns)
 			? (msg.includeCategoryColumns as string[])
 			: [];
@@ -530,6 +563,8 @@ async function handleMessage(msg: Record<string, unknown>) {
 				type: "BUILD_AI_CONSENT_RESULT",
 				requestId,
 				generation,
+				epoch: wsKey.epoch,
+				revision: wsKey.revision,
 				data: null,
 			});
 			return;
@@ -557,7 +592,79 @@ async function handleMessage(msg: Record<string, unknown>) {
 			type: "BUILD_AI_CONSENT_RESULT",
 			requestId,
 			generation,
+			epoch: wsKey.epoch,
+			revision: wsKey.revision,
 			data: built,
+		});
+		return;
+	}
+
+	if (msg.type === "BUILD_DASHBOARD_AI_CONSENT") {
+		const requestId = String(msg.requestId ?? "");
+		const wsKey = scheduler.getWorkspaceKey();
+		const expectedGen =
+			typeof msg.expectedGeneration === "number"
+				? msg.expectedGeneration
+				: generation;
+		const expectedEpoch =
+			typeof msg.expectedEpoch === "number" ? msg.expectedEpoch : wsKey.epoch;
+		const runId = String(msg.runId ?? "");
+		const language = (msg.language === "en" ? "en" : "vi") as "vi" | "en";
+		const planSteps = Array.isArray(msg.planSteps)
+			? (msg.planSteps as Plan["steps"])
+			: [];
+
+		const verifiedManifest = columnarMode
+			? columnarVerifiedManifest
+			: scheduler.getVerifiedRun(runId)?.manifest;
+		if (
+			expectedGen !== generation ||
+			expectedEpoch !== wsKey.epoch ||
+			!verifiedManifest ||
+			verifiedManifest.runId !== runId
+		) {
+			self.postMessage({
+				type: "BUILD_DASHBOARD_AI_CONSENT_RESULT",
+				requestId,
+				generation,
+				epoch: wsKey.epoch,
+				revision: wsKey.revision,
+				data: null,
+			});
+			return;
+		}
+
+		const rows =
+			columnarMode && columnarSession
+				? await columnarSession.readSampleCanonicalRows(
+						COLUMNAR_CHART_ROW_LIMIT,
+						verifiedManifest.columns,
+					)
+				: (scheduler.getVerifiedRun(runId)?.rows ?? []);
+
+		const built = buildConsentDashboardPayload({
+			language,
+			columns: verifiedManifest.columns,
+			rows,
+			planSteps,
+		});
+		const fallbackSpecs = buildLocalFallbackDashboardSpecs({
+			columns: verifiedManifest.columns,
+			multiValueGenreColumnIds: built.multiValueGenreColumnIds,
+		});
+		self.postMessage({
+			type: "BUILD_DASHBOARD_AI_CONSENT_RESULT",
+			requestId,
+			generation,
+			epoch: wsKey.epoch,
+			revision: wsKey.revision,
+			data: {
+				...built,
+				runId: verifiedManifest.runId,
+				planDigest: verifiedManifest.planDigest,
+				policyDigest: verifiedManifest.policyDigest,
+				fallbackSpecs,
+			},
 		});
 		return;
 	}
@@ -986,11 +1093,24 @@ async function handleMessage(msg: Record<string, unknown>) {
 				reject("STALE_REQUEST", "unverified_or_missing_run");
 				return;
 			}
-			const sampleRows = await columnarSession.readSampleCanonicalRows(
-				COLUMNAR_CHART_ROW_LIMIT,
-				columnarVerifiedManifest?.columns,
+			const filter = payload.viewFilter as ViewFilterSpec | undefined;
+			const fields = new Set([
+				payload.xColumnId,
+				payload.yColumnId,
+				payload.seriesColumnId,
+				filter?.columnId,
+			]);
+			const movieIdColumnId = movieIdColumn(columnarVerifiedManifest.columns);
+			fields.add(movieIdColumnId);
+			const chartRows = await columnarSession.readVerifiedChartRows(
+				columnarVerifiedManifest.columns.filter((column) =>
+					fields.has(column.columnId),
+				),
+				columnarVerifiedManifest.verifiedRowCount,
+				checkCancelled,
 			);
-			const series = buildDashboardSeries(sampleRows, {
+			const series = buildDashboardSeries(chartRows, {
+				movieIdColumnId,
 				family: payload.family as ChartFamily,
 				xColumnId: String(payload.xColumnId ?? "c1"),
 				yColumnId:
@@ -1000,6 +1120,16 @@ async function handleMessage(msg: Record<string, unknown>) {
 						? payload.seriesColumnId
 						: undefined,
 				aggregation: (payload.aggregation as "sum" | "mean" | "count") ?? "sum",
+				genreAttribution:
+					payload.genreAttribution === "equal_split" ||
+					payload.genreAttribution === "primary"
+						? payload.genreAttribution
+						: "none",
+				genreDelimiter:
+					typeof payload.genreDelimiter === "string"
+						? payload.genreDelimiter
+						: undefined,
+				topN: typeof payload.topN === "number" ? payload.topN : undefined,
 				viewFilter: payload.viewFilter as ViewFilterSpec | undefined,
 			});
 			self.postMessage({
@@ -1023,6 +1153,25 @@ async function handleMessage(msg: Record<string, unknown>) {
 			const format = payload.format;
 			const options = (payload.options ?? {}) as Record<string, unknown>;
 			if (format === "csv") {
+				if (typeof options.genreStepId === "string") {
+					const step =
+						columnarVerifiedPlan &&
+						verifiedGenreStep(columnarVerifiedPlan.plan, options.genreStepId);
+					const cols = manifest.columns.filter(
+						(c) => c.columnId === step?.source,
+					);
+					if (!step || !cols.length) {
+						reject("EXPORT_FAILED", "genre_source_unavailable");
+						return;
+					}
+					const rows = await columnarSession.readVerifiedChartRows(
+						cols,
+						manifest.verifiedRowCount,
+						checkCancelled,
+					);
+					send("OK", exportGenreRelation(rows, step.source, step.key));
+					return;
+				}
 				const stepId = options.rejectedStepId;
 				const verified = columnarVerifiedPlan;
 				const expected =
@@ -1108,8 +1257,55 @@ async function handleMessage(msg: Record<string, unknown>) {
 				BUDGET_LIMITS.maxPreviewRows,
 				manifest.columns,
 			);
+			const rawChartSpecs = Array.isArray(options.charts)
+				? (options.charts as {
+						title: string;
+						reasonCode?: string;
+						origin?: "primary" | "fallback" | "local_fallback" | "manual";
+						family: ChartFamily;
+						xColumnId: string;
+						yColumnId?: string;
+						seriesColumnId?: string;
+						aggregation?: "sum" | "mean" | "count";
+						genreAttribution?: "none" | "equal_split" | "primary";
+						genreDelimiter?: string;
+						topN?: number;
+					}[])
+				: [];
+			const fields = new Set(
+				rawChartSpecs.flatMap((spec) => [
+					spec.xColumnId,
+					spec.yColumnId,
+					spec.seriesColumnId,
+				]),
+			);
+			const movieIdColumnId = movieIdColumn(manifest.columns);
+			fields.add(movieIdColumnId);
+			const chartRows = rawChartSpecs.length
+				? await columnarSession.readVerifiedChartRows(
+						manifest.columns.filter((column) => fields.has(column.columnId)),
+						manifest.verifiedRowCount,
+						checkCancelled,
+					)
+				: [];
+			const charts = rawChartSpecs.map((spec) => ({
+				title: spec.title,
+				reasonCode: spec.reasonCode,
+				origin: spec.origin,
+				series: buildDashboardSeries(chartRows, {
+					movieIdColumnId,
+					family: spec.family,
+					xColumnId: spec.xColumnId,
+					yColumnId: spec.yColumnId,
+					seriesColumnId: spec.seriesColumnId,
+					aggregation: spec.aggregation,
+					genreAttribution: spec.genreAttribution,
+					genreDelimiter: spec.genreDelimiter,
+					topN: spec.topN,
+				}),
+			}));
 			checkCancelled();
-			send("OK", exportVerifiedHtml(manifest, rows).artifact);
+			send("OK", exportVerifiedHtml(manifest, rows, { charts }).artifact);
 			return;
 		}
 	}

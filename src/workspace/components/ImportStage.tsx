@@ -241,6 +241,25 @@ export function ImportStage({ ws }: ImportStageProps) {
 							</button>
 						))}
 
+						{ws.needsInput.nestedArrayOption ? (
+							<button
+								type="button"
+								data-testid="needs-input-nested-json"
+								className="kn-btn kn-btn-mint"
+								onClick={() =>
+									void ws.resolveNeedsInput({
+										allowNestedArrayAsJsonText: true,
+									})
+								}
+							>
+								{tr(
+									ws.locale,
+									"Giữ mảng JSON lồng nhau dạng text (allowNestedArrayAsJsonText)",
+									"Keep Nested JSON Arrays as Scalar Text (allowNestedArrayAsJsonText)",
+								)}
+							</button>
+						) : null}
+
 						{ws.needsInput.format === "csv" ? (
 							<>
 								<button
