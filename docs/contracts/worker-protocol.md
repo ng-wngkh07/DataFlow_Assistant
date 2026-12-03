@@ -42,3 +42,10 @@ Final    { v, requestId, jobId?, generation, epoch, revision?, status, data? | e
 | RESET | nextEpoch | Đóng quyền đọc của epoch cũ và thu hồi stage/grant/run/cache gắn nguồn. |
 
 Một job nặng mỗi tab. UI gộp các lần chỉnh preview đang chờ, gửi draft mới sau khi job hiện tại kết thúc hoặc hủy. Worker trả `WORKER_BUSY` với lệnh nặng trùng trong cùng workspace. CANCEL/RESET và INVALIDATE_DRAFT vẫn được tiếp nhận; scheduler kiểm token trước công bố. UI chỉ áp kết quả khớp request, generation, epoch, revision và job hiện còn chờ. Preview/approval còn phải khớp draftSeq hiện hành. Riêng IMPORT nhận revision mới trong epoch đúng. Request đã kết thúc hoặc bị hủy không thể khôi phục UI state. [Workflow lỗi](../algorithms/error-handling.md) quy định retry và điều kiện generation mới.
+
+Các trường tùy chọn sau thuộc policy hoặc bước đã xác nhận và tham gia tính digest hiện hành. Plan cũ bỏ qua các trường này vẫn dùng cách đối chiếu công thức chung.
+
+- `derive_formula_check` ở chế độ `check` nhận `businessRule` cho phép chọn DOM03, DOM08, DOM10 hoặc DOM12. Người dùng chọn quy tắc, biểu thức và cột quan sát. Preview so sánh kết quả decimal đã làm tròn theo scale với giá trị nguồn trong tolerance và giữ nguyên ô. Lỗi mẫu số bằng 0 trả NUM08.
+- `aggregate_group.dimension` liên kết cột đơn vị hoặc tiền tệ. Nhóm có nhiều đơn vị hoặc thiếu đơn vị trả metric null và chẩn đoán NUM05/NUM06. Đếm dòng vẫn khả dụng.
+- `policy.boundRules` lưu tối đa 32 kiểm tra đã chọn, kèm mã, cột chính, cột đối chiếu hoặc hai biên khi cần. Khoảng ngày ISO và miền số bao gồm cả hai biên. Mỗi quy tắc đếm các dòng đủ dữ kiện và giữ tối đa 500 chỉ số dòng vi phạm. Cấu hình chạy trong worker trên thiết bị.
+- `policy.formulaComparison` cho phép chọn sai số mặc định hoặc đánh dấu chính sách đối chiếu cache XLSX chưa quyết định. Sau bước thay đổi dữ liệu, preview và manifest ghi FX08 khi một công thức còn trong bảng phụ thuộc vào ô bị thay đổi hoặc bị loại.

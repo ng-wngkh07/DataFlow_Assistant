@@ -388,8 +388,8 @@ export function auditSheetFormulas(
 	if (options?.removedAddresses) {
 		for (const a of options.removedAddresses) staleQueue.push(a.toUpperCase());
 	}
-	while (staleQueue.length > 0) {
-		const cur = staleQueue.shift();
+	for (let i = 0; i < staleQueue.length; i++) {
+		const cur = staleQueue[i];
 		if (!cur) continue;
 		const dependents = reverseDeps.get(cur);
 		if (!dependents) continue;

@@ -53,7 +53,12 @@ export function FormulaStudio({
 							});
 						} else {
 							const targetColumnId = `${step.id}_calc`;
-							onChange({ ...step, mode: "create", targetColumnId });
+							onChange({
+								...step,
+								mode: "create",
+								businessRule: undefined,
+								targetColumnId,
+							});
 						}
 					}}
 				>
@@ -63,6 +68,29 @@ export function FormulaStudio({
 					</option>
 				</select>
 			</label>
+			{step.mode === "check" && (
+				<label>
+					Quy tắc đối chiếu đã xác nhận{" "}
+					<select
+						data-testid="formula-rule"
+						value={step.businessRule ?? ""}
+						onChange={(event) =>
+							onChange({
+								...step,
+								businessRule:
+									(event.target.value as FormulaStep["businessRule"]) ||
+									undefined,
+							})
+						}
+					>
+						<option value="">Công thức chung</option>
+						<option value="DOM03">Thành tiền bán hàng</option>
+						<option value="DOM08">Tỷ lệ marketing</option>
+						<option value="DOM10">Tổng tài chính</option>
+						<option value="DOM12">Phương trình tồn kho</option>
+					</select>
+				</label>
+			)}
 			{step.mode === "check" && (
 				<label>
 					Cột đối chiếu{" "}

@@ -279,6 +279,10 @@ export function formatDiagnosticTitle(
 			`Công thức cũ (stale) sau khi dữ liệu phụ thuộc đổi`,
 			`Formula cache stale after dependent edit`,
 		],
+		DOM03: [
+			`Thành tiền lệch công thức bán hàng đã xác nhận`,
+			`Sales total differs from the confirmed formula`,
+		],
 		DOM02: [
 			`Có ${diag.count} giá trị số lượng/đơn giá âm${col}`,
 			`${diag.count} negative quantity/price values${col}`,

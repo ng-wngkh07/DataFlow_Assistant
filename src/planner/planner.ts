@@ -21,6 +21,7 @@ import {
 	type SnapshotTable,
 	type StepEffectSummary,
 } from "../domain/index.ts";
+import { staleFormulaWarnings } from "../profiler/profile.ts";
 
 export interface StepDependencyMeta {
 	stepId: string;
@@ -268,6 +269,7 @@ export function validateAndNormalizePlan(
 			writtenCols.add(step.targetColumnId);
 		} else if (step.op === "aggregate_group") {
 			for (const cid of step.groupColumnIds) readCols.add(cid);
+			if (step.dimension) readCols.add(step.dimension.columnId);
 			if (step.measureColumnId) readCols.add(step.measureColumnId);
 			else if (step.aggregation !== "count_rows") {
 				return {
@@ -422,6 +424,15 @@ export function buildPreviewReport(
 		}
 	}
 
+	const lastEffect = stepEffects.at(-1);
+	if (
+		lastEffect &&
+		snapshot.formulas.length &&
+		stepEffects.some((e) => e.removedRowCount || e.modifiedCellCount)
+	)
+		lastEffect.warnings.push(
+			...staleFormulaWarnings(snapshot, currentState.rows),
+		);
 	const keptRids = new Set(currentState.rows.map((r) => r.rid));
 	const removedSampleRids: number[] = [];
 	for (const r of snapshot.rows) {

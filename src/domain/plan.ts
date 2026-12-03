@@ -265,6 +265,7 @@ export const PlanStepSchema = z.discriminatedUnion("op", [
 			enabled: z.boolean().default(true),
 			op: z.literal("derive_formula_check"),
 			mode: z.enum(["check", "create"]),
+			businessRule: z.enum(["DOM03", "DOM08", "DOM10", "DOM12"]).optional(),
 			expression: FormulaExprAstSchema,
 			targetColumnId: AsciiIdSchema,
 			targetLabel: z.string().min(1).max(128).optional(),
@@ -309,6 +310,10 @@ export const PlanStepSchema = z.discriminatedUnion("op", [
 			id: AsciiIdSchema,
 			enabled: z.boolean().default(true),
 			op: z.literal("aggregate_group"),
+			dimension: z
+				.object({ kind: z.enum(["currency", "unit"]), columnId: AsciiIdSchema })
+				.strict()
+				.optional(),
 			groupColumnIds: z.array(AsciiIdSchema).min(1).max(8),
 			measureColumnId: AsciiIdSchema.optional(),
 			aggregation: z.enum([
@@ -373,6 +378,38 @@ export const PolicySnapshotSchema = z
 		missingTokensByColumn: z
 			.record(z.string(), z.array(z.string().max(32)).max(16))
 			.default({}),
+		boundRules: z
+			.array(
+				z
+					.object({
+						code: z.enum([
+							"DAT05",
+							"DAT07",
+							"DAT10",
+							"DAT11",
+							"NUM01",
+							"NUM03",
+							"NUM04",
+							"DAT08",
+							"DAT09",
+							"DOM05",
+							"DOM07",
+							"DOM11",
+							"DOM01",
+							"DOM06",
+							"DOM09",
+							"NUM07",
+						]),
+						column: AsciiIdSchema,
+						other: AsciiIdSchema.optional(),
+						min: z.string().max(64).optional(),
+						max: z.string().max(64).optional(),
+					})
+					.strict(),
+			)
+			.max(32)
+			.optional(),
+		formulaComparison: z.enum(["default", "undecided"]).optional(),
 		columnRoles: z.record(z.string(), ColumnRoleSchema).default({}),
 		columnUnits: z.record(z.string(), z.string().max(32)).default({}),
 		columnTargetTypes: z

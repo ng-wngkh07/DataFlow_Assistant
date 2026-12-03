@@ -556,6 +556,37 @@ export function StepInspector({
 			{step.op === "aggregate_group" && (
 				<div className="grid grid-cols-2 gap-2">
 					<label className="flex flex-col gap-1">
+						<span>Đối chiếu đơn vị khi tổng hợp</span>
+						<select
+							value={
+								step.dimension
+									? step.dimension.kind + ":" + step.dimension.columnId
+									: ""
+							}
+							onChange={(e) => {
+								const [kind, id] = e.target.value.split(":");
+								onChange({
+									...step,
+									dimension: id
+										? {
+												kind: kind === "currency" ? "currency" : "unit",
+												columnId: id,
+											}
+										: undefined,
+								});
+							}}
+						>
+							<option value="">Chưa liên kết cột đơn vị</option>
+							{columns.flatMap((c) =>
+								["currency", "unit"].map((k) => (
+									<option key={k + c.columnId} value={k + ":" + c.columnId}>
+										{k === "currency" ? "Tiền tệ" : "Đơn vị"} · {c.displayLabel}
+									</option>
+								)),
+							)}
+						</select>
+					</label>
+					<label className="flex flex-col gap-1">
 						<span>Group By</span>
 						<select
 							value={step.groupColumnIds[0] ?? columns[0]?.columnId ?? "c1"}

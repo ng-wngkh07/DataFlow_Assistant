@@ -297,6 +297,7 @@ export function App() {
 					const d = impRes.data as
 						| {
 								availableSheets?: string[];
+								headerChoice?: { sheetName: string; index: number };
 								candidateTables?: string[];
 								candidates?: NeedsInputContext["csvCandidates"];
 								fault?: Fault;
@@ -307,6 +308,7 @@ export function App() {
 						file: source.file,
 						bytes: source.bytes,
 						availableSheets: d?.availableSheets,
+						headerChoice: d?.headerChoice,
 						candidateTables: d?.candidateTables,
 						csvCandidates: d?.candidates,
 					});

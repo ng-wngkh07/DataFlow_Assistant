@@ -13,10 +13,15 @@ import {
 	type FormulaCellMetadata,
 	type SnapshotTable,
 } from "../domain/index.ts";
-import { inferColumnRoleAndType, inferTableContext } from "./csv.ts";
+import {
+	inferColumnRoleAndType,
+	inferTableContext,
+	suggestedHeader,
+} from "./csv.ts";
 
 export interface XlsxImportOptions {
 	sheetName?: string;
+	headerRowIndex?: number;
 	hasHeader?: boolean;
 	maxCompressedBytes?: number;
 	maxDecompressedBytes?: number;
@@ -31,7 +36,8 @@ export type XlsxImportResult =
 	| {
 			kind: "needs_input";
 			fault: Fault;
-			availableSheets: string[];
+			availableSheets?: string[];
+			headerChoice?: { sheetName: string; index: number };
 	  }
 	| { kind: "error"; fault: Fault };
 
@@ -408,7 +414,8 @@ export function importXlsxBytes(
 	const range = XLSX.utils.decode_range(sheet["!ref"]);
 	const totalCols = range.e.c - range.s.c + 1;
 	const hasHeader = options.hasHeader ?? true;
-	const dataStartRow = hasHeader ? range.s.r + 1 : range.s.r;
+	const headerRow = options.headerRowIndex ?? range.s.r;
+	const dataStartRow = hasHeader ? headerRow + 1 : headerRow;
 	const totalDataRows = range.e.r - dataStartRow + 1;
 
 	const maxRows = options.maxRows ?? BUDGET_LIMITS.maxRows;
@@ -452,6 +459,39 @@ export function importXlsxBytes(
 		};
 	}
 
+	if (
+		options.headerRowIndex === undefined &&
+		options.hasHeader === undefined &&
+		totalCols > 1
+	) {
+		const sample = Array.from(
+			{ length: Math.min(14, range.e.r - range.s.r + 1) },
+			(_, r) =>
+				Array.from({ length: totalCols }, (_, c) =>
+					String(
+						sheet[
+							XLSX.utils.encode_cell({ r: r + range.s.r, c: c + range.s.c })
+						]?.v ?? "",
+					),
+				),
+		);
+		const suggested = suggestedHeader(sample);
+		if (suggested !== undefined)
+			return {
+				kind: "needs_input",
+				fault: createFault({
+					code: "AMBIGUOUS_LAYOUT",
+					family: "IMP07",
+					reason: "possible_title_before_header",
+					phase: "IMPORT",
+					retryKind: "after_input",
+				}),
+				headerChoice: {
+					sheetName: selectedSheetName,
+					index: range.s.r + suggested,
+				},
+			};
+	}
 	const importDiagnostics: DiagnosticRecord[] = [];
 	const mergedRanges: string[] = [];
 	const nonAnchorMergedAddrs = new Set<string>();
@@ -493,7 +533,7 @@ export function importXlsxBytes(
 	const rawHeaders: string[] = [];
 	for (let c = range.s.c; c <= range.e.c; c++) {
 		if (hasHeader) {
-			const addr = XLSX.utils.encode_cell({ r: range.s.r, c });
+			const addr = XLSX.utils.encode_cell({ r: headerRow, c });
 			const hCell = sheet[addr] as XLSX.CellObject | undefined;
 			rawHeaders.push(
 				hCell?.v !== undefined && hCell.v !== null

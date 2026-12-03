@@ -19,6 +19,7 @@ import type {
 	SnapshotDescriptor,
 } from "../../domain/index.ts";
 import { formatDiagnosticTitle, type Locale, t } from "../i18n.ts";
+import { BoundRuleEditor } from "./BoundRuleEditor.tsx";
 import { type ColumnQuickAction, DataGrid } from "./DataGrid.tsx";
 
 export interface NeedsInputContext {
@@ -26,6 +27,7 @@ export interface NeedsInputContext {
 	file?: File;
 	bytes?: Uint8Array;
 	availableSheets?: string[];
+	headerChoice?: { sheetName: string; index: number };
 	candidateTables?: string[];
 	csvCandidates?: {
 		delimiters: ("," | ";" | "\t")[];
@@ -296,6 +298,35 @@ export function ImportStage({
 						</span>
 					</div>
 
+					{needsInput.headerChoice && (
+						<form
+							onSubmit={(e) => {
+								e.preventDefault();
+								const form = new FormData(e.currentTarget);
+								onResolveNeedsInput({
+									sheetName: needsInput.headerChoice?.sheetName,
+									headerRowIndex: Number(form.get("row")) - 1,
+									hasHeader: form.has("header"),
+								});
+							}}
+						>
+							<label>
+								Dòng đầu bảng{" "}
+								<input
+									name="row"
+									type="number"
+									min={1}
+									required
+									defaultValue={needsInput.headerChoice.index + 1}
+								/>
+							</label>
+							<label>
+								<input name="header" type="checkbox" defaultChecked /> Dòng đầu
+								chứa tên cột
+							</label>
+							<button type="submit">Đọc bảng đã chọn</button>
+						</form>
+					)}
 					{needsInput.availableSheets && (
 						<div className="flex flex-wrap items-center gap-2 text-xs">
 							<span>
@@ -520,6 +551,28 @@ export function ImportStage({
 						</div>
 					</div>
 
+					<BoundRuleEditor
+						columns={profile.columnProfiles}
+						policy={policy}
+						onChange={onPolicyChange}
+					/>
+					{profile.formulaAudits.length > 0 && (
+						<label>
+							<input
+								type="checkbox"
+								checked={policy.formulaComparison !== "undecided"}
+								onChange={(e) =>
+									onPolicyChange({
+										...policy,
+										formulaComparison: e.target.checked
+											? "default"
+											: "undecided",
+									})
+								}
+							/>{" "}
+							Dùng sai số đối chiếu công thức mặc định (10⁻⁹)
+						</label>
+					)}
 					{/* Sub-Tabs: Diagnostics & Formulas | Column Profiles & Policy | Raw Data Grid */}
 					<div className="df-card p-4 flex flex-col gap-4">
 						<div

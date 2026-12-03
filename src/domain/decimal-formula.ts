@@ -1,3 +1,4 @@
+import type { DiagnosticRecord, PlanStep } from "./index.ts";
 import type { FormulaExprAst } from "./plan.ts";
 
 type Fraction = { numerator: bigint; denominator: bigint };
@@ -111,5 +112,61 @@ export function evaluateRoundedDecimal(
 			(scale === 0
 				? digits
 				: `${digits.slice(0, -scale)}.${digits.slice(-scale)}`),
+	};
+}
+
+export function compareConfirmedFormula(
+	step: Extract<PlanStep, { op: "derive_formula_check" }>,
+	read: (columnId: string) => string | undefined,
+	rid: number,
+): DiagnosticRecord | undefined {
+	const rule = step.businessRule;
+	if (!rule) return;
+	const result = evaluateRoundedDecimal(step.expression, read, step.scale);
+	const observed = read(step.targetColumnId);
+	const actual = parse(observed ?? "", "non_numeric_target");
+	let failure = !result.ok
+		? result.reason
+		: !actual.ok
+			? actual.reason
+			: undefined;
+	if (result.ok && actual.ok) {
+		const expected = parse(result.value, "decimal_precision_limit");
+		const tolerance = parse(String(step.tolerance), "invalid_tolerance");
+		if (expected.ok && tolerance.ok) {
+			const a = actual.value,
+				b = expected.value,
+				t = tolerance.value;
+			if (
+				abs(a.numerator * b.denominator - b.numerator * a.denominator) *
+					t.denominator <=
+				t.numerator * a.denominator * b.denominator
+			)
+				return;
+		} else failure = "decimal_precision_limit";
+	}
+	const family = failure
+		? failure === "division_by_zero"
+			? "NUM08"
+			: "FX06"
+		: rule;
+	return {
+		id: `step-${step.id}-${family}-r${rid}`,
+		family,
+		reason: failure ?? "confirmed_formula_mismatch",
+		ruleVersion: 1,
+		status: "VIOLATION",
+		severity: "warning",
+		scope: `cell:${step.targetColumnId}:${rid}`,
+		columnId: step.targetColumnId,
+		rid,
+		count: 1,
+		messageKey: `diag.${family.toLowerCase()}`,
+		safeArgs: {
+			rule: rule,
+			expected: result.ok ? result.value : "",
+			observed: observed ?? "",
+			rid,
+		},
 	};
 }

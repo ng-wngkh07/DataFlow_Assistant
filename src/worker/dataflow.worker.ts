@@ -1,3 +1,4 @@
+import { importCsvBytes } from "../adapters/csv.ts";
 import type { StageState } from "../compiler/transforms.ts";
 import {
 	type ApprovalGrant,
@@ -655,6 +656,37 @@ async function handleMessage(msg: Record<string, unknown>) {
 					(scheduler.getSnapshot()?.descriptor.rowCount ?? 0) >=
 						BUDGET_LIMITS.columnarThresholdRows));
 		if (shouldRouteColumnar) {
+			if (
+				file.size >= BUDGET_LIMITS.columnarThresholdBytes &&
+				file.size <= BUDGET_LIMITS.maxCsvBytes &&
+				options.hasHeader === undefined &&
+				options.headerRowIndex === undefined
+			) {
+				const prefix = new Uint8Array(await file.slice(0, 65536).arrayBuffer());
+				const end = prefix.lastIndexOf(10);
+				if (end > 0) {
+					const layout = importCsvBytes(
+						prefix.subarray(0, end),
+						{},
+						{ generation, epoch: Number(msg.epoch ?? 1) },
+					);
+					if (
+						layout.kind === "needs_input" &&
+						layout.fault.family === "IMP07"
+					) {
+						self.postMessage({
+							v: 1,
+							requestId: String(msg.requestId ?? ""),
+							generation,
+							epoch: Number(msg.epoch ?? 1),
+							status: "NEEDS_INPUT",
+							data: { fault: layout.fault, candidates: layout.candidates },
+						});
+						return;
+					}
+				}
+			}
+
 			if (!columnarSession) columnarSession = new DuckDbColumnarSession();
 			columnarMode = true;
 			const epoch = Number(msg.epoch ?? 1);
@@ -663,6 +695,7 @@ async function handleMessage(msg: Record<string, unknown>) {
 				{
 					delimiter: options.delimiter as "," | ";" | "\t" | undefined,
 					hasHeader: options.hasHeader as boolean | undefined,
+					headerRowIndex: options.headerRowIndex as number | undefined,
 				},
 				{ generation, epoch },
 			);
