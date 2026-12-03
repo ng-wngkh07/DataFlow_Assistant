@@ -41,11 +41,13 @@ import { NodeInspectorDrawer } from "./NodeInspectorDrawer.tsx";
 import { OutlierAdvisorPanel } from "./OutlierAdvisorPanel.tsx";
 import { PlanFlowCanvas } from "./PlanFlowCanvas.tsx";
 import { RecipeGalleryPanel } from "./RecipeGalleryPanel.tsx";
+import { type LoadSourceRows, StepDiagnostics } from "./StepDiagnostics.tsx";
 import { SuggestionHub } from "./SuggestionHub.tsx";
 
 type LeftTab = "advisor" | "palette" | "gallery" | "tools";
 
 interface PlanStageProps {
+	loadSourceRows: LoadSourceRows;
 	initialPrompt: string;
 	leftTab: LeftTab;
 	onLeftTabChange: (tab: LeftTab) => void;
@@ -219,6 +221,7 @@ const NODE_PALETTE_GROUPS: {
 ];
 
 export function PlanStage({
+	loadSourceRows,
 	initialPrompt,
 	leftTab,
 	onLeftTabChange,
@@ -897,6 +900,11 @@ export function PlanStage({
 								</span>
 							</div>
 
+							<StepDiagnostics
+								effects={preview.stepEffects}
+								locale={locale}
+								load={loadSourceRows}
+							/>
 							<DataGrid
 								columns={preview.columns}
 								rows={pagedPreviewRows}

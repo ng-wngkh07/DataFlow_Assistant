@@ -109,7 +109,11 @@ export function collectColumnRules(
 	const found: DiagnosticRecord[] = [];
 	for (const { predicate: _predicate, ...rule } of rules) {
 		const count = Number(stats[rule.family] ?? 0);
-		if (count)
+		if (count) {
+			const affectedRids = Array.from(
+				stats[`${rule.family}_rids`] as Iterable<bigint>,
+				Number,
+			);
 			found.push({
 				...rule,
 				id: `col-${rule.family}-${columnId}`,
@@ -118,9 +122,11 @@ export function collectColumnRules(
 				columnId,
 				count,
 				denominator,
-				rid: Number(stats[rule.family + "_rid"]),
+				rid: affectedRids[0],
+				affectedRids,
 				safeArgs: { columnId, count },
 			});
+		}
 	}
 	return found;
 }

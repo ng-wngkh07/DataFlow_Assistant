@@ -917,6 +917,69 @@ export function ImportStage({
 													/>
 													Treat N/A as missing
 												</label>
+												<label>
+													<input
+														type="checkbox"
+														aria-label={`Required for ${cp.displayLabel}`}
+														checked={policy.requiredColumns.includes(
+															cp.columnId,
+														)}
+														disabled={
+															!policy.requiredColumns.includes(cp.columnId) &&
+															policy.requiredColumns.length >= 100
+														}
+														onChange={(e) =>
+															onPolicyChange({
+																...policy,
+																requiredColumns: e.target.checked
+																	? [...policy.requiredColumns, cp.columnId]
+																	: policy.requiredColumns.filter(
+																			(id) => id !== cp.columnId,
+																		),
+															})
+														}
+													/>
+													{locale === "vi"
+														? " Bắt buộc có giá trị"
+														: " Required value"}
+												</label>
+												<label>
+													{locale === "vi" ? "Kiểu đích " : "Target type "}
+													<select
+														aria-label={`Target type for ${cp.displayLabel}`}
+														value={policy.columnTargetTypes[cp.columnId] ?? ""}
+														onChange={(e) => {
+															const types = { ...policy.columnTargetTypes };
+															const value = e.target.value as
+																| PolicySnapshot["columnTargetTypes"][string]
+																| "";
+															if (value) types[cp.columnId] = value;
+															else delete types[cp.columnId];
+															onPolicyChange({
+																...policy,
+																columnTargetTypes: types,
+															});
+														}}
+													>
+														<option value="">
+															{locale === "vi"
+																? "Chưa xác nhận"
+																: "Unspecified"}
+														</option>
+														{Object.entries({
+															text: ["Văn bản", "Text"],
+															integer: ["Số nguyên", "Integer"],
+															decimal: ["Số thập phân", "Decimal"],
+															date: ["Ngày", "Date"],
+															timestamp: ["Ngày giờ", "Timestamp"],
+															boolean: ["Đúng/sai", "Boolean"],
+														}).map(([type, labels]) => (
+															<option key={type} value={type}>
+																{labels[locale === "vi" ? 0 : 1]}
+															</option>
+														))}
+													</select>
+												</label>
 											</div>
 										</div>
 									);

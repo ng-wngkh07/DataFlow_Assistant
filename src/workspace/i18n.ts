@@ -190,6 +190,59 @@ export function formatDiagnosticTitle(
 ): string {
 	const col = diag.columnId ? ` (${diag.columnId})` : "";
 	const map: Record<string, [string, string]> = {
+		SCH07: [
+			"Cột thiếu dữ liệu số để tính giá trị điền",
+			"No numeric values available to calculate the fill value",
+		],
+		SCH08: ["Bước lọc loại toàn bộ dòng", "The filter removes every row"],
+		TXT03: [
+			"Giá trị sai quy tắc viết hoa đã chọn",
+			"Value differs from the selected casing",
+		],
+		TXT05: ["Mã định danh có số 0 ở đầu", "Identifier has leading zeros"],
+		TXT06: ["Dòng thiếu thành phần khóa", "Row has an incomplete key"],
+		TXT08: ["Dòng trùng khóa đã chọn", "Row duplicates the selected key"],
+		TXT09: [
+			"Các giá trị khác nhau trùng nhau sau chuẩn hóa",
+			"Distinct source values collide after normalization",
+		],
+		TXT10: [
+			"Không tách được mã theo mẫu đã chọn",
+			"Value does not match the selected extraction pattern",
+		],
+		DAT01: [
+			"Giá trị không khớp định dạng ngày đã chọn",
+			"Value does not match the selected date format",
+		],
+		DAT06: [
+			"Số serial không biểu diễn ngày hợp lệ trong hệ ngày đã chọn",
+			"Serial does not represent a valid date in the selected date system",
+		],
+		NUM02: [
+			"Không đọc được số tiền theo định dạng đã chọn",
+			"Amount cannot be parsed with the selected locale",
+		],
+		NUM05: [
+			"Nhóm có tiền tệ khác nhau hoặc thiếu tiền tệ",
+			"Group contains mixed or missing currencies",
+		],
+		NUM06: [
+			"Nhóm có đơn vị khác nhau hoặc thiếu đơn vị",
+			"Group contains mixed or missing units",
+		],
+		NUM08: ["Mẫu số bằng 0", "Denominator is zero"],
+		DOM08: [
+			"Tỷ lệ quan sát lệch công thức đã chọn",
+			"Observed ratio differs from the selected formula",
+		],
+		DOM10: [
+			"Tổng tài chính lệch công thức đã chọn",
+			"Financial total differs from the selected formula",
+		],
+		DOM12: [
+			"Tồn kho lệch phương trình đã chọn",
+			"Stock balance differs from the selected formula",
+		],
 		SCH01: [
 			`Tiêu đề cột trống hoặc trùng nhãn${col}`,
 			`Empty or duplicate column header${col}`,
@@ -292,7 +345,13 @@ export function formatDiagnosticTitle(
 			`${diag.count} malformed email/phone values${col}`,
 		],
 	};
-	const pair = map[diag.family];
+	const pair: [string, string] | undefined =
+		diag.reason === "derived_formula_mismatch"
+			? [
+					"Giá trị quan sát lệch kết quả công thức",
+					"Observed value differs from formula result",
+				]
+			: map[diag.family];
 	if (pair) return locale === "vi" ? pair[0] : pair[1];
 	return `${diag.family}: ${diag.reason}${col} (${diag.count})`;
 }

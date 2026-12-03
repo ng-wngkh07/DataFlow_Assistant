@@ -270,6 +270,7 @@ export function computeHealthScore(
 
 export function buildXlsxAddressCellMap(
 	snapshot: SnapshotTable,
+	ridBySheetRow?: Map<number, number>,
 ): Map<string, CanonicalCell> {
 	const map = new Map<string, CanonicalCell>();
 	if (snapshot.descriptor.format !== "xlsx") return map;
@@ -288,6 +289,7 @@ export function buildXlsxAddressCellMap(
 			row.locator.kind === "xlsx"
 				? Number(row.locator.address.replace(/^[A-Z]+/i, ""))
 				: row.rid + 1;
+		ridBySheetRow?.set(rowNum, row.rid);
 		const letters =
 			row.locator.kind === "xlsx"
 				? row.locator.address.match(/^[A-Z]+/i)?.[0].toUpperCase()
@@ -327,8 +329,10 @@ export function profileSnapshot(
 	// 1. Excel Formula Audit (FX01–FX09) when workbook contains formulas
 	const formulaAudits: FormulaAuditSummary[] = [];
 	if (snapshot.formulas.length > 0) {
-		const rawMap = buildXlsxAddressCellMap(snapshot);
+		const ridBySheetRow = new Map<number, number>();
+		const rawMap = buildXlsxAddressCellMap(snapshot, ridBySheetRow);
 		const audits = auditSheetFormulas(snapshot.formulas, rawMap, {
+			ridBySheetRow,
 			hasComparisonPolicy: policy.formulaComparison !== "undecided",
 		});
 		for (const a of audits) {
@@ -411,6 +415,7 @@ export function profileSnapshot(
 		const distinctSet = new Set<string>();
 		const samples: string[] = [];
 		let leadingZeroCount = 0;
+		const leadingZeroRids: number[] = [];
 		let minStr: string | null = null;
 		let maxStr: string | null = null;
 		let minNum: number | null = null;
@@ -465,7 +470,10 @@ export function profileSnapshot(
 
 			if (cell?.tag === "text") {
 				const v = cell.value;
-				if (/^0\d+$/.test(v.trim())) leadingZeroCount += 1;
+				if (/^0\d+$/.test(v.trim())) {
+					leadingZeroCount++;
+					if (leadingZeroRids.length < 500) leadingZeroRids.push(row.rid);
+				}
 				if (/^(?:n\/a|#n\/a|na|null|none|nan|-|--)$/i.test(v.trim()))
 					candidateTokenRids.push(row.rid);
 				if (v !== v.trim() || /\s{2,}/.test(v)) wsRids.push(row.rid);
@@ -504,6 +512,7 @@ export function profileSnapshot(
 					`column:${col.columnId}`,
 					"identifier_leading_zero",
 					leadingZeroCount,
+					leadingZeroRids,
 				),
 				columnId: col.columnId,
 			});
@@ -860,7 +869,8 @@ export function staleFormulaWarnings(
 	rows: SnapshotTable["rows"],
 ): DiagnosticRecord[] {
 	if (!snapshot.formulas.length) return [];
-	const raw = buildXlsxAddressCellMap(snapshot),
+	const ridBySheetRow = new Map<number, number>();
+	const raw = buildXlsxAddressCellMap(snapshot, ridBySheetRow),
 		cleaned = buildXlsxAddressCellMap({ ...snapshot, rows });
 	const mutated = new Set<string>(),
 		removed = new Set<string>();
@@ -870,6 +880,7 @@ export function staleFormulaWarnings(
 	}
 	if (!mutated.size && !removed.size) return [];
 	return auditSheetFormulas(snapshot.formulas, raw, {
+		ridBySheetRow,
 		cleanedCellMap: cleaned,
 		mutatedAddresses: mutated,
 		removedAddresses: removed,

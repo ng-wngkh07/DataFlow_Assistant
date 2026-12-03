@@ -5,10 +5,12 @@ import type { VerifiedPageData } from "../../worker/client.ts";
 import type { Locale } from "../i18n.ts";
 import { type ChartRequest, DashboardPanel } from "./DashboardPanel.tsx";
 import { DataGrid } from "./DataGrid.tsx";
+import { type LoadSourceRows, StepDiagnostics } from "./StepDiagnostics.tsx";
 
 export type ResultTab = "dashboard" | "audit" | "clean" | "aggregates";
 
 interface ResultsStageProps {
+	loadSourceRows: LoadSourceRows;
 	locale: Locale;
 	verifiedManifest: VerifiedRunManifest | null;
 	verifyTab: ResultTab;
@@ -23,6 +25,7 @@ interface ResultsStageProps {
 }
 
 export function ResultsStage({
+	loadSourceRows,
 	locale,
 	verifiedManifest,
 	verifyTab,
@@ -170,6 +173,11 @@ export function ResultsStage({
 											))}
 										</select>
 									</label>
+									<StepDiagnostics
+										effects={matchingEffects}
+										locale={locale}
+										load={loadSourceRows}
+									/>
 									<table className="w-full text-xs border-collapse">
 										<thead style={{ backgroundColor: "var(--bg-muted)" }}>
 											<tr>

@@ -12,6 +12,7 @@ import {
 	type Fault,
 	type SnapshotTable,
 } from "../domain/index.ts";
+import { binaryInputFault } from "./binary-input.ts";
 
 export interface CsvImportOptions {
 	delimiter?: "," | ";" | "\t";
@@ -554,6 +555,9 @@ export function importCsvBytes(
 			}),
 		};
 	}
+
+	const binaryFault = binaryInputFault(bytes);
+	if (binaryFault) return { kind: "error", fault: binaryFault };
 
 	// Reject UTF-16 BOM explicitly (IMP02)
 	if (

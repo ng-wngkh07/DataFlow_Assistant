@@ -49,3 +49,5 @@ Các trường tùy chọn sau thuộc policy hoặc bước đã xác nhận v�
 - `aggregate_group.dimension` liên kết cột đơn vị hoặc tiền tệ. Nhóm có nhiều đơn vị hoặc thiếu đơn vị trả metric null và chẩn đoán NUM05/NUM06. Đếm dòng vẫn khả dụng.
 - `policy.boundRules` lưu tối đa 32 kiểm tra đã chọn, kèm mã, cột chính, cột đối chiếu hoặc hai biên khi cần. Khoảng ngày ISO và miền số bao gồm cả hai biên. Mỗi quy tắc đếm các dòng đủ dữ kiện và giữ tối đa 500 chỉ số dòng vi phạm. Cấu hình chạy trong worker trên thiết bị.
 - `policy.formulaComparison` cho phép chọn sai số mặc định hoặc đánh dấu chính sách đối chiếu cache XLSX chưa quyết định. Sau bước thay đổi dữ liệu, preview và manifest ghi FX08 khi một công thức còn trong bảng phụ thuộc vào ô bị thay đổi hoặc bị loại.
+
+Trong PROFILE, PREVIEW và manifest đã kiểm chứng, mỗi cảnh báo theo dòng mang `rid` hoặc `affectedRids` (tối đa 500 ID khác nhau). `count` vẫn đếm theo quy tắc, ví dụ số nhóm va chạm. Giao diện phân trang các ID đã thu thập, tra locator bằng RAW_PAGE trên snapshot gốc để xác định cả các dòng đã bị loại. Các lỗi cấp tệp, schema hoặc biểu thức giữ phạm vi tương ứng.
