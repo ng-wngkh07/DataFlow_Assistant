@@ -721,6 +721,23 @@ export function importJsonBytes(
 	const importDiagnostics: DiagnosticRecord[] = [];
 	const columns: ColumnDescriptor[] = orderedPaths.map((colPath, ordinal) => {
 		const columnId = `c${ordinal + 1}`;
+		const displayLabel = colPath.trim() ? colPath : `Column ${ordinal + 1}`;
+		if (!colPath.trim()) {
+			importDiagnostics.push({
+				id: `imp-sch01-${columnId}`,
+				family: "SCH01",
+				reason: "empty_header",
+				ruleVersion: 1,
+				status: "VIOLATION",
+				severity: "warning",
+				scope: `column:${columnId}`,
+				columnId,
+				count: 1,
+				messageKey: "diag.sch01.empty", // gitleaks:allow (translation key)
+				safeArgs: { columnId, displayLabel },
+				suggestedOp: "rename_column",
+			});
+		}
 		const sampleCells = rows
 			.slice(0, 200)
 			.map((r) => r.cells[columnId] ?? { tag: "missing" as const });
@@ -729,7 +746,7 @@ export function importJsonBytes(
 			columnId,
 			ordinal,
 			sourceLabel: colPath,
-			displayLabel: colPath,
+			displayLabel,
 			inferredType: inferred.inferredType,
 			inferredRole: inferred.inferredRole,
 			hasLeadingZeroEvidence: inferred.hasLeadingZeroEvidence,

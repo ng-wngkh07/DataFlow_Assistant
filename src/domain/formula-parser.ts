@@ -13,6 +13,7 @@ import { BUDGET_LIMITS, type ColumnDescriptor } from "./worker-protocol.ts";
 
 export type FormulaErrorCode =
 	| "EMPTY_EXPRESSION"
+	| "UNSUPPORTED_FUNCTION"
 	| "SYNTAX_ERROR"
 	| "INVALID_NUMBER"
 	| "AMBIGUOUS_COLUMN"
@@ -666,6 +667,17 @@ function tokenizeFormula(
 			tokens.push({ kind: "lparen" });
 			i += funcMatch[0].length;
 			continue;
+		}
+
+		const call = /^([A-Za-z_][A-Za-z0-9_.]*)\s*\(/.exec(preprocessed.slice(i));
+		if (call) {
+			return {
+				ok: false,
+				code: "UNSUPPORTED_FUNCTION",
+				messageVi: `Hàm ${call[1]} chưa được hỗ trợ.`,
+				messageEn: `Unsupported function: ${call[1]}.`,
+				disambiguations: [],
+			};
 		}
 
 		// Direct known column name (handles spaces, hyphens like `col-1`, or numeric-prefixed names)

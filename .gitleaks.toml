@@ -5,4 +5,4 @@ useDefault = true
 id = "generic-api-key"
 [[rules.allowlists]]
 description = "Existing diagnostic translation keys and the documented percentile field"
-regexes = ['''^(diag\.(fx05\.cycle|fx09\.policy|fx07\.mismatch|fx08\.stale|txt09\.collision|num02\.currency|txt10\.unmatched|txt07\.duplicates|txt02\.nfc|dat03\.ambiguous|dom02\.negative|num10\.insufficient|num09\.outliers)|p99RemovalBand)$''']
+regexes = ['''^(diag\.(sch01\.empty|fx05\.cycle|fx09\.policy|fx07\.mismatch|fx08\.stale|txt09\.collision|num02\.currency|txt10\.unmatched|txt07\.duplicates|txt02\.nfc|dat03\.ambiguous|dom02\.negative|num10\.insufficient|num09\.outliers)|p99RemovalBand)$''']
