@@ -1,3 +1,4 @@
+import arcaneNightSkyUrl from "./backgrounds/arcane-night-sky.jpg?url";
 import allSeeingEyeUrl from "./icons/all-seeing-eye.svg?url";
 import cauldronUrl from "./icons/cauldron.svg?url";
 import crystalBallUrl from "./icons/crystal-ball.svg?url";
@@ -190,3 +191,7 @@ export async function loadLocalModelUrl(id: ModelAssetId): Promise<string> {
 	const mod = await MODEL_LOADERS[id]();
 	return mod.default;
 }
+
+export const LOCAL_BACKGROUNDS = {
+	"night-sky": arcaneNightSkyUrl,
+} as const;

@@ -26,6 +26,12 @@ Cam kết Local-First: toàn bộ asset đã được tải về và đóng gói
 | `zombie-dragon`  | GLB (`glTF 2.0`) | Rồng Zombie 3D mở miệng nhả chữ & lùi về sau trong Trợ lý Mô tả | `https://raw.githubusercontent.com/ToxSam/cc0-models-Polygonal-Mind/main/projects/lunar-year/Dragon.glb`           | CC0 1.0 Public Domain | `src/workspace/assets/models/zombie-dragon.glb`  |
 | `ghost-armature` | GLB (`glTF 2.0`) | Ma Chibi 3D rigged (tùy chọn nâng cao / fallback preview)       | `https://raw.githubusercontent.com/ToxSam/cc0-models-Polygonal-Mind/main/projects/tomb-chaser-1/GhostArmature.glb` | CC0 1.0 Public Domain | `src/workspace/assets/models/ghost-armature.glb` |
 
+## 2b. Ảnh nền cục bộ (`src/workspace/assets/backgrounds/`)
+
+| ID          | Định dạng | Vai trò UI                           | Nguồn gốc                                                                                            | Giấy phép    | Đường dẫn cục bộ                                        |
+| :---------- | :-------- | :----------------------------------- | :--------------------------------------------------------------------------------------------------- | :----------- | :------------------------------------------------------ |
+| `night-sky` | JPEG      | Nền bầu trời đêm cho Sơ đồ quy trình | `https://commons.wikimedia.org/wiki/File:M45-Les_Pl%C3%A9iades_Hamois_le_28-12-2024-Luc_Viatour.jpg` | CC BY-SA 4.0 | `src/workspace/assets/backgrounds/arcane-night-sky.jpg` |
+
 ## 3. SVG Icons (`src/workspace/assets/icons/`)
 
 | ID                   | Bộ icon           | Vai trò UI                                          | Nguồn gốc (Iconify API)                                                | Giấy phép    | Đường dẫn cục bộ                                    |

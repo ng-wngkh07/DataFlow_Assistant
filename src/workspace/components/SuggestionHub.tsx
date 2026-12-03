@@ -25,6 +25,30 @@ import {
 	ZombieDragonPromptStage,
 } from "../vfx/ZombieDragonPromptStage.tsx";
 
+const STEP_RUNE_LABELS_VI: Record<string, string> = {
+	trim_and_case: "Cắt trắng",
+	deduplicate: "Xóa trùng",
+	normalize_date: "Chuẩn ngày",
+	parse_currency: "Tách tiền tệ",
+	filter_rows: "Lọc điều kiện",
+	derive_column: "Tính cột mới",
+};
+
+const STEP_RUNE_LABELS_EN: Record<string, string> = {
+	trim_and_case: "Trim text",
+	deduplicate: "Deduplicate",
+	normalize_date: "Format date",
+	parse_currency: "Parse money",
+	filter_rows: "Filter rows",
+	derive_column: "Derive col",
+};
+
+function formatStepRuneLabel(locale: "vi" | "en", op: string) {
+	return (
+		(locale === "vi" ? STEP_RUNE_LABELS_VI[op] : STEP_RUNE_LABELS_EN[op]) ?? op
+	);
+}
+
 export interface SuggestionHubProps {
 	ws: WorkspaceController;
 	collapsed: boolean;
@@ -72,7 +96,10 @@ export function SuggestionHub({
 }: SuggestionHubProps) {
 	const columns = ws.descriptor?.columns ?? [];
 	const [isTyping, setIsTyping] = useState(false);
+	const [isSpeaking, setIsSpeaking] = useState(false);
+	const [spokenRunes, setSpokenRunes] = useState<string[]>([]);
 	const idleTimerRef = useRef<number | null>(null);
+	const speakTimerRef = useRef<number | null>(null);
 
 	// Manual Action State
 	const [manualOp, setManualOp] = useState<
@@ -149,34 +176,115 @@ export function SuggestionHub({
 		() => () => {
 			if (idleTimerRef.current !== null)
 				window.clearTimeout(idleTimerRef.current);
+			if (speakTimerRef.current !== null)
+				window.clearTimeout(speakTimerRef.current);
 		},
 		[],
 	);
 
+	const formatStepRune = (op: PlanStep["op"]) =>
+		formatStepRuneLabel(ws.locale, op);
+
+	const triggerDragonSpeak = (runes?: string[], durationMs = 2600) => {
+		if (runes && runes.length > 0) {
+			const cleanRunes = runes
+				.map((r) => r.trim())
+				.filter(Boolean)
+				.slice(0, 4);
+			if (cleanRunes.length > 0) {
+				setSpokenRunes(cleanRunes);
+			}
+		}
+		setIsSpeaking(true);
+		if (speakTimerRef.current !== null) {
+			window.clearTimeout(speakTimerRef.current);
+		}
+		speakTimerRef.current = window.setTimeout(() => {
+			setIsSpeaking(false);
+		}, durationMs);
+	};
+
+	const descriptorRevisionKey = ws.descriptor
+		? `${ws.descriptor.workspaceKey.generation}:${ws.descriptor.workspaceKey.epoch}:${ws.descriptor.parserSettingsDigest}`
+		: "";
+
+	useEffect(() => {
+		if (ws.advisorTab !== "suggestions" || !descriptorRevisionKey) return;
+		const introRunes =
+			ws.locale === "vi"
+				? ["Cắt trắng", "Xóa trùng", "Chuẩn ngày"]
+				: ["Trim text", "Deduplicate", "Format date"];
+		setSpokenRunes(introRunes);
+		setIsSpeaking(true);
+		if (speakTimerRef.current !== null) {
+			window.clearTimeout(speakTimerRef.current);
+		}
+		speakTimerRef.current = window.setTimeout(() => {
+			setIsSpeaking(false);
+		}, 2000);
+	}, [descriptorRevisionKey, ws.advisorTab, ws.locale]);
+
+	const lastAiProposalRef = useRef<string | null>(null);
+
+	useEffect(() => {
+		const ai = ws.aiResult;
+		if (!ai || lastAiProposalRef.current === ai.proposalId) return;
+		lastAiProposalRef.current = ai.proposalId;
+		const aiRunes = ai.suggestions.slice(0, 3).map((s) => {
+			const opLabel = formatStepRuneLabel(ws.locale, s.op);
+			const colName = (s.columnLabel ?? s.columnAlias).trim();
+			const combined = colName ? `${opLabel} · ${colName}` : opLabel;
+			return combined.length > 22 ? `${combined.slice(0, 21)}…` : combined;
+		});
+		setSpokenRunes(
+			aiRunes.length > 0
+				? aiRunes
+				: ws.locale === "vi"
+					? ["AI đề xuất", "Ẩn danh"]
+					: ["AI propose", "Anonymized"],
+		);
+		setIsSpeaking(true);
+		if (speakTimerRef.current !== null) {
+			window.clearTimeout(speakTimerRef.current);
+		}
+		speakTimerRef.current = window.setTimeout(() => {
+			setIsSpeaking(false);
+		}, 2800);
+	}, [ws.aiResult, ws.locale]);
+
 	const bumpTypingActivity = (value: string) => {
 		ws.setPromptText(value);
+		if (speakTimerRef.current !== null) {
+			window.clearTimeout(speakTimerRef.current);
+		}
+		setIsSpeaking(false);
 		setIsTyping(true);
 		if (idleTimerRef.current !== null) {
 			window.clearTimeout(idleTimerRef.current);
 		}
 		idleTimerRef.current = window.setTimeout(() => {
 			setIsTyping(false);
-		}, 1400);
+		}, 1350);
 	};
 
 	const dragonState: DragonActivityState = ws.busyLabel
 		? "thinking"
 		: isTyping
 			? "typing"
-			: "idle";
+			: isSpeaking
+				? "speaking"
+				: "idle";
 
 	const emittedRunes = useMemo(() => {
+		if (isSpeaking && spokenRunes.length > 0 && !isTyping) {
+			return spokenRunes;
+		}
 		const words = ws.promptText
 			.trim()
 			.split(/[\s,;]+/)
 			.filter((w) => w.length >= 2 && !/\d{5,}/.test(w));
 		return words.slice(-4);
-	}, [ws.promptText]);
+	}, [isSpeaking, isTyping, spokenRunes, ws.promptText]);
 
 	const diagnosticSuggestions = useMemo(() => {
 		if (!ws.descriptor) return [];
@@ -255,7 +363,13 @@ export function SuggestionHub({
 		if (!ws.descriptor) return;
 		if (chipId === "diag") {
 			const fixes = diagnosticSuggestions.map((s) => s.step).slice(0, 4);
-			if (fixes.length > 0) await ws.appendSteps(fixes);
+			if (fixes.length > 0) {
+				triggerDragonSpeak(
+					fixes.map((f) => formatStepRune(f.op)),
+					2600,
+				);
+				await ws.appendSteps(fixes);
+			}
 			return;
 		}
 		if (chipId === "dedup") {
@@ -263,6 +377,12 @@ export function SuggestionHub({
 				columns.find(
 					(c) => c.inferredRole === "id" || /id|ma/i.test(c.displayLabel),
 				) ?? columns[0];
+			triggerDragonSpeak(
+				ws.locale === "vi"
+					? ["Xóa trùng", idCol?.displayLabel ?? "Khóa"]
+					: ["Deduplicate", idCol?.displayLabel ?? "Key"],
+				2600,
+			);
 			await ws.appendSteps([
 				{
 					id: `dedup_${Date.now().toString().slice(-4)}`,
@@ -277,6 +397,12 @@ export function SuggestionHub({
 			return;
 		}
 		if (chipId === "trim_date") {
+			triggerDragonSpeak(
+				ws.locale === "vi"
+					? ["Cắt trắng", "Chuẩn ngày DMY"]
+					: ["Trim Text", "Date DMY"],
+				2600,
+			);
 			const next: PlanStep[] = [];
 			const txtCol = columns.find((c) => c.inferredType === "text");
 			const dtCol = columns.find((c) => c.inferredType === "date");
@@ -311,6 +437,12 @@ export function SuggestionHub({
 			columns.find((c) => /note|formula|text/i.test(c.displayLabel)) ??
 			columns.find((c) => c.inferredType === "text");
 		if (noteCol) {
+			triggerDragonSpeak(
+				ws.locale === "vi"
+					? ["Chặn =CMD()", noteCol.displayLabel.slice(0, 16)]
+					: ["Block =CMD()", noteCol.displayLabel.slice(0, 16)],
+				2600,
+			);
 			await ws.appendSteps([
 				{
 					id: `sec_filter_${noteCol.columnId}_${Date.now().toString().slice(-3)}`,
@@ -484,6 +616,31 @@ export function SuggestionHub({
 							theme={ws.theme}
 							locale={ws.locale}
 							reducedMotion={ws.reducedMotion}
+							onReplayRoar={() => {
+								const fallbackRunes =
+									spokenRunes.length > 0
+										? spokenRunes
+										: diagnosticSuggestions
+												.slice(0, 3)
+												.map((s) =>
+													(
+														(ws.locale === "vi" ? s.titleVi : s.titleEn).split(
+															"·",
+														)[0] ?? ""
+													)
+														.trim()
+														.slice(0, 18),
+												)
+												.filter(Boolean);
+								triggerDragonSpeak(
+									fallbackRunes.length > 0
+										? fallbackRunes
+										: ws.locale === "vi"
+											? ["Cắt trắng", "Xóa trùng", "Chuẩn ngày"]
+											: ["Trim text", "Deduplicate", "Format date"],
+									2800,
+								);
+							}}
 						/>
 
 						{/* 0-Token Local Prompt Input */}
@@ -528,6 +685,11 @@ export function SuggestionHub({
 									onClick={() => {
 										setIsTyping(false);
 										const res = ws.analyzePromptLocal();
+										const parsedRunes =
+											res && res.steps.length > 0
+												? res.steps.map((s) => formatStepRune(s.op))
+												: emittedRunes;
+										triggerDragonSpeak(parsedRunes, 2800);
 										if (res && res.steps.length > 0) {
 											void ws.appendSteps(res.steps);
 										}
