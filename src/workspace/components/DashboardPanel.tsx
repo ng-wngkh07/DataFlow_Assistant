@@ -1,5 +1,4 @@
-import { BarChart3, Filter, Table2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
 	Area,
 	AreaChart,
@@ -7,7 +6,6 @@ import {
 	BarChart,
 	CartesianGrid,
 	Cell,
-	Legend,
 	Pie,
 	PieChart,
 	ResponsiveContainer,
@@ -19,629 +17,568 @@ import {
 } from "recharts";
 import type { ColumnDescriptor } from "../../domain/index.ts";
 import {
-	type BarOrLineDatum,
-	type ChartFamily,
+	COLUMNAR_CHART_ROW_LIMIT,
 	type DashboardChartSeries,
-	GROUPED_CHART_LIMITS,
-	type GroupedStackedDatum,
-	type HistogramBinDatum,
-	type ViewFilterSpec,
 } from "../../views/dashboard/series.ts";
-import type { Locale } from "../i18n.ts";
+import {
+	queryDashboardSeries,
+	type WorkspaceController,
+} from "../controller/useDataFlowWorkspace.ts";
+import { tr } from "../i18n.ts";
 
-const palette = Array.from(
-	{ length: 10 },
-	(_, index) => `var(--chart-series-${index + 1})`,
-);
+const CHART_PALETTES = {
+	exorcist: ["#A855F7", "#2DD4BF", "#FBBF24", "#F472B6", "#38BDF8", "#A3E635"],
+	daylight: ["#7C3AED", "#0D9488", "#D97706", "#DB2777", "#0284C7", "#65A30D"],
+} as const;
 
-const families = [
-	["bar", "Cột", "Bar"],
-	["line_area", "Đường theo thời gian", "Time series"],
-	["donut", "Vành khuyên", "Donut"],
-	["grouped_stacked", "Cột theo nhóm", "Grouped bars"],
-	["histogram", "Phân bố tần suất", "Histogram"],
-	["scatter", "Phân tán", "Scatter"],
-] as const;
-
-export interface ChartRequest {
-	family: ChartFamily;
-	xColumnId: string;
-	yColumnId?: string;
-	seriesColumnId?: string;
-	aggregation: "sum" | "mean" | "count";
-	viewFilter?: ViewFilterSpec;
-}
-
-interface DashboardPanelProps {
-	locale: Locale;
+export interface DashboardPanelProps {
+	ws: WorkspaceController;
+	runId: string;
 	columns: readonly ColumnDescriptor[];
-	verifiedRowCount: number;
-	rowLimit?: number;
-	onLoadChart: (spec: ChartRequest) => Promise<DashboardChartSeries | null>;
 }
 
-function ColumnOptions({ columns }: { columns: readonly ColumnDescriptor[] }) {
-	return columns.map(({ columnId, displayLabel }) => (
-		<option key={columnId} value={columnId}>
-			{displayLabel}
-		</option>
-	));
-}
+export function DashboardPanel({ ws, runId, columns }: DashboardPanelProps) {
+	const palette = CHART_PALETTES[ws.theme];
+	const axisTickColor = ws.theme === "exorcist" ? "#A39EC2" : "#5F577D";
+	const gridStrokeColor = ws.theme === "exorcist" ? "#2B2547" : "#DFD8F0";
 
-export function DashboardPanel({
-	locale,
-	columns,
-	verifiedRowCount,
-	rowLimit,
-	onLoadChart,
-}: DashboardPanelProps) {
-	const vi = locale === "vi";
-	const numeric = columns.filter(
-		(column) =>
-			["integer", "decimal"].includes(column.inferredType) &&
-			column.inferredRole !== "id",
+	const catColumns = useMemo(
+		() =>
+			columns.filter(
+				(c) =>
+					(c.inferredType === "text" ||
+						c.inferredType === "date" ||
+						c.inferredRole === "category") &&
+					c.inferredRole !== "id" &&
+					!/^(id|seq)$/i.test(c.displayLabel),
+			),
+		[columns],
 	);
-	const temporal = columns.filter((column) =>
-		["date", "timestamp"].includes(column.inferredType),
+	const numericColumns = useMemo(
+		() =>
+			columns.filter(
+				(c) => c.inferredType === "decimal" || c.inferredType === "integer",
+			),
+		[columns],
 	);
-	const [family, setFamily] = useState<ChartFamily>("bar");
-	const [xChoice, setXChoice] = useState("");
-	const [yChoice, setYChoice] = useState("");
-	const [seriesChoice, setSeriesChoice] = useState("");
-	const [agg, setAgg] = useState<ChartRequest["aggregation"]>("count");
-	const [filterCol, setFilterCol] = useState("");
-	const [filterInput, setFilterInput] = useState("");
-	const [filter, setFilter] = useState<ViewFilterSpec>();
-	const [result, setResult] = useState<{
-		key: string;
-		data: DashboardChartSeries | null;
-	}>();
 
-	const xOptions =
-		family === "line_area"
-			? temporal
-			: family === "histogram" || family === "scatter"
-				? numeric
-				: columns;
-	const xCol =
-		xOptions.find((c) => c.columnId === xChoice) ??
-		xOptions.find((c) => c.inferredRole === "category") ??
-		xOptions[0];
-	const yOptions =
-		family === "scatter"
-			? numeric.filter((c) => c.columnId !== xCol?.columnId)
-			: numeric;
-	const yCol = yOptions.find((c) => c.columnId === yChoice) ?? yOptions[0];
-	const groupOptions = columns.filter((c) => c.columnId !== xCol?.columnId);
-	const group =
-		groupOptions.find((c) => c.columnId === seriesChoice) ?? groupOptions[0];
-	const hasAggregation = family !== "histogram" && family !== "scatter";
-	const hasMean = family !== "donut" && family !== "grouped_stacked";
-	const aggregation =
-		!hasAggregation || (agg === "mean" && !hasMean) || !yCol ? "count" : agg;
-	const needsY =
-		family === "scatter" || (hasAggregation && aggregation !== "count");
-	const xColumnId = xCol?.columnId;
-	const yColumnId = needsY ? yCol?.columnId : undefined;
-	const seriesColumnId =
-		family === "grouped_stacked" ? group?.columnId : undefined;
-	const validBinding = Boolean(
-		xColumnId &&
-			(!needsY || yColumnId) &&
-			(family !== "grouped_stacked" || seriesColumnId),
+	const [xColId, setXColId] = useState<string>(
+		() =>
+			catColumns.find((c) => /region|status/i.test(c.displayLabel))?.columnId ??
+			catColumns[0]?.columnId ??
+			columns[0]?.columnId ??
+			"c1",
 	);
-	const key = JSON.stringify([
-		family,
-		xColumnId,
-		yColumnId,
-		seriesColumnId,
-		aggregation,
-		filter,
-	]);
-	const data = result?.key === key ? result.data : undefined;
-	const formatCount = (value: number) => value.toLocaleString(locale);
-	const measure =
-		family === "histogram" || (aggregation === "count" && family !== "scatter")
-			? vi
-				? "Số dòng"
-				: "Row count"
-			: yCol?.displayLabel;
+	const [yColId, setYColId] = useState<string>(
+		() => numericColumns[0]?.columnId ?? "",
+	);
+	const [agg, setAgg] = useState<"sum" | "mean" | "count">(
+		numericColumns.length > 0 ? "sum" : "count",
+	);
+	const [customBar, setCustomBar] = useState<DashboardChartSeries | null>(null);
+	const [customLine, setCustomLine] = useState<DashboardChartSeries | null>(
+		null,
+	);
+	const [customDonut, setCustomDonut] = useState<DashboardChartSeries | null>(
+		null,
+	);
+	const [customHist, setCustomHist] = useState<DashboardChartSeries | null>(
+		null,
+	);
+	const [customScatter, setCustomScatter] =
+		useState<DashboardChartSeries | null>(null);
 
 	useEffect(() => {
-		if (!xColumnId || !validBinding) return;
-		let current = true;
-		void onLoadChart({
-			family,
-			xColumnId,
-			yColumnId,
-			seriesColumnId,
-			aggregation,
-			viewFilter: filter,
-		})
-			.then((next) => {
-				if (current) setResult({ key, data: next });
-			})
-			.catch(() => {
-				if (current) setResult({ key, data: null });
-			});
-		return () => {
-			current = false;
-		};
-	}, [
-		family,
-		xColumnId,
-		yColumnId,
-		seriesColumnId,
-		aggregation,
-		filter,
-		validBinding,
-		key,
-		onLoadChart,
-	]);
+		const fallbackX = catColumns[0]?.columnId ?? columns[0]?.columnId ?? "c1";
+		if (!columns.some((c) => c.columnId === xColId)) {
+			setXColId(fallbackX);
+		}
+		if (yColId && !columns.some((c) => c.columnId === yColId)) {
+			setYColId(numericColumns[0]?.columnId ?? "");
+		}
+	}, [columns, catColumns, numericColumns, xColId, yColId]);
 
-	return (
-		<section className="df-card df-chart">
-			<header>
-				<span className="df-upload-icon">
-					<BarChart3 size={21} aria-hidden="true" />
-				</span>
-				<div>
-					<h2>
-						{vi ? "Phân tích dữ liệu đã kiểm chứng" : "Explore verified data"}
-					</h2>
-					<p>
-						{vi
-							? "Chọn cột và cách tổng hợp để so sánh dữ liệu."
-							: "Choose columns and aggregation to compare the data."}
-					</p>
-				</div>
-			</header>
-			<div className="df-chart-controls">
-				<label>
-					{vi ? "Loại biểu đồ" : "Chart"}
-					<select
-						aria-label="Chart family"
-						value={family}
-						onChange={(e) => setFamily(e.target.value as ChartFamily)}
-					>
-						{families.map(([id, name, en]) => (
-							<option key={id} value={id}>
-								{vi ? name : en}
-							</option>
-						))}
-					</select>
-				</label>
-				<label>
-					{family === "histogram"
-						? vi
-							? "Cột phân bố"
-							: "Distribution column"
-						: vi
-							? "Cột trục X"
-							: "X column"}
-					<select
-						aria-label="X column"
-						value={xColumnId ?? ""}
-						disabled={!xOptions.length}
-						onChange={(e) => setXChoice(e.target.value)}
-					>
-						{!xOptions.length && (
-							<option value="">
-								{vi ? "Không có cột phù hợp" : "No eligible column"}
-							</option>
-						)}
-						<ColumnOptions columns={xOptions} />
-					</select>
-				</label>
-				{hasAggregation && (
-					<label>
-						{vi ? "Phép tổng hợp" : "Aggregation"}
-						<select
-							aria-label="Aggregation"
-							value={aggregation}
-							onChange={(e) =>
-								setAgg(e.target.value as ChartRequest["aggregation"])
-							}
-						>
-							<option value="count">{vi ? "Đếm dòng" : "Count rows"}</option>
-							<option value="sum" disabled={!yCol}>
-								{vi ? "Tổng" : "Sum"}
-							</option>
-							{hasMean && (
-								<option value="mean" disabled={!yCol}>
-									{vi ? "Trung bình" : "Mean"}
-								</option>
-							)}
-						</select>
-					</label>
-				)}
-				{needsY && (
-					<label>
-						{vi ? "Cột trục Y" : "Y column"}
-						<select
-							aria-label="Y column"
-							value={yColumnId ?? ""}
-							disabled={!yOptions.length}
-							onChange={(e) => setYChoice(e.target.value)}
-						>
-							{!yOptions.length && (
-								<option value="">
-									{vi ? "Cần thêm cột số" : "Another numeric column is needed"}
-								</option>
-							)}
-							<ColumnOptions columns={yOptions} />
-						</select>
-					</label>
-				)}
-				{family === "grouped_stacked" && (
-					<label>
-						{vi ? "Cột phân nhóm" : "Series column"}
-						<select
-							aria-label="Series column"
-							value={seriesColumnId ?? ""}
-							disabled={!groupOptions.length}
-							onChange={(e) => setSeriesChoice(e.target.value)}
-						>
-							{!groupOptions.length && (
-								<option value="">
-									{vi ? "Cần thêm một cột" : "Another column is needed"}
-								</option>
-							)}
-							<ColumnOptions columns={groupOptions} />
-						</select>
-					</label>
-				)}
-			</div>
-			<details className="df-chart-filter">
-				<summary>
-					<Filter size={15} aria-hidden="true" />
-					{vi ? "Lọc biểu đồ" : "Filter chart"}
-					{filter && (
-						<span>
-							·{" "}
-							{
-								columns.find((c) => c.columnId === filter.columnId)
-									?.displayLabel
-							}{" "}
-							= {filter.equalsValue}
-						</span>
-					)}
-				</summary>
-				<form
-					className="df-chart-controls"
-					onSubmit={(event) => {
-						event.preventDefault();
-						if (filterCol && filterInput)
-							setFilter({ columnId: filterCol, equalsValue: filterInput });
-					}}
-				>
-					<label>
-						{vi ? "Cột lọc" : "Filter column"}
-						<select
-							aria-label="View filter column"
-							value={filterCol}
-							onChange={(e) => setFilterCol(e.target.value)}
-						>
-							<option value="">{vi ? "Chọn cột" : "Choose column"}</option>
-							<ColumnOptions columns={columns} />
-						</select>
-					</label>
-					<label>
-						{vi ? "Giá trị chính xác" : "Exact value"}
-						<input
-							aria-label="View filter value"
-							value={filterInput}
-							onChange={(e) => setFilterInput(e.target.value)}
-						/>
-					</label>
-					<button
-						className="df-control"
-						type="submit"
-						disabled={!filterCol || !filterInput}
-					>
-						{vi ? "Áp dụng" : "Apply"}
-					</button>
-					{filter && (
-						<button
-							className="df-control"
-							type="button"
-							onClick={() => {
-								setFilter(undefined);
-								setFilterInput("");
-							}}
-						>
-							{vi ? "Bỏ lọc" : "Clear filter"}
-						</button>
-					)}
-				</form>
-			</details>
-			{rowLimit !== undefined && verifiedRowCount > rowLimit && (
-				<p className="df-chart-notice" role="note">
-					{vi
-						? `Biểu đồ và bộ lọc chỉ dùng ${formatCount(rowLimit)} dòng đầu theo thứ tự nguồn trong ${formatCount(verifiedRowCount)} dòng đã kiểm chứng.`
-						: `The chart and its filter use the first ${formatCount(rowLimit)} of ${formatCount(verifiedRowCount)} verified rows in source order.`}
-				</p>
-			)}
-			{!validBinding ? (
-				<p className="df-chart-empty">
-					{vi
-						? "Các cột hiện có chưa đủ để vẽ biểu đồ này. Hãy chọn loại biểu đồ khác."
-						: "This chart needs different columns. Choose another chart type."}
-				</p>
-			) : data === undefined ? (
-				<p className="df-chart-empty" role="status">
-					{vi ? "Đang tính biểu đồ…" : "Calculating chart…"}
-				</p>
-			) : !data ? (
-				<p className="df-chart-empty" role="status">
-					{vi
-						? "Không đọc được kết quả biểu đồ."
-						: "The chart data could not be read."}
-				</p>
-			) : (
-				<ChartOutput
-					key={key}
-					locale={locale}
-					data={data}
-					xLabel={xCol?.displayLabel}
-					yLabel={measure}
-				/>
-			)}
-		</section>
-	);
-}
-
-function ChartOutput({
-	locale,
-	data,
-	xLabel,
-	yLabel,
-}: {
-	locale: Locale;
-	data: DashboardChartSeries;
-	xLabel?: string;
-	yLabel?: string;
-}) {
-	const vi = locale === "vi";
-	const [showValues, setShowValues] = useState(false);
-	const {
-		family,
-		barOrLine,
-		donut,
-		groupedStacked: groups,
-		histogram,
-		scatter,
-	} = data;
-	const ticks = { fill: "var(--text-secondary)", fontSize: 11 };
-	const tooltip = {
-		contentStyle: {
-			background: "var(--bg-surface)",
-			borderColor: "var(--border-strong)",
-			color: "var(--text-primary)",
-		},
+	const refreshCustomCharts = async (
+		nextX = xColId,
+		nextY = yColId,
+		nextAgg = agg,
+	) => {
+		const yId = nextAgg === "count" ? undefined : nextY || undefined;
+		const [b, l, d, h, s] = await Promise.all([
+			queryDashboardSeries(ws.client, {
+				runId,
+				family: "bar",
+				xColumnId: nextX,
+				yColumnId: yId,
+				aggregation: nextAgg,
+			}),
+			queryDashboardSeries(ws.client, {
+				runId,
+				family: "line_area",
+				xColumnId: nextX,
+				yColumnId: yId,
+				aggregation: nextAgg,
+			}),
+			queryDashboardSeries(ws.client, {
+				runId,
+				family: "donut",
+				xColumnId: nextX,
+				yColumnId: yId,
+				aggregation: nextAgg,
+			}),
+			yId
+				? queryDashboardSeries(ws.client, {
+						runId,
+						family: "histogram",
+						xColumnId: yId,
+					})
+				: Promise.resolve(null),
+			numericColumns.length >= 2 && numericColumns[0] && numericColumns[1]
+				? queryDashboardSeries(ws.client, {
+						runId,
+						family: "scatter",
+						xColumnId: numericColumns[0].columnId,
+						yColumnId: numericColumns[1].columnId,
+					})
+				: Promise.resolve(null),
+		]);
+		setCustomBar(b);
+		setCustomLine(l);
+		setCustomDonut(d);
+		setCustomHist(h);
+		setCustomScatter(s);
 	};
-	const displayCount = (n: number) => n.toLocaleString(locale);
-	const capped = (barOrLine?.length ?? 0) > 240;
-	const points = capped ? barOrLine?.slice(0, 240) : barOrLine;
-	const rows =
-		points?.map((p) => [p.key, p.value, p.count]) ??
-		donut?.map((p) => [p.key, p.value, p.percentage.toFixed(2)]) ??
-		histogram?.map((p) => [p.start, p.end, p.count]) ??
-		scatter?.points.map((p) => [p.rid, p.x, p.y]) ??
-		groups?.points.flatMap((p) =>
-			groups.seriesKeys.map((series) => [p.key, series, p.series[series] ?? 0]),
-		) ??
-		[];
-	const fields = histogram
-		? [vi ? "Cận dưới" : "Lower bound", vi ? "Cận trên" : "Upper bound", yLabel]
-		: scatter
-			? ["RID", xLabel, yLabel]
-			: groups
-				? [xLabel, vi ? "Nhóm" : "Series", yLabel]
-				: [xLabel, yLabel, donut ? "%" : vi ? "Số quan sát" : "Observations"];
+
+	const barSeries = customBar ?? ws.activeChartSeries.bar;
+	const lineSeries = customLine ?? ws.activeChartSeries.line;
+	const donutSeries = customDonut ?? ws.activeChartSeries.donut;
+	const histSeries = customHist ?? ws.activeChartSeries.histogram;
+	const scatterSeries = customScatter ?? ws.activeChartSeries.scatter;
+
+	const tooltipStyle = {
+		backgroundColor: "var(--color-surface)",
+		borderColor: "var(--color-border-hover)",
+		borderRadius: 10,
+		color: "var(--color-text)",
+		fontSize: 12,
+	};
 
 	return (
-		<>
-			<div className="df-chart-scope" aria-live="polite">
-				<span>
-					<strong>{displayCount(data.validObservations)}</strong> /{" "}
-					{displayCount(data.totalRowsInView)}{" "}
-					{vi ? "dòng hợp lệ" : "valid rows"}
-				</span>
-				<span>
-					{displayCount(data.excludedObservations)}{" "}
-					{vi ? "dòng bị loại" : "excluded"}
-				</span>
-				{data.unit && (
-					<span>
-						{vi ? "Đơn vị" : "Unit"} · {data.unit}
-					</span>
-				)}
-				{scatter?.sampled && (
-					<span>
-						{displayCount(scatter.renderedCount)}{" "}
-						{vi ? "điểm được vẽ" : "plotted points"}
-					</span>
-				)}
-				{data.methodNote && <span>{data.methodNote.replaceAll("_", " ")}</span>}
-			</div>
-			{capped && (
-				<p className="df-chart-notice">
-					{vi
-						? "Hiển thị 240 mốc đầu. Dùng bộ lọc để thu hẹp phạm vi."
-						: "Showing the first 240 periods. Use the filter to narrow the scope."}
-				</p>
-			)}
-			{rows.length === 0 ? (
-				<p className="df-chart-empty">
-					{data.groupedLimitExceeded
-						? vi
-							? `Biểu đồ vượt ${GROUPED_CHART_LIMITS.categories} danh mục hoặc ${GROUPED_CHART_LIMITS.series} nhóm. Hãy dùng bộ lọc.`
-							: `This chart exceeds ${GROUPED_CHART_LIMITS.categories} categories or ${GROUPED_CHART_LIMITS.series} series. Apply a filter.`
-						: vi
-							? "Không có dữ liệu phù hợp với cách vẽ hiện tại."
-							: "No observations fit this chart."}
-				</p>
-			) : (
-				<>
-					<div className="df-chart-axis-labels">
-						<span>X · {xLabel}</span>
-						<span>
-							{family === "donut" ? "" : "Y · "}
-							{yLabel}
+		<section
+			className="flex flex-col gap-4"
+			data-testid="results-dashboard-panel"
+		>
+			{/* Chart Dimension Controls */}
+			<div className="kn-card p-3.5 flex items-center justify-between gap-3 flex-wrap">
+				<div className="flex items-center gap-2 flex-wrap">
+					<label className="flex items-center gap-1.5 text-[12px] font-semibold">
+						<span style={{ color: "var(--color-text-secondary)" }}>
+							{tr(ws.locale, "Nhóm / Trục X:", "Group / X:")}
 						</span>
+						<select
+							value={xColId}
+							data-testid="chart-x-select"
+							onChange={(e) => {
+								const nextX = e.target.value;
+								setXColId(nextX);
+								void refreshCustomCharts(nextX, yColId, agg);
+							}}
+							className="px-2.5 py-1 rounded-lg border text-[12px]"
+							style={{ background: "var(--color-surface)" }}
+						>
+							{columns.map((c) => (
+								<option key={c.columnId} value={c.columnId}>
+									{c.displayLabel} ({c.inferredType})
+								</option>
+							))}
+						</select>
+					</label>
+
+					<label className="flex items-center gap-1.5 text-[12px] font-semibold">
+						<span style={{ color: "var(--color-text-secondary)" }}>
+							{tr(ws.locale, "Giá trị Y:", "Value Y:")}
+						</span>
+						<select
+							value={yColId}
+							data-testid="chart-y-select"
+							onChange={(e) => {
+								const nextY = e.target.value;
+								setYColId(nextY);
+								void refreshCustomCharts(xColId, nextY, agg);
+							}}
+							className="px-2.5 py-1 rounded-lg border text-[12px]"
+							style={{ background: "var(--color-surface)" }}
+						>
+							<option value="">{tr(ws.locale, "Đếm dòng", "Row count")}</option>
+							{numericColumns.map((c) => (
+								<option key={c.columnId} value={c.columnId}>
+									{c.displayLabel}
+								</option>
+							))}
+						</select>
+					</label>
+
+					<label className="flex items-center gap-1.5 text-[12px] font-semibold">
+						<span style={{ color: "var(--color-text-secondary)" }}>
+							{tr(ws.locale, "Tổng hợp:", "Aggregate:")}
+						</span>
+						<select
+							value={agg}
+							data-testid="chart-agg-select"
+							onChange={(e) => {
+								const nextAgg = e.target.value as "sum" | "mean" | "count";
+								setAgg(nextAgg);
+								void refreshCustomCharts(xColId, yColId, nextAgg);
+							}}
+							className="px-2.5 py-1 rounded-lg border text-[12px]"
+							style={{ background: "var(--color-surface)" }}
+						>
+							<option value="sum">SUM</option>
+							<option value="mean">AVG</option>
+							<option value="count">COUNT</option>
+						</select>
+					</label>
+				</div>
+
+				<div className="flex items-center gap-1.5 flex-wrap">
+					{palette.map((swatch, idx) => (
+						<span
+							key={swatch}
+							className="inline-block w-3 h-3 rounded-full border"
+							style={{ backgroundColor: swatch }}
+							title={`Series ${idx + 1}: ${swatch}`}
+						/>
+					))}
+					<span
+						className="text-[11px] font-mono-code ml-1"
+						style={{ color: "var(--color-text-secondary)" }}
+					>
+						Cap {COLUMNAR_CHART_ROW_LIMIT.toLocaleString()}
+					</span>
+				</div>
+			</div>
+
+			{/* 4-Chart Arcane Grid */}
+			<div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+				{/* 1. Bar Breakdown */}
+				<div
+					className="kn-card p-4 flex flex-col gap-2"
+					data-testid="chart-card-bar"
+				>
+					<div className="flex items-center justify-between gap-2">
+						<h3 className="text-[13px] font-bold m-0">
+							{tr(
+								ws.locale,
+								"Phân bổ theo danh mục (Bar)",
+								"Category Breakdown (Bar)",
+							)}
+						</h3>
+						{barSeries ? (
+							<span className="kn-pill font-mono-code">
+								n={barSeries.validObservations.toLocaleString()}
+							</span>
+						) : null}
 					</div>
-					<div className="df-chart-plot">
-						<ResponsiveContainer width="100%" height="100%" minWidth={0}>
-							{family === "line_area" && points ? (
-								<AreaChart data={points}>
+					<div className="h-[220px] w-full">
+						{barSeries?.barOrLine && barSeries.barOrLine.length > 0 ? (
+							<ResponsiveContainer width="100%" height={220}>
+								<BarChart data={barSeries.barOrLine}>
 									<CartesianGrid
-										vertical={false}
-										stroke="var(--border-subtle)"
+										stroke={gridStrokeColor}
+										strokeDasharray="3 3"
 									/>
-									<XAxis dataKey="key" tick={ticks} minTickGap={20} />
-									<YAxis tick={ticks} width={65} />
-									<Tooltip {...tooltip} />
-									<Area
-										type="linear"
+									<XAxis
+										dataKey="key"
+										tick={{ fill: axisTickColor, fontSize: 11 }}
+									/>
+									<YAxis tick={{ fill: axisTickColor, fontSize: 11 }} />
+									<Tooltip contentStyle={tooltipStyle} />
+									<Bar
 										dataKey="value"
-										name={yLabel}
-										stroke={palette[0]}
-										fill={palette[0]}
-										fillOpacity={0.22}
-										dot={points.length === 1}
+										radius={[6, 6, 0, 0]}
+										isAnimationActive={false}
+									>
+										{barSeries.barOrLine.map((entry, idx) => (
+											<Cell
+												key={entry.key}
+												fill={palette[idx % palette.length]}
+											/>
+										))}
+									</Bar>
+								</BarChart>
+							</ResponsiveContainer>
+						) : (
+							<div
+								className="h-full flex items-center justify-center text-[12px]"
+								style={{ color: "var(--color-text-secondary)" }}
+							>
+								{tr(
+									ws.locale,
+									"Chưa đủ dữ liệu hợp lệ cho biểu đồ cột.",
+									"No valid data for bar chart.",
+								)}
+							</div>
+						)}
+					</div>
+				</div>
+
+				{/* 2. Trend Area Chart */}
+				<div
+					className="kn-card p-4 flex flex-col gap-2"
+					data-testid="chart-card-area"
+				>
+					<div className="flex items-center justify-between gap-2">
+						<h3 className="text-[13px] font-bold m-0">
+							{tr(ws.locale, "Xu hướng giá trị (Area)", "Value Trend (Area)")}
+						</h3>
+						{lineSeries ? (
+							<span className="kn-pill font-mono-code">
+								n={lineSeries.validObservations.toLocaleString()}
+							</span>
+						) : null}
+					</div>
+					<div className="h-[220px] w-full">
+						{lineSeries?.barOrLine && lineSeries.barOrLine.length > 0 ? (
+							<ResponsiveContainer width="100%" height={220}>
+								<AreaChart data={lineSeries.barOrLine}>
+									<defs>
+										<linearGradient
+											id="knArcaneAreaGrad"
+											x1="0"
+											y1="0"
+											x2="0"
+											y2="1"
+										>
+											<stop
+												offset="5%"
+												stopColor={palette[1]}
+												stopOpacity={0.52}
+											/>
+											<stop
+												offset="95%"
+												stopColor={palette[0]}
+												stopOpacity={0.04}
+											/>
+										</linearGradient>
+									</defs>
+									<CartesianGrid
+										stroke={gridStrokeColor}
+										strokeDasharray="3 3"
+									/>
+									<XAxis
+										dataKey="key"
+										tick={{ fill: axisTickColor, fontSize: 11 }}
+									/>
+									<YAxis tick={{ fill: axisTickColor, fontSize: 11 }} />
+									<Tooltip contentStyle={tooltipStyle} />
+									<Area
+										type="monotone"
+										dataKey="value"
+										stroke={palette[1]}
+										strokeWidth={2.4}
+										fill="url(#knArcaneAreaGrad)"
 										isAnimationActive={false}
 									/>
 								</AreaChart>
-							) : donut ? (
-								<PieChart>
-									<Pie
-										data={donut}
-										dataKey="value"
-										nameKey="key"
-										innerRadius="55%"
-										outerRadius="77%"
-										isAnimationActive={false}
-									>
-										{donut.map((item, index) => (
-											<Cell
-												key={item.key}
-												fill={palette[index % palette.length]}
-											/>
-										))}
-									</Pie>
-									<Tooltip {...tooltip} />
-									<Legend />
-								</PieChart>
-							) : scatter ? (
-								<ScatterChart margin={{ right: 18 }}>
-									<CartesianGrid stroke="var(--border-subtle)" />
+							</ResponsiveContainer>
+						) : (
+							<div
+								className="h-full flex items-center justify-center text-[12px]"
+								style={{ color: "var(--color-text-secondary)" }}
+							>
+								{tr(
+									ws.locale,
+									"Chưa đủ điểm dữ liệu xu hướng.",
+									"No trend series available.",
+								)}
+							</div>
+						)}
+					</div>
+				</div>
+
+				{/* 3. Donut Composition */}
+				<div
+					className="kn-card p-4 flex flex-col gap-2"
+					data-testid="chart-card-donut"
+				>
+					<div className="flex items-center justify-between gap-2">
+						<h3 className="text-[13px] font-bold m-0">
+							{tr(
+								ws.locale,
+								"Tỷ trọng phân nhóm (Donut)",
+								"Share Composition (Donut)",
+							)}
+						</h3>
+						{donutSeries ? (
+							<span className="kn-pill font-mono-code">
+								{donutSeries.donut?.length ?? 0} slices
+							</span>
+						) : null}
+					</div>
+					<div className="h-[220px] w-full flex flex-col">
+						{donutSeries?.donut && donutSeries.donut.length > 0 ? (
+							<>
+								<div className="flex-1 min-h-0">
+									<ResponsiveContainer width="100%" height="100%">
+										<PieChart>
+											<Tooltip contentStyle={tooltipStyle} />
+											<Pie
+												data={donutSeries.donut}
+												dataKey="value"
+												nameKey="key"
+												cx="50%"
+												cy="50%"
+												innerRadius={48}
+												outerRadius={78}
+												paddingAngle={3}
+												isAnimationActive={false}
+											>
+												{donutSeries.donut.map((entry, idx) => (
+													<Cell
+														key={entry.key}
+														fill={palette[idx % palette.length]}
+													/>
+												))}
+											</Pie>
+										</PieChart>
+									</ResponsiveContainer>
+								</div>
+								<div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] pt-1">
+									{(() => {
+										const sum = donutSeries.donut.reduce(
+											(acc, s) => acc + Math.max(0, s.value),
+											0,
+										);
+										return donutSeries.donut.map((entry, idx) => (
+											<span
+												key={entry.key}
+												className="inline-flex items-center gap-1.5 font-semibold"
+											>
+												<span
+													className="w-2.5 h-2.5 rounded-full inline-block"
+													style={{
+														background: palette[idx % palette.length],
+													}}
+												/>
+												<span>{entry.key}</span>
+												<span
+													className="font-mono-code"
+													style={{ color: "var(--color-text-secondary)" }}
+												>
+													{sum > 0
+														? `${Math.round((entry.value / sum) * 100)}%`
+														: "0%"}
+												</span>
+											</span>
+										));
+									})()}
+								</div>
+							</>
+						) : (
+							<div
+								className="h-full flex items-center justify-center text-[12px]"
+								style={{ color: "var(--color-text-secondary)" }}
+							>
+								{tr(
+									ws.locale,
+									"Không có phân nhóm hợp lệ.",
+									"No donut slices available.",
+								)}
+							</div>
+						)}
+					</div>
+				</div>
+
+				{/* 4. Histogram OR Scatter */}
+				<div
+					className="kn-card p-4 flex flex-col gap-2"
+					data-testid="chart-card-distribution"
+				>
+					<div className="flex items-center justify-between gap-2">
+						<h3 className="text-[13px] font-bold m-0">
+							{histSeries?.histogram?.length
+								? tr(
+										ws.locale,
+										"Phân phối tần suất (Histogram)",
+										"Value Distribution (Histogram)",
+									)
+								: tr(
+										ws.locale,
+										"Tương quan phân tán (Scatter)",
+										"Numeric Scatter",
+									)}
+						</h3>
+						<span className="kn-pill font-mono-code">
+							{histSeries
+								? `n=${histSeries.validObservations.toLocaleString()}`
+								: scatterSeries
+									? `n=${scatterSeries.validObservations.toLocaleString()}`
+									: "—"}
+						</span>
+					</div>
+					<div className="h-[220px] w-full">
+						{histSeries?.histogram && histSeries.histogram.length > 0 ? (
+							<ResponsiveContainer width="100%" height={220}>
+								<BarChart data={histSeries.histogram}>
+									<CartesianGrid
+										stroke={gridStrokeColor}
+										strokeDasharray="3 3"
+									/>
 									<XAxis
-										type="number"
+										dataKey="label"
+										tick={{ fill: axisTickColor, fontSize: 10.5 }}
+									/>
+									<YAxis tick={{ fill: axisTickColor, fontSize: 11 }} />
+									<Tooltip contentStyle={tooltipStyle} />
+									<Bar
+										dataKey="count"
+										fill={palette[3]}
+										radius={[6, 6, 0, 0]}
+										isAnimationActive={false}
+									/>
+								</BarChart>
+							</ResponsiveContainer>
+						) : scatterSeries?.scatter?.points &&
+							scatterSeries.scatter.points.length > 0 ? (
+							<ResponsiveContainer width="100%" height={220}>
+								<ScatterChart>
+									<CartesianGrid
+										stroke={gridStrokeColor}
+										strokeDasharray="3 3"
+									/>
+									<XAxis
 										dataKey="x"
-										name={xLabel}
-										domain={["dataMin", "dataMax"]}
-										tick={ticks}
+										type="number"
+										tick={{ fill: axisTickColor, fontSize: 11 }}
 									/>
 									<YAxis
-										type="number"
 										dataKey="y"
-										name={yLabel}
-										domain={["dataMin", "dataMax"]}
-										tick={ticks}
-										width={65}
+										type="number"
+										tick={{ fill: axisTickColor, fontSize: 11 }}
 									/>
-									<Tooltip {...tooltip} />
+									<Tooltip contentStyle={tooltipStyle} />
 									<Scatter
-										data={scatter.points}
-										fill={palette[0]}
+										data={scatterSeries.scatter.points}
+										fill={palette[4]}
 										isAnimationActive={false}
 									/>
 								</ScatterChart>
-							) : (
-								<BarChart<
-									BarOrLineDatum | GroupedStackedDatum | HistogramBinDatum
-								>
-									data={groups?.points ?? histogram ?? points}
-									barCategoryGap={histogram ? 0 : "20%"}
-									stackOffset="sign"
-								>
-									<CartesianGrid
-										vertical={false}
-										stroke="var(--border-subtle)"
-									/>
-									<XAxis
-										dataKey={histogram ? "label" : "key"}
-										tick={ticks}
-										minTickGap={16}
-									/>
-									<YAxis tick={ticks} width={65} allowDecimals={!histogram} />
-									<Tooltip {...tooltip} />
-									{groups ? (
-										groups.seriesKeys.map((series, index) => (
-											<Bar
-												key={series}
-												name={series}
-												dataKey={(entry: { series: Record<string, number> }) =>
-													entry.series[series]
-												}
-												fill={palette[index % palette.length]}
-												isAnimationActive={false}
-											/>
-										))
-									) : (
-										<Bar
-											dataKey={histogram ? "count" : "value"}
-											name={yLabel}
-											fill={palette[0]}
-											isAnimationActive={false}
-										/>
-									)}
-									{groups && <Legend />}
-								</BarChart>
-							)}
-						</ResponsiveContainer>
-					</div>
-					<details
-						className="df-chart-filter"
-						onToggle={(event) => setShowValues(event.currentTarget.open)}
-					>
-						<summary>
-							<Table2 size={15} aria-hidden="true" />
-							{vi ? "Số liệu biểu đồ" : "Chart values"} ·{" "}
-							{displayCount(rows.length)}
-						</summary>
-						{showValues && (
-							<div className="df-chart-table">
-								<table>
-									<thead>
-										<tr>
-											{[
-												["x", fields[0]],
-												["y", fields[1]],
-												["detail", fields[2]],
-											].map(([fieldId, field]) => (
-												<th key={fieldId} scope="col">
-													{field}
-												</th>
-											))}
-										</tr>
-									</thead>
-									<tbody>
-										{rows.map(([first, second, third]) => (
-											<tr key={JSON.stringify([first, second, third])}>
-												<td>{first}</td>
-												<td>{second}</td>
-												<td>{third}</td>
-											</tr>
-										))}
-									</tbody>
-								</table>
+							</ResponsiveContainer>
+						) : (
+							<div
+								className="h-full flex items-center justify-center text-[12px]"
+								style={{ color: "var(--color-text-secondary)" }}
+							>
+								{tr(
+									ws.locale,
+									"Cần ít nhất 1 cột số để dựng phân phối.",
+									"Select a numeric column to inspect distribution.",
+								)}
 							</div>
 						)}
-					</details>
-				</>
-			)}
-		</>
+					</div>
+				</div>
+			</div>
+		</section>
 	);
 }

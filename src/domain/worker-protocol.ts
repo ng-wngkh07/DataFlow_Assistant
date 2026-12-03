@@ -302,7 +302,7 @@ export const VerifiedRunManifestSchema = z
 		healthAfterRetained: HealthScoreSummarySchema,
 		remainingDiagnostics: z.array(DiagnosticRecordSchema),
 		aggregateViewIds: z.array(z.string().max(64)),
-		availableFormats: z.array(z.enum(["csv", "xlsx", "html"])),
+		availableFormats: z.array(z.enum(["csv", "xlsx", "json", "html"])),
 		verifiedAtIso: z.string().min(1).max(64),
 	})
 	.strict();

@@ -1,0 +1,54 @@
+# KNdataflow Local Asset Manifest (Phase 2)
+
+Cam kết Local-First: toàn bộ asset đã được tải về và đóng gói cục bộ trong `src/workspace/assets/`, không gọi CDN bên ngoài khi ứng dụng chạy.
+
+## 1. Lottie Animations (`src/workspace/assets/lottie/`)
+
+| ID                    | Định dạng   | Vai trò UI                                                   | Nguồn gốc                                                                                    | Giấy phép             | Đường dẫn cục bộ                                       |
+| :-------------------- | :---------- | :----------------------------------------------------------- | :------------------------------------------------------------------------------------------- | :-------------------- | :----------------------------------------------------- |
+| `ghost-witch-logo`    | Lottie JSON | Logo tổ hợp ma chibi KNdataflow                              | `https://assets-v2.lottiefiles.com/a/ba28ed94-1180-11ee-99eb-db4cc5fc175b/eCBMdZKxPo.lottie` | Lottie Simple License | `src/workspace/assets/lottie/ghost-witch-logo.json`    |
+| `ghost-moon-bat`      | Lottie JSON | Logo phụ / huy hiệu Arcane Night                             | `https://assets-v2.lottiefiles.com/a/8105cc26-8f6a-11ef-bbc4-57c0778cff41/wgcdNZAsCP.lottie` | Lottie Simple License | `src/workspace/assets/lottie/ghost-moon-bat.json`      |
+| `ghost-floating`      | Lottie JSON | Ma chibi lượn lờ quanh ô dữ liệu lỗi (`=CMD()`, `TXT05:999`) | `https://assets-v2.lottiefiles.com/a/b419f6d4-e688-4281-8dfa-88a5fcd099fe/d5nnaMTNZv.lottie` | Lottie Simple License | `src/workspace/assets/lottie/ghost-floating.json`      |
+| `ghost-spirit`        | Lottie JSON | Cảnh báo ma chibi trên node `PROFILER` / `VERIFIER`          | `https://assets-v2.lottiefiles.com/a/ca41e890-1165-11ee-b8a4-9fb53040ae9c/PFWviZy7QN.lottie` | Lottie Simple License | `src/workspace/assets/lottie/ghost-spirit.json`        |
+| `ghost-boo`           | Lottie JSON | Ma chibi zoom-out khi chuyển Light → Dark Mode               | `https://assets-v2.lottiefiles.com/a/2c79e772-1181-11ee-a2d8-83ae705f2af6/D8LUUEhDvw.lottie` | Lottie Simple License | `src/workspace/assets/lottie/ghost-boo.json`           |
+| `tongue-playful`      | Lottie JSON | Hoạt ảnh lè lưỡi bổ trợ cho chuyển Dark Mode                 | `https://assets-v2.lottiefiles.com/a/8f00c724-1179-11ee-88c2-2bb49ce043df/zHWuE4fSTU.lottie` | Lottie Simple License | `src/workspace/assets/lottie/tongue-playful.json`      |
+| `zombie-dragon-chibi` | Lottie JSON | Fallback Lottie 2D cho Rồng Zombie trong Trợ lý Mô tả        | `https://assets-v2.lottiefiles.com/a/a925360a-1172-11ee-9407-53f9bb2c3ec9/MoSbhbeVTK.lottie` | Lottie Simple License | `src/workspace/assets/lottie/zombie-dragon-chibi.json` |
+| `dragon-jaw`          | Lottie JSON | Fallback hoạt ảnh hàm rồng mở miệng nhả chữ                  | `https://assets-v2.lottiefiles.com/a/1265986c-d8be-11ef-9783-17752aa6bf5b/hSeQBhI9NM.lottie` | Lottie Simple License | `src/workspace/assets/lottie/dragon-jaw.json`          |
+| `sword-slash`         | Lottie JSON | Vệt kiếm chém chéo (slash VFX) khi chuyển Dark → Light       | `https://assets-v2.lottiefiles.com/a/e6b05bb8-116c-11ee-a0c1-dfa0986bd01a/MlKzup9jcs.lottie` | Lottie Simple License | `src/workspace/assets/lottie/sword-slash.json`         |
+| `sword-energy`        | Lottie JSON | Vệt năng lượng chém chéo phụ trợ                             | `https://assets-v2.lottiefiles.com/a/324cb5f4-1171-11ee-a9ba-efbf80b00f4f/Ww3QWn3ZA0.lottie` | Lottie Simple License | `src/workspace/assets/lottie/sword-energy.json`        |
+| `sparkles-arcane`     | Lottie JSON | Hạt sáng ma thuật quanh cổng nhập & tooltip lỗi              | `https://assets-v2.lottiefiles.com/a/f7ac942a-0433-11f0-9ac1-f36662bfcc12/nl5hzWi23Y.lottie` | Lottie Simple License | `src/workspace/assets/lottie/sparkles-arcane.json`     |
+| `star-burst`          | Lottie JSON | Tia sao hoàn thành bước / chạy kiểm chứng                    | `https://assets-v2.lottiefiles.com/a/ceb1700e-1164-11ee-9b93-8b1b04128413/O2ttGx6aF1.lottie` | Lottie Simple License | `src/workspace/assets/lottie/star-burst.json`          |
+
+## 2. 3D Models (`src/workspace/assets/models/`)
+
+| ID               | Định dạng        | Vai trò UI                                                      | Nguồn gốc                                                                                                          | Giấy phép             | Đường dẫn cục bộ                                 |
+| :--------------- | :--------------- | :-------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------- | :-------------------- | :----------------------------------------------- |
+| `zombie-dragon`  | GLB (`glTF 2.0`) | Rồng Zombie 3D mở miệng nhả chữ & lùi về sau trong Trợ lý Mô tả | `https://raw.githubusercontent.com/ToxSam/cc0-models-Polygonal-Mind/main/projects/lunar-year/Dragon.glb`           | CC0 1.0 Public Domain | `src/workspace/assets/models/zombie-dragon.glb`  |
+| `ghost-armature` | GLB (`glTF 2.0`) | Ma Chibi 3D rigged (tùy chọn nâng cao / fallback preview)       | `https://raw.githubusercontent.com/ToxSam/cc0-models-Polygonal-Mind/main/projects/tomb-chaser-1/GhostArmature.glb` | CC0 1.0 Public Domain | `src/workspace/assets/models/ghost-armature.glb` |
+
+## 3. SVG Icons (`src/workspace/assets/icons/`)
+
+| ID                | Bộ icon      | Vai trò UI                                       | Nguồn gốc (Iconify API)                                                | Giấy phép | Đường dẫn cục bộ                                 |
+| :---------------- | :----------- | :----------------------------------------------- | :--------------------------------------------------------------------- | :-------- | :----------------------------------------------- |
+| `ghost-tongue`    | Fluent Emoji | Ma chibi lè lưỡi (Light→Dark & Logo fallback)    | `https://api.iconify.design/fluent-emoji/ghost.svg`                    | MIT       | `src/workspace/assets/icons/ghost-tongue.svg`    |
+| `sparkles`        | Fluent Emoji | Sao phép thuật & gợi ý chibi                     | `https://api.iconify.design/fluent-emoji/sparkles.svg`                 | MIT       | `src/workspace/assets/icons/sparkles.svg`        |
+| `dragon-face`     | Fluent Emoji | Biểu tượng Rồng Zombie fallback 2D               | `https://api.iconify.design/fluent-emoji/dragon-face.svg`              | MIT       | `src/workspace/assets/icons/dragon-face.svg`     |
+| `zombie-chibi`    | Fluent Emoji | Biểu tượng sắc thái undead chibi                 | `https://api.iconify.design/fluent-emoji/zombie.svg`                   | MIT       | `src/workspace/assets/icons/zombie-chibi.svg`    |
+| `cauldron`        | Game Icons   | Sidebar: Dữ liệu nguồn                           | `https://api.iconify.design/game-icons/cauldron.svg`                   | CC BY 3.0 | `src/workspace/assets/icons/cauldron.svg`        |
+| `crystal-wand`    | Game Icons   | Sidebar: Quy trình / Áp dụng bước                | `https://api.iconify.design/game-icons/crystal-wand.svg`               | CC BY 3.0 | `src/workspace/assets/icons/crystal-wand.svg`    |
+| `crystal-ball`    | Game Icons   | Sidebar: Kết quả phân tích                       | `https://api.iconify.design/game-icons/crystal-ball.svg`               | CC BY 3.0 | `src/workspace/assets/icons/crystal-ball.svg`    |
+| `magic-potion`    | Game Icons   | Sidebar: Xuất dữ liệu                            | `https://api.iconify.design/game-icons/magic-potion.svg`               | CC BY 3.0 | `src/workspace/assets/icons/magic-potion.svg`    |
+| `dragon-breath`   | Game Icons   | Tab: Đề xuất (AI + 0-token local)                | `https://api.iconify.design/game-icons/dragon-breath.svg`              | CC BY 3.0 | `src/workspace/assets/icons/dragon-breath.svg`   |
+| `scroll-unfurled` | Game Icons   | Tab: Mẫu công thức                               | `https://api.iconify.design/game-icons/scroll-unfurled.svg`            | CC BY 3.0 | `src/workspace/assets/icons/scroll-unfurled.svg` |
+| `floating-ghost`  | Game Icons   | Tab: Ngoại lệ & Ma lỗi dữ liệu                   | `https://api.iconify.design/game-icons/floating-ghost.svg`             | CC BY 3.0 | `src/workspace/assets/icons/floating-ghost.svg`  |
+| `all-seeing-eye`  | Game Icons   | Node action: Inspect                             | `https://api.iconify.design/game-icons/all-seeing-eye.svg`             | CC BY 3.0 | `src/workspace/assets/icons/all-seeing-eye.svg`  |
+| `crystal-eye`     | Game Icons   | Node action: NDV / Lineage                       | `https://api.iconify.design/game-icons/crystal-eye.svg`                | CC BY 3.0 | `src/workspace/assets/icons/crystal-eye.svg`     |
+| `power-lightning` | Game Icons   | Node action: Bật/tắt                             | `https://api.iconify.design/game-icons/power-lightning.svg`            | CC BY 3.0 | `src/workspace/assets/icons/power-lightning.svg` |
+| `trash-can`       | Game Icons   | Node action: Xóa                                 | `https://api.iconify.design/game-icons/trash-can.svg`                  | CC BY 3.0 | `src/workspace/assets/icons/trash-can.svg`       |
+| `sword-slice`     | Game Icons   | Nút / VFX kiếm chém sáng                         | `https://api.iconify.design/game-icons/sword-slice.svg`                | CC BY 3.0 | `src/workspace/assets/icons/sword-slice.svg`     |
+| `magic-shield`    | Game Icons   | Huy hiệu `100% Tại máy · 0 dữ liệu thô qua mạng` | `https://api.iconify.design/game-icons/magic-shield.svg`               | CC BY 3.0 | `src/workspace/assets/icons/magic-shield.svg`    |
+| `solar-wand`      | Solar Icons  | Tab: Thao tác                                    | `https://api.iconify.design/solar/magic-stick-3-bold-duotone.svg`      | CC BY 4.0 | `src/workspace/assets/icons/solar-wand.svg`      |
+| `solar-copy`      | Solar Icons  | Node action: Nhân bản                            | `https://api.iconify.design/solar/copy-bold-duotone.svg`               | CC BY 4.0 | `src/workspace/assets/icons/solar-copy.svg`      |
+| `solar-moon`      | Solar Icons  | Chuyển sang Dark Mode                            | `https://api.iconify.design/solar/moon-stars-bold-duotone.svg`         | CC BY 4.0 | `src/workspace/assets/icons/solar-moon.svg`      |
+| `solar-sun`       | Solar Icons  | Chuyển sang Light Mode                           | `https://api.iconify.design/solar/sun-2-bold-duotone.svg`              | CC BY 4.0 | `src/workspace/assets/icons/solar-sun.svg`       |
+| `solar-sparkles`  | Solar Icons  | Tối giản hiệu ứng / AI badge                     | `https://api.iconify.design/solar/stars-minimalistic-bold-duotone.svg` | CC BY 4.0 | `src/workspace/assets/icons/solar-sparkles.svg`  |

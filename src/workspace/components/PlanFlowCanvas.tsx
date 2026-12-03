@@ -1,761 +1,454 @@
-import {
-	Background,
-	BackgroundVariant,
-	Controls,
-	MiniMap,
-	ReactFlow,
-} from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
+import { Controls, MiniMap, ReactFlow } from "@xyflow/react";
 import dagre from "dagre";
+import { useMemo, useState } from "react";
+import { computePlanLineage, describeStepHuman } from "../../domain/index.ts";
+import type { WorkspaceController } from "../controller/useDataFlowWorkspace.ts";
+import { tr } from "../i18n.ts";
+import { ArcaneIcon } from "../vfx/ArcaneIcon.tsx";
 import {
-	ArrowDownUp,
-	ArrowLeftRight,
-	GitBranch,
-	ListOrdered,
-	Map as MapIcon,
-	Plus,
-	X,
-} from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
-import {
-	type ColumnDescriptor,
-	computePlanLineage,
-	describeStepHuman,
-	type PlanStep,
-	type ProfileReport,
-	type SnapshotDescriptor,
-	type StepEffectSummary,
-	type VerifiedRunManifest,
-} from "../../domain/index.ts";
-import type { Locale } from "../i18n.ts";
-import { type DataFlowCanvasNode, DataFlowNode } from "./flow/DataFlowNode.tsx";
-import { type DataFlowCanvasEdge, FlowEdge } from "./flow/FlowEdge.tsx";
+	DataFlowNode,
+	type DataFlowNodeData,
+	type FlowNodeType,
+} from "./flow/DataFlowNode.tsx";
+import { type ArcaneFlowEdgeType, FlowEdge } from "./flow/FlowEdge.tsx";
 
-const NODE_TYPES = { dataflow: DataFlowNode } as const;
-const EDGE_TYPES = { flowEdge: FlowEdge } as const;
+const nodeTypes = { dataFlowNode: DataFlowNode };
+const edgeTypes = { arcaneEdge: FlowEdge };
 
-const QUICK_INSERT_OPS: { op: PlanStep["op"]; vi: string; en: string }[] = [
-	{ op: "trim_and_case", vi: "Chuẩn hóa chữ", en: "Trim & Case" },
-	{ op: "deduplicate", vi: "Xóa trùng lặp", en: "Deduplicate" },
-	{ op: "fill_missing", vi: "Điền ô trống", en: "Fill Missing" },
-	{ op: "filter_rows", vi: "Lọc dòng", en: "Filter Rows" },
-	{ op: "normalize_date", vi: "Chuẩn hóa ngày", en: "Normalize Date" },
-	{ op: "parse_currency", vi: "Tách tiền tệ", en: "Parse Currency" },
-	{ op: "extract_code_pattern", vi: "Tách mã", en: "Extract Code" },
-	{ op: "derive_formula_check", vi: "Công thức", en: "Formula" },
-	{ op: "aggregate_group", vi: "Tổng hợp nhóm", en: "Aggregate" },
-	{ op: "rename_column", vi: "Đổi tên cột", en: "Rename Col" },
-];
-
-interface PlanFlowCanvasProps {
-	locale?: Locale;
-	descriptor?: SnapshotDescriptor | null;
-	profile?: ProfileReport | null;
-	verifiedManifest?: VerifiedRunManifest | null;
-	steps: readonly PlanStep[];
-	stepEffects: readonly StepEffectSummary[];
-	selectedStepId: string | null;
-	inspectedNodeId?: string | null;
-	onSelectStep: (stepId: string) => void;
-	onInspectNode?: (nodeId: string) => void;
-	onOpenNdv?: (nodeId: string, initialRightTab?: "output" | "rejected") => void;
-	onMoveStep: (index: number, direction: -1 | 1) => void;
-	onToggleStep: (stepId: string) => void;
-	onDuplicateStep?: (stepId: string) => void;
-	onRemoveStep: (stepId: string) => void;
-	onDropNewOp?: (op: PlanStep["op"], insertAfterIndex?: number) => void;
+export interface PlanFlowCanvasProps {
+	ws: WorkspaceController;
+	onQuickAddStep: () => void;
 }
 
-function layoutWithDagre(
-	nodes: DataFlowCanvasNode[],
-	edges: DataFlowCanvasEdge[],
-	direction: "LR" | "TB",
-): DataFlowCanvasNode[] {
-	const g = new dagre.graphlib.Graph();
-	g.setDefaultEdgeLabel(() => ({}));
-	g.setGraph({
-		rankdir: direction,
-		nodesep: 55,
-		ranksep: direction === "LR" ? 95 : 70,
-		marginx: 24,
-		marginy: 24,
-	});
-
-	for (const n of nodes) {
-		g.setNode(n.id, { width: 274, height: 148 });
-	}
-	for (const e of edges) {
-		g.setEdge(e.source, e.target);
-	}
-	dagre.layout(g);
-
-	return nodes.map((n) => {
-		const pos = g.node(n.id);
-		return {
-			...n,
-			position: {
-				x: (pos?.x ?? 140) - 137,
-				y: (pos?.y ?? 74) - 74,
-			},
-		};
-	});
-}
-
-export function PlanFlowCanvas({
-	locale = "vi",
-	descriptor = null,
-	profile = null,
-	verifiedManifest = null,
-	steps,
-	stepEffects,
-	selectedStepId,
-	inspectedNodeId = null,
-	onSelectStep,
-	onInspectNode,
-	onOpenNdv,
-	onMoveStep,
-	onToggleStep,
-	onDuplicateStep,
-	onRemoveStep,
-	onDropNewOp,
-}: PlanFlowCanvasProps) {
-	const [layoutDir, setLayoutDir] = useState<"LR" | "TB">("LR");
-	const [showMiniMap, setShowMiniMap] = useState(false);
-	const [showStepList, setShowStepList] = useState(false);
+export function PlanFlowCanvas({ ws, onQuickAddStep }: PlanFlowCanvasProps) {
+	const [isHorizontal, setIsHorizontal] = useState(true);
+	const [showMiniMap, setShowMiniMap] = useState(true);
+	const [viewMode, setViewMode] = useState<"graph" | "list">("graph");
 	const [lineageColumnId, setLineageColumnId] = useState<string>("");
-	const [insertMenuAfterIdx, setInsertMenuAfterIdx] = useState<number | null>(
-		null,
+
+	const columns = ws.descriptor?.columns ?? [];
+	const steps = ws.plan.steps;
+
+	const lineage = useMemo(() => {
+		if (!columns.length) return null;
+		return computePlanLineage(ws.plan.steps, columns);
+	}, [ws.plan.steps, columns]);
+
+	const activeLineageSteps = useMemo(() => {
+		if (!lineageColumnId || !lineage) return null;
+		const matched = new Set<string>([
+			"source_raw",
+			"profiler_node",
+			"verifier_sink",
+		]);
+		for (const item of lineage.steps) {
+			if (
+				item.readsColumns.includes(lineageColumnId) ||
+				item.writesColumns.includes(lineageColumnId)
+			) {
+				matched.add(item.stepId);
+			}
+		}
+		return matched;
+	}, [lineageColumnId, lineage]);
+
+	const effectByStepId = useMemo(
+		() =>
+			new Map(
+				(ws.previewReport?.stepEffects ?? []).map((eff) => [eff.stepId, eff]),
+			),
+		[ws.previewReport],
 	);
-	const [isDragOver, setIsDragOver] = useState(false);
-
-	const columns: readonly ColumnDescriptor[] = descriptor?.columns ?? [];
-
-	const effectById = useMemo(
-		() => new Map(stepEffects.map((e) => [e.stepId, e])),
-		[stepEffects],
-	);
-
-	const lineage = useMemo(
-		() => computePlanLineage(steps, columns),
-		[steps, columns],
-	);
-
-	const highlightedStepIds = useMemo(() => {
-		if (!lineageColumnId) return null;
-		const entry = lineage.columns[lineageColumnId];
-		if (!entry) return null;
-		const set = new Set<string>(entry.touchedByStepIds);
-		set.add(entry.originStepId);
-		return set;
-	}, [lineage, lineageColumnId]);
-
-	const handleQuickInsert = useCallback((afterIdx: number) => {
-		setInsertMenuAfterIdx((prev) => (prev === afterIdx ? null : afterIdx));
-	}, []);
 
 	const { nodes, edges } = useMemo(() => {
-		const rawNodes: DataFlowCanvasNode[] = [];
-		const rawEdges: DataFlowCanvasEdge[] = [];
-		const rawRowCount = descriptor?.rowCount ?? 0;
+		const rawNodes: FlowNodeType[] = [];
+		const rawEdges: ArcaneFlowEdgeType[] = [];
 
-		// 1. Source Data Loader node
+		const totalRows = ws.descriptor?.rowCount ?? 0;
+		const profWarnings = ws.allDiagnostics.length;
+
 		rawNodes.push({
 			id: "source_raw",
-			type: "dataflow",
+			type: "dataFlowNode",
 			position: { x: 0, y: 0 },
-			selected: selectedStepId === "source_raw",
 			data: {
-				kind: "source",
-				category: "loader",
-				opLabel: "load_data",
-				title: descriptor
-					? `${descriptor.format.toUpperCase()} Snapshot`
-					: locale === "vi"
-						? "Dữ liệu gốc bất biến"
-						: "Immutable Raw Source",
-				subtitle: descriptor
-					? `${descriptor.columns.length} cols · ${(descriptor.fileByteLength / 1024).toFixed(1)} KiB · ${descriptor.inferredContext}`
-					: locale === "vi"
-						? "Chưa nạp bảng"
-						: "No table loaded",
-				status: descriptor ? "verified" : "idle",
-				outputRows: descriptor ? rawRowCount : undefined,
-				columnBadges: columns.slice(0, 3).map((c) => c.displayLabel),
-				dimmed: Boolean(
-					highlightedStepIds && !highlightedStepIds.has("source_raw"),
-				),
-				isInspected: inspectedNodeId === "source_raw",
-				layoutDir,
-				onInspect: () => {
-					onSelectStep("source_raw");
-					onInspectNode?.("source_raw");
-				},
+				nodeKind: "loader",
+				nodeId: "source_raw",
+				badge: "DATA LOADER",
+				title: ws.activeFileName || "Dataset",
+				subtitle: `${totalRows.toLocaleString()} rows × ${columns.length} cols (${ws.engineMode})`,
+				selected: ws.selectedNodeId === "source_raw",
+				highlightedByLineage: Boolean(activeLineageSteps),
+				dimmedByLineage: false,
+				isHorizontal,
+				locale: ws.locale,
+				reducedMotion: ws.reducedMotion,
+				onInspect: (id) => void ws.inspectNode(id, false),
+				onOpenNdv: (id) => void ws.inspectNode(id, true),
 			},
 		});
 
-		// 2. Profiler node with Dagster-style Asset Check Pills
-		const diagCount = profile?.diagnostics.length ?? 0;
-		const healthPct = profile?.health.score?.toFixed(1);
-		const profilerChecks = profile
-			? diagCount === 0
-				? [{ label: "ALL CHECKS PASS", severity: "pass" as const }]
-				: profile.diagnostics.slice(0, 3).map((d) => ({
-						label: `${d.family}:${d.count}`,
-						severity:
-							d.severity === "error" ? ("fail" as const) : ("warn" as const),
-					}))
-			: [];
 		rawNodes.push({
 			id: "profiler_node",
-			type: "dataflow",
+			type: "dataFlowNode",
 			position: { x: 0, y: 0 },
-			selected: selectedStepId === "profiler_node",
 			data: {
-				kind: "profiler",
-				category: "profiler",
-				opLabel: "profile_data",
-				title:
-					locale === "vi" ? "Khám & Chẩn đoán" : "Quality Profiler & Rules",
-				subtitle: profile
-					? locale === "vi"
-						? `Sức khỏe ${healthPct ?? "N/A"}% · ${diagCount} phát hiện`
-						: `Health ${healthPct ?? "N/A"}% · ${diagCount} finding(s)`
-					: locale === "vi"
-						? "Chờ nạp bảng"
-						: "Awaiting data",
-				status: profile ? (diagCount > 0 ? "warning" : "verified") : "idle",
-				outputRows: descriptor ? rawRowCount : undefined,
-				columnBadges: [],
-				assetChecks: profilerChecks,
-				dimmed: Boolean(highlightedStepIds),
-				isInspected: inspectedNodeId === "profiler_node",
-				layoutDir,
-				onInspect: () => {
-					onSelectStep("profiler_node");
-					onInspectNode?.("profiler_node");
-				},
-				onOpenNdv: onOpenNdv
-					? (tab) => onOpenNdv("profiler_node", tab)
-					: undefined,
+				nodeKind: "profiler",
+				nodeId: "profiler_node",
+				badge: "PROFILER",
+				title: tr(ws.locale, "Kiểm toán & Sức khỏe", "Audit & Health"),
+				subtitle: ws.profileReport
+					? `Health ${Math.round(ws.profileReport.health.score ?? 0)}/100 · ${profWarnings} alerts`
+					: tr(ws.locale, "Đang chờ Profiler...", "Profiling..."),
+				warningCount: profWarnings,
+				selected: ws.selectedNodeId === "profiler_node",
+				highlightedByLineage: false,
+				dimmedByLineage: false,
+				isHorizontal,
+				locale: ws.locale,
+				reducedMotion: ws.reducedMotion,
+				onInspect: (id) => void ws.inspectNode(id, false),
+				onOpenNdv: (id) => void ws.inspectNode(id, true),
 			},
 		});
 
-		rawEdges.push({
-			id: "e-source-profiler",
-			source: "source_raw",
-			target: "profiler_node",
-			type: "flowEdge",
-			animated: Boolean(descriptor),
-			data: {
-				rowCount: descriptor ? rawRowCount : undefined,
-				insertAfterIndex: -1,
-				onQuickInsert: onDropNewOp ? handleQuickInsert : undefined,
-				dimmed: Boolean(highlightedStepIds),
-			},
-		});
-
-		// 3. Transform / Filter / Clean / Aggregate Step Nodes
-		let mainChainPrevId = "profiler_node";
-		let mainChainRows: number | undefined = descriptor
-			? rawRowCount
-			: undefined;
-
-		steps.forEach((step, idx) => {
-			const eff = effectById.get(step.id);
-			const stepLin = lineage.steps[idx];
-			const human = describeStepHuman(step, columns, locale);
-			const isDisabled = step.enabled === false;
-			const isBranchAgg = step.op === "aggregate_group";
-
-			const colLabels = Array.from(
-				new Set([
-					...(stepLin?.readsColumns ?? []),
-					...(stepLin?.createsColumns ?? []),
-				]),
-			).map(
-				(cid) => columns.find((c) => c.columnId === cid)?.displayLabel ?? cid,
-			);
-
-			const status = isDisabled
-				? "disabled"
-				: eff
-					? eff.removedRowCount > 0 || eff.flaggedCellCount > 0
-						? "warning"
-						: "previewed"
-					: "idle";
-
+		const stepIds: string[] = [];
+		for (const step of steps) {
+			stepIds.push(step.id);
+			const eff = effectByStepId.get(step.id);
+			const isFilterOrDedup =
+				step.op === "filter_rows" || step.op === "deduplicate";
+			const badge = isFilterOrDedup
+				? "FILTER / ROUTER"
+				: step.op === "derive_formula_check"
+					? "FORMULA"
+					: "TRANSFORM";
+			const desc = describeStepHuman(step, columns, ws.locale);
+			const isMatch = activeLineageSteps
+				? activeLineageSteps.has(step.id)
+				: false;
 			rawNodes.push({
 				id: step.id,
-				type: "dataflow",
+				type: "dataFlowNode",
 				position: { x: 0, y: 0 },
-				selected: step.id === selectedStepId,
 				data: {
-					kind: "step",
-					category: stepLin?.category ?? "transform",
-					stepIndex: idx,
-					stepId: step.id,
-					opLabel: step.op,
-					title: human.title,
-					subtitle: human.subtitle,
-					status,
-					inputRows: eff?.inputRowCount,
-					outputRows: eff?.outputRowCount,
-					removedRows: eff?.removedRowCount,
-					modifiedCells: eff?.modifiedCellCount,
-					columnBadges: colLabels,
-					dimmed: Boolean(
-						highlightedStepIds && !highlightedStepIds.has(step.id),
-					),
-					isInspected: inspectedNodeId === step.id,
-					layoutDir,
-					onInspect: () => {
-						onSelectStep(step.id);
-						onInspectNode?.(step.id);
-					},
-					onOpenNdv: onOpenNdv ? (tab) => onOpenNdv(step.id, tab) : undefined,
-					onToggle: () => onToggleStep(step.id),
-					onDuplicate: () => onDuplicateStep?.(step.id),
-					onRemove: () => onRemoveStep(step.id),
+					nodeKind: "step",
+					nodeId: step.id,
+					badge,
+					title: desc.title,
+					subtitle: desc.subtitle,
+					rejectedDelta: eff?.removedRowCount ?? 0,
+					warningCount: eff?.warnings.length ?? 0,
+					step,
+					selected: ws.selectedNodeId === step.id,
+					highlightedByLineage: isMatch,
+					dimmedByLineage: Boolean(activeLineageSteps && !isMatch),
+					isHorizontal,
+					locale: ws.locale,
+					reducedMotion: ws.reducedMotion,
+					onInspect: (id) => void ws.inspectNode(id, false),
+					onOpenNdv: (id) => void ws.inspectNode(id, true),
+					onToggleEnabled: (id) => void ws.toggleStepEnabled(id),
+					onDuplicate: (id) => void ws.duplicateStep(id),
+					onRemove: (id) => void ws.removeStep(id),
 				},
 			});
+		}
 
-			rawEdges.push({
-				id: `e-${mainChainPrevId}-${step.id}`,
-				source: mainChainPrevId,
-				target: step.id,
-				type: "flowEdge",
-				animated: !isDisabled,
-				data: {
-					rowCount: eff?.inputRowCount ?? mainChainRows,
-					insertAfterIndex: idx - 1,
-					onQuickInsert: onDropNewOp ? handleQuickInsert : undefined,
-					dimmed: Boolean(
-						highlightedStepIds && !highlightedStepIds.has(step.id),
-					),
-				},
-			});
+		const verifierStatus = ws.manifest
+			? "✓ Verified Run"
+			: ws.previewReport
+				? "GATE: APPROVE"
+				: "Awaiting Run";
 
-			if (!isBranchAgg) {
-				mainChainPrevId = step.id;
-				if (eff && !isDisabled) {
-					mainChainRows = eff.outputRowCount;
-				}
-			}
-		});
-
-		// 4. Independent Verifier & Export Sink Node
 		rawNodes.push({
 			id: "verifier_sink",
-			type: "dataflow",
+			type: "dataFlowNode",
 			position: { x: 0, y: 0 },
-			selected: selectedStepId === "verifier_sink",
 			data: {
-				kind: "verifier",
-				category: "verifier",
-				opLabel: "verify_and_export",
-				title:
-					locale === "vi" ? "Kiểm chứng & Xuất kết quả" : "Verifier & Export",
-				subtitle: verifiedManifest
-					? locale === "vi"
-						? `Đạt kiểm chứng · ${verifiedManifest.verifiedRowCount.toLocaleString()} dòng sạch`
-						: `Verified · ${verifiedManifest.verifiedRowCount.toLocaleString()} clean rows`
-					: locale === "vi"
-						? "Xem trước → Phê duyệt → Thực thi độc lập"
-						: "Preview → Approve → Independent Verify",
-				status: verifiedManifest ? "verified" : "idle",
-				outputRows: verifiedManifest?.verifiedRowCount ?? mainChainRows,
-				columnBadges: verifiedManifest
-					? ["CSV", "XLSX", "HTML"]
-					: ["Awaiting Run"],
-				assetChecks: verifiedManifest
-					? [
-							{ label: "VERIFIED PASS", severity: "pass" as const },
-							{
-								label: `IDs LOCKED`,
-								severity: "pass" as const,
-							},
-						]
-					: [{ label: "GATE: APPROVE", severity: "warn" as const }],
-				dimmed: Boolean(highlightedStepIds),
-				isInspected: inspectedNodeId === "verifier_sink",
-				layoutDir,
-				onInspect: () => {
-					onSelectStep("verifier_sink");
-					onInspectNode?.("verifier_sink");
+				nodeKind: "verifier",
+				nodeId: "verifier_sink",
+				badge: "VERIFIER & EXPORT",
+				title: tr(ws.locale, "Kiểm chứng độc lập", "Independent Verifier"),
+				subtitle: ws.manifest
+					? `${ws.manifest.verifiedRowCount.toLocaleString()} verified rows`
+					: ws.previewReport
+						? `${ws.previewReport.outputRowCount.toLocaleString()} projected rows`
+						: tr(ws.locale, "Sẵn sàng chạy kiểm chứng", "Ready for run gate"),
+				statusText: verifierStatus,
+				warningCount: ws.manifest?.remainingDiagnostics.length ?? 0,
+				selected: ws.selectedNodeId === "verifier_sink",
+				highlightedByLineage: false,
+				dimmedByLineage: false,
+				isHorizontal,
+				locale: ws.locale,
+				reducedMotion: ws.reducedMotion,
+				onInspect: (id) => void ws.inspectNode(id, false),
+				onOpenNdv: (id) => void ws.inspectNode(id, true),
+			},
+		});
+
+		const chain = ["source_raw", "profiler_node", ...stepIds, "verifier_sink"];
+		const energyActive =
+			!ws.reducedMotion && (Boolean(ws.busyLabel) || Boolean(ws.previewReport));
+
+		for (let i = 0; i < chain.length - 1; i += 1) {
+			const src = chain[i]!;
+			const tgt = chain[i + 1]!;
+			const eff = effectByStepId.get(src);
+			const nextEff = effectByStepId.get(tgt);
+			const rowCount =
+				eff?.outputRowCount ??
+				nextEff?.inputRowCount ??
+				(src === "source_raw" || src === "profiler_node"
+					? totalRows
+					: undefined);
+			rawEdges.push({
+				id: `e_${src}_${tgt}`,
+				source: src,
+				target: tgt,
+				type: "arcaneEdge",
+				data: {
+					rowCountLabel:
+						rowCount !== undefined ? rowCount.toLocaleString() : undefined,
+					animatedEnergy: energyActive,
+					onQuickInsert: tgt === "profiler_node" ? undefined : onQuickAddStep,
 				},
-				onOpenNdv: onOpenNdv
-					? (tab) => onOpenNdv("verifier_sink", tab)
-					: undefined,
-			},
+			});
+		}
+
+		// Dagre auto-layout
+		const g = new dagre.graphlib.Graph();
+		g.setDefaultEdgeLabel(() => ({}));
+		g.setGraph({
+			rankdir: isHorizontal ? "LR" : "TB",
+			nodesep: 42,
+			ranksep: 88,
+		});
+		for (const n of rawNodes) {
+			g.setNode(n.id, { width: 266, height: 138 });
+		}
+		for (const e of rawEdges) {
+			g.setEdge(e.source, e.target);
+		}
+		dagre.layout(g);
+
+		const positioned = rawNodes.map((n) => {
+			const pos = g.node(n.id);
+			return {
+				...n,
+				position: {
+					x: (pos?.x ?? 0) - 133,
+					y: (pos?.y ?? 0) - 69,
+				},
+			};
 		});
 
-		rawEdges.push({
-			id: `e-${mainChainPrevId}-verifier`,
-			source: mainChainPrevId,
-			target: "verifier_sink",
-			type: "flowEdge",
-			animated: Boolean(verifiedManifest),
-			data: {
-				rowCount: mainChainRows,
-				insertAfterIndex: steps.length - 1,
-				onQuickInsert: onDropNewOp ? handleQuickInsert : undefined,
-				dimmed: Boolean(highlightedStepIds),
-			},
-		});
-
-		return {
-			nodes: layoutWithDagre(rawNodes, rawEdges, layoutDir),
-			edges: rawEdges,
-		};
+		return { nodes: positioned, edges: rawEdges };
 	}, [
+		ws,
 		columns,
-		descriptor,
-		effectById,
-		handleQuickInsert,
-		highlightedStepIds,
-		inspectedNodeId,
-		layoutDir,
-		lineage.steps,
-		locale,
-		onDropNewOp,
-		onDuplicateStep,
-		onInspectNode,
-		onOpenNdv,
-		onRemoveStep,
-		onSelectStep,
-		onToggleStep,
-		profile,
-		selectedStepId,
 		steps,
-		verifiedManifest,
+		effectByStepId,
+		activeLineageSteps,
+		isHorizontal,
+		onQuickAddStep,
 	]);
 
-	const allLineageColumns = useMemo(
-		() => Object.values(lineage.columns),
-		[lineage.columns],
-	);
-
 	return (
-		<div className="flex flex-col gap-2.5 h-full">
-			{/* Canvas Control Bar: Column Lineage (dbt), Orientation (LR/TB), MiniMap, Keyboard List */}
+		<div className="flex-1 min-w-0 min-h-0 flex flex-col kn-dot-canvas rounded-2xl border overflow-hidden">
+			{/* Canvas Top Toolbar */}
 			<div
-				className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl border text-xs"
+				className="px-3 py-2 border-b flex items-center justify-between gap-2 flex-wrap z-10"
 				style={{
-					backgroundColor: "var(--bg-muted)",
-					borderColor: "var(--border-subtle)",
+					background:
+						"color-mix(in srgb, var(--color-surface) 92%, transparent)",
+					backdropFilter: "blur(8px)",
 				}}
 			>
-				<div className="flex flex-wrap items-center gap-2">
-					<div className="flex items-center gap-1.5">
-						<GitBranch
-							className="w-3.5 h-3.5"
-							style={{ color: "var(--accent-primary)" }}
-						/>
-						<label htmlFor="lineage-col-select" className="font-semibold">
-							{locale === "vi" ? "Lineage cột:" : "Column Lineage:"}
-						</label>
+				<div className="flex items-center gap-2 flex-wrap">
+					<span className="font-bold text-[13px]">
+						{tr(ws.locale, "Sơ đồ quy trình", "Pipeline Graph")}
+					</span>
+					<span className="kn-pill font-mono-code">
+						{steps.length} {tr(ws.locale, "bước", "steps")}
+					</span>
+
+					<label className="flex items-center gap-1.5 text-[11.5px] font-semibold">
+						<span style={{ color: "var(--color-text-secondary)" }}>
+							{tr(ws.locale, "Lineage cột:", "Column Lineage:")}
+						</span>
 						<select
-							id="lineage-col-select"
-							data-testid="lineage-column-select"
 							value={lineageColumnId}
+							data-testid="lineage-column-select"
 							onChange={(e) => setLineageColumnId(e.target.value)}
-							className="px-2 py-1 rounded-md border text-xs"
-							style={{
-								backgroundColor: "var(--bg-surface)",
-								borderColor: "var(--border-subtle)",
-							}}
+							className="px-2 py-1 rounded-lg border text-[11.5px]"
+							style={{ background: "var(--color-card)" }}
 						>
-							<option value="">
-								{locale === "vi" ? "— Hiện toàn bộ luồng —" : "— Full Flow —"}
-							</option>
-							{allLineageColumns.map((c) => (
+							<option value="">{tr(ws.locale, "Tất cả", "All")}</option>
+							{columns.map((c) => (
 								<option key={c.columnId} value={c.columnId}>
-									{c.displayLabel} ({c.touchedByStepIds.length}{" "}
-									{locale === "vi" ? "bước" : "steps"})
+									{c.displayLabel}
 								</option>
 							))}
 						</select>
-						{lineageColumnId && (
-							<button
-								type="button"
-								aria-label="Clear column lineage filter"
-								className="p-1 rounded border cursor-pointer"
-								style={{ borderColor: "var(--border-subtle)" }}
-								onClick={() => setLineageColumnId("")}
-							>
-								<X className="w-3 h-3" />
-							</button>
-						)}
-					</div>
+					</label>
 				</div>
 
-				<div className="flex flex-wrap items-center gap-1.5">
+				<div className="flex items-center gap-1.5 flex-wrap">
 					<button
 						type="button"
-						className="df-btn-secondary px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer inline-flex items-center gap-1"
-						aria-label={
-							locale === "vi" ? "Xoay bố cục luồng" : "Toggle workflow layout"
-						}
-						onClick={() =>
-							setLayoutDir((prev) => (prev === "LR" ? "TB" : "LR"))
-						}
+						className="kn-btn kn-btn-sm"
+						onClick={() => setIsHorizontal((v) => !v)}
 					>
-						{layoutDir === "LR" ? (
-							<ArrowLeftRight className="w-3 h-3" />
-						) : (
-							<ArrowDownUp className="w-3 h-3" />
-						)}
-						{layoutDir === "LR"
-							? locale === "vi"
-								? "Luồng ngang"
-								: "Horizontal"
-							: locale === "vi"
-								? "Luồng dọc"
-								: "Vertical"}
+						{isHorizontal
+							? tr(ws.locale, "Luồng ngang", "Horizontal")
+							: tr(ws.locale, "Luồng dọc", "Vertical")}
 					</button>
 					<button
 						type="button"
-						className="df-btn-secondary px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer inline-flex items-center gap-1"
+						className={`kn-btn kn-btn-sm ${showMiniMap ? "kn-btn-mint" : ""}`}
 						onClick={() => setShowMiniMap((v) => !v)}
 					>
-						<MapIcon className="w-3 h-3" />
 						MiniMap
 					</button>
 					<button
 						type="button"
-						className="df-btn-secondary px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer inline-flex items-center gap-1"
-						onClick={() => setShowStepList((v) => !v)}
+						className={`kn-btn kn-btn-sm ${viewMode === "list" ? "kn-btn-mint" : ""}`}
+						data-testid="toggle-list-view-btn"
+						onClick={() =>
+							setViewMode((m) => (m === "graph" ? "list" : "graph"))
+						}
 					>
-						<ListOrdered className="w-3 h-3" />
-						{locale === "vi"
-							? `Danh sách (${steps.length})`
-							: `List (${steps.length})`}
+						{viewMode === "graph"
+							? tr(ws.locale, "Danh sách", "List View")
+							: tr(ws.locale, "Sơ đồ", "Graph View")}
+					</button>
+					<button
+						type="button"
+						className="kn-btn kn-btn-sm kn-btn-primary"
+						onClick={onQuickAddStep}
+						data-testid="canvas-add-step-btn"
+					>
+						+ {tr(ws.locale, "Thêm bước", "Add Step")}
 					</button>
 				</div>
 			</div>
 
-			{/* Quick-Insert Popover triggered by clicking "+" on any edge */}
-			{insertMenuAfterIdx !== null && onDropNewOp && (
+			{/* Graph OR Accessible List View */}
+			{viewMode === "graph" ? (
 				<div
-					className="p-2.5 rounded-xl border flex flex-wrap items-center gap-1.5 text-xs"
-					style={{
-						backgroundColor: "var(--accent-soft)",
-						borderColor: "var(--accent-primary)",
-					}}
+					className="flex-1 min-h-0 relative"
+					data-testid="plan-flow-reactflow"
 				>
-					<span
-						className="font-bold mr-1 inline-flex items-center gap-1"
-						style={{ color: "var(--accent-primary)" }}
+					<ReactFlow
+						nodes={nodes}
+						edges={edges}
+						nodeTypes={nodeTypes}
+						edgeTypes={edgeTypes}
+						fitView
+						fitViewOptions={{ padding: 0.2 }}
+						minZoom={0.35}
+						maxZoom={1.7}
+						proOptions={{ hideAttribution: true }}
 					>
-						<Plus className="w-3.5 h-3.5" />
-						{locale === "vi"
-							? `Chèn bước mới tại vị trí #${insertMenuAfterIdx + 2}:`
-							: `Insert new step at position #${insertMenuAfterIdx + 2}:`}
-					</span>
-					{QUICK_INSERT_OPS.map((item) => (
-						<button
-							key={item.op}
-							type="button"
-							className="df-btn-secondary px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer"
-							onClick={() => {
-								onDropNewOp(item.op, insertMenuAfterIdx);
-								setInsertMenuAfterIdx(null);
-							}}
-						>
-							+ {locale === "vi" ? item.vi : item.en}
-						</button>
-					))}
-					<button
-						type="button"
-						aria-label="Close insert menu"
-						className="ml-auto p-1 rounded cursor-pointer"
-						onClick={() => setInsertMenuAfterIdx(null)}
-					>
-						<X className="w-3.5 h-3.5" />
-					</button>
+						<Controls showInteractive={false} />
+						{showMiniMap ? (
+							<MiniMap
+								pannable
+								zoomable
+								nodeColor={(n) => {
+									const d = n.data as DataFlowNodeData | undefined;
+									if (d?.nodeKind === "loader") return "var(--color-secondary)";
+									if (d?.nodeKind === "profiler") return "var(--color-warning)";
+									if (d?.nodeKind === "verifier") return "var(--color-success)";
+									return "var(--color-accent)";
+								}}
+							/>
+						) : null}
+					</ReactFlow>
 				</div>
-			)}
-
-			{/* Main Visual Node-Based Flow Canvas (Drag-and-Drop Target) */}
-			<section
-				aria-label="Workflow DAG Canvas"
-				className="w-full h-[400px] rounded-xl border overflow-hidden relative transition-all"
-				style={{
-					borderColor: isDragOver
-						? "var(--accent-primary)"
-						: "var(--border-subtle)",
-					borderStyle: isDragOver ? "dashed" : "solid",
-					backgroundColor: "var(--bg-canvas)",
-				}}
-				onDragOver={(e) => {
-					if (e.dataTransfer.types.includes("application/x-kndataflow-op")) {
-						e.preventDefault();
-						e.dataTransfer.dropEffect = "copy";
-						setIsDragOver(true);
-					}
-				}}
-				onDragLeave={() => setIsDragOver(false)}
-				onDrop={(e) => {
-					setIsDragOver(false);
-					const op = e.dataTransfer.getData("application/x-kndataflow-op") as
-						| PlanStep["op"]
-						| "";
-					if (op && onDropNewOp) {
-						e.preventDefault();
-						onDropNewOp(op);
-					}
-				}}
-			>
-				<ReactFlow
-					nodes={nodes}
-					edges={edges}
-					nodeTypes={NODE_TYPES}
-					edgeTypes={EDGE_TYPES}
-					onNodeClick={(_evt, node) => {
-						onSelectStep(node.id);
-						onInspectNode?.(node.id);
-					}}
-					onNodeDoubleClick={(_evt, node) => {
-						onSelectStep(node.id);
-						onOpenNdv?.(node.id, "output");
-					}}
-					fitView
-					fitViewOptions={{ padding: 0.22 }}
-					minZoom={0.35}
-					maxZoom={1.6}
-					proOptions={{ hideAttribution: true }}
-				>
-					<Background
-						variant={BackgroundVariant.Dots}
-						gap={18}
-						size={1.2}
-						color="var(--border-strong)"
-					/>
-					<Controls showInteractive={false} />
-					{showMiniMap && (
-						<MiniMap
-							pannable
-							zoomable
-							nodeStrokeWidth={3}
-							style={{
-								backgroundColor: "var(--bg-surface)",
-								border: "1px solid var(--border-subtle)",
-								borderRadius: 8,
-							}}
-						/>
-					)}
-				</ReactFlow>
-
-				{isDragOver && (
-					<div
-						className="absolute inset-0 pointer-events-none flex items-center justify-center text-sm font-bold"
-						style={{
-							backgroundColor: "var(--accent-soft)",
-							color: "var(--accent-primary)",
-						}}
-					>
-						{locale === "vi"
-							? "Thả khối xử lý vào đây để nối vào cuối luồng"
-							: "Drop node here to append to workflow"}
-					</div>
-				)}
-			</section>
-
-			{/* Collapsible Keyboard-Accessible Ordered Step List (DF-R12 / T05) */}
-			{showStepList && (
+			) : (
 				<div
-					className="p-3 rounded-xl border flex flex-col gap-2"
-					style={{
-						backgroundColor: "var(--bg-muted)",
-						borderColor: "var(--border-subtle)",
-					}}
+					className="flex-1 min-h-0 overflow-y-auto p-4 flex flex-col gap-2.5"
+					data-testid="plan-list-view"
 				>
 					{steps.length === 0 ? (
-						<p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-							{locale === "vi"
-								? "Kế hoạch trống (0 bước). Kéo thả khối từ bên trái hoặc bấm dấu + trên đường nối."
-								: "Identity plan (0 active steps). Drag nodes from the left palette or click + on any edge."}
-						</p>
+						<div className="kn-card p-6 text-center text-[12.5px]">
+							{tr(
+								ws.locale,
+								"Chưa có bước xử lý nào. Chọn gợi ý ở panel Trợ lý bên cạnh hoặc bấm + Thêm bước.",
+								"No steps yet. Choose suggestions in the Advisor panel or click + Add Step.",
+							)}
+						</div>
 					) : (
-						<ol
-							className="flex flex-col gap-1.5 list-none p-0 m-0"
-							aria-label="Ordered plan steps"
-						>
-							{steps.map((step, idx) => {
-								const human = describeStepHuman(step, columns, locale);
-								return (
-									<li
-										key={step.id}
-										className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border text-xs"
-										style={{
-											borderColor:
-												step.id === selectedStepId
-													? "var(--accent-primary)"
-													: "var(--border-subtle)",
-											backgroundColor: "var(--bg-surface)",
-										}}
-									>
+						steps.map((step, idx) => {
+							const info = describeStepHuman(step, columns, ws.locale);
+							const eff = effectByStepId.get(step.id);
+							return (
+								<div
+									key={step.id}
+									className="kn-card p-3 flex items-center justify-between gap-3"
+								>
+									<div className="min-w-0">
+										<div className="flex items-center gap-2">
+											<span className="kn-pill kn-pill-accent font-mono-code">
+												#{idx + 1} · {step.op}
+											</span>
+											<strong className="text-[13px] truncate">
+												{info.title}
+											</strong>
+											{eff && eff.removedRowCount > 0 ? (
+												<span className="kn-pill kn-pill-warn font-mono-code">
+													-{eff.removedRowCount} rejected
+												</span>
+											) : null}
+										</div>
+										<div
+											className="text-[11.5px] mt-1"
+											style={{ color: "var(--color-text-secondary)" }}
+										>
+											{info.subtitle}
+										</div>
+									</div>
+
+									<div className="flex items-center gap-1.5 shrink-0">
 										<button
 											type="button"
-											className="font-semibold text-left cursor-pointer"
-											onClick={() => {
-												onSelectStep(step.id);
-												onInspectNode?.(step.id);
-											}}
+											className="kn-btn kn-btn-sm"
+											disabled={idx === 0}
+											onClick={() => void ws.moveStep(step.id, -1)}
 										>
-											{idx + 1}. {human.title}{" "}
-											<span
-												className="font-normal"
-												style={{ color: "var(--text-muted)" }}
-											>
-												— {human.subtitle}
-											</span>
+											↑
 										</button>
-										<div className="flex items-center gap-1">
-											<button
-												type="button"
-												aria-label={`Move ${step.id} up`}
-												disabled={idx === 0}
-												className="px-2 py-0.5 rounded border disabled:opacity-40 cursor-pointer"
-												style={{ borderColor: "var(--border-subtle)" }}
-												onClick={() => onMoveStep(idx, -1)}
-											>
-												↑
-											</button>
-											<button
-												type="button"
-												aria-label={`Move ${step.id} down`}
-												disabled={idx === steps.length - 1}
-												className="px-2 py-0.5 rounded border disabled:opacity-40 cursor-pointer"
-												style={{ borderColor: "var(--border-subtle)" }}
-												onClick={() => onMoveStep(idx, 1)}
-											>
-												↓
-											</button>
-											<button
-												type="button"
-												className="px-2 py-0.5 rounded border cursor-pointer"
-												style={{ borderColor: "var(--border-subtle)" }}
-												onClick={() => onToggleStep(step.id)}
-											>
-												{step.enabled === false ? "Enable" : "Disable"}
-											</button>
-											<button
-												type="button"
-												className="px-2 py-0.5 rounded border cursor-pointer"
-												style={{
-													borderColor: "var(--status-err)",
-													color: "var(--status-err)",
-												}}
-												onClick={() => onRemoveStep(step.id)}
-											>
-												×
-											</button>
-										</div>
-									</li>
-								);
-							})}
-						</ol>
+										<button
+											type="button"
+											className="kn-btn kn-btn-sm"
+											disabled={idx === steps.length - 1}
+											onClick={() => void ws.moveStep(step.id, 1)}
+										>
+											↓
+										</button>
+										<button
+											type="button"
+											className="kn-btn kn-btn-sm kn-btn-mint"
+											onClick={() => void ws.inspectNode(step.id, true)}
+										>
+											<ArcaneIcon name="crystal-eye" size={13} />
+											NDV
+										</button>
+										<button
+											type="button"
+											className="kn-btn kn-btn-sm kn-btn-danger"
+											onClick={() => void ws.removeStep(step.id)}
+										>
+											<ArcaneIcon name="trash-can" size={13} />
+										</button>
+									</div>
+								</div>
+							);
+						})
 					)}
 				</div>
 			)}

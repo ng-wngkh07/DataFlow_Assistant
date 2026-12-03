@@ -1,417 +1,230 @@
 import { Handle, type Node, type NodeProps, Position } from "@xyflow/react";
-import {
-	Activity,
-	AlertTriangle,
-	CheckCircle2,
-	Copy,
-	Database,
-	Eye,
-	Filter,
-	Layers,
-	Maximize2,
-	Power,
-	ShieldCheck,
-	Sparkles,
-	Trash2,
-	Wand2,
-} from "lucide-react";
-import { memo } from "react";
-import type { FlowNodeCategory } from "../../../domain/index.ts";
-
-export interface NodeAssetCheckBadge {
-	label: string;
-	severity: "pass" | "warn" | "fail";
-}
+import type { PlanStep } from "../../../domain/index.ts";
+import { type Locale, tr } from "../../i18n.ts";
+import { ArcaneIcon } from "../../vfx/ArcaneIcon.tsx";
+import { ChibiGhostAvatar } from "../../vfx/ChibiGhostAvatar.tsx";
 
 export interface DataFlowNodeData extends Record<string, unknown> {
-	kind: "source" | "profiler" | "step" | "verifier";
-	category: FlowNodeCategory;
-	stepIndex?: number;
-	stepId?: string;
-	opLabel: string;
+	nodeKind: "loader" | "profiler" | "step" | "verifier";
+	nodeId: string;
+	badge: string;
 	title: string;
 	subtitle: string;
-	status: "idle" | "previewed" | "warning" | "disabled" | "verified";
-	inputRows?: number;
-	outputRows?: number;
-	removedRows?: number;
-	modifiedCells?: number;
-	columnBadges: string[];
-	assetChecks?: NodeAssetCheckBadge[];
-	dimmed?: boolean;
-	isInspected?: boolean;
-	layoutDir: "LR" | "TB";
-	onInspect?: () => void;
-	onOpenNdv?: (initialRightTab?: "output" | "rejected") => void;
-	onToggle?: () => void;
-	onDuplicate?: () => void;
-	onRemove?: () => void;
+	statusText?: string;
+	rejectedDelta?: number;
+	warningCount?: number;
+	step?: PlanStep;
+	selected: boolean;
+	highlightedByLineage: boolean;
+	dimmedByLineage: boolean;
+	isHorizontal: boolean;
+	locale: Locale;
+	reducedMotion: boolean;
+	onInspect: (nodeId: string) => void;
+	onOpenNdv: (nodeId: string) => void;
+	onToggleEnabled?: (stepId: string) => void;
+	onDuplicate?: (stepId: string) => void;
+	onRemove?: (stepId: string) => void;
 }
 
-export type DataFlowCanvasNode = Node<DataFlowNodeData, "dataflow">;
+export type FlowNodeType = Node<DataFlowNodeData, "dataFlowNode">;
 
-const CATEGORY_META: Record<
-	FlowNodeCategory,
-	{ accent: string; softBg: string; tag: string; Icon: typeof Database }
-> = {
-	loader: {
-		accent: "var(--info-text)",
-		softBg: "var(--diff-new-bg)",
-		tag: "DATA LOADER",
-		Icon: Database,
-	},
-	profiler: {
-		accent: "var(--accent-primary)",
-		softBg: "var(--accent-soft)",
-		tag: "PROFILER",
-		Icon: Activity,
-	},
-	cleaner: {
-		accent: "var(--status-ok)",
-		softBg: "var(--status-ok-bg)",
-		tag: "CLEANER",
-		Icon: Sparkles,
-	},
-	transform: {
-		accent: "var(--info-text)",
-		softBg: "var(--diff-new-bg)",
-		tag: "TRANSFORM",
-		Icon: Wand2,
-	},
-	filter: {
-		accent: "var(--status-warn)",
-		softBg: "var(--status-warn-bg)",
-		tag: "FILTER / ROUTER",
-		Icon: Filter,
-	},
-	aggregate: {
-		accent: "var(--accent-primary)",
-		softBg: "var(--accent-soft)",
-		tag: "AGGREGATE",
-		Icon: Layers,
-	},
-	verifier: {
-		accent: "var(--status-ok)",
-		softBg: "var(--status-ok-bg)",
-		tag: "VERIFIER & EXPORT",
-		Icon: ShieldCheck,
-	},
-};
+export function DataFlowNode({ data }: NodeProps<FlowNodeType>) {
+	const disabled = data.step?.enabled === false;
+	const hasWarn = (data.warningCount ?? 0) > 0;
+	const targetPos = data.isHorizontal ? Position.Left : Position.Top;
+	const sourcePos = data.isHorizontal ? Position.Right : Position.Bottom;
 
-function statusDotColor(status: DataFlowNodeData["status"]): string {
-	switch (status) {
-		case "verified":
-		case "previewed":
-			return "var(--status-ok)";
-		case "warning":
-			return "var(--status-warn)";
-		case "disabled":
-			return "var(--text-muted)";
-		case "idle":
-			return "var(--accent-primary)";
-	}
-}
-
-export const DataFlowNode = memo(function DataFlowNode({
-	data,
-	selected,
-}: NodeProps<DataFlowCanvasNode>) {
-	const meta = CATEGORY_META[data.category];
-	const Icon = meta.Icon;
-	const targetPos = data.layoutDir === "LR" ? Position.Left : Position.Top;
-	const sourcePos = data.layoutDir === "LR" ? Position.Right : Position.Bottom;
-	const isDisabled = data.status === "disabled";
+	const kindAccent =
+		data.nodeKind === "loader"
+			? "var(--color-secondary)"
+			: data.nodeKind === "profiler"
+				? "var(--color-warning)"
+				: data.nodeKind === "verifier"
+					? "var(--color-success)"
+					: "var(--color-accent)";
 
 	return (
 		<div
-			className="df-flow-node group relative rounded-xl border transition-all select-none"
-			data-testid={`flow-node-${data.stepId ?? data.kind}`}
+			data-testid={`flow-node-${data.nodeId}`}
+			className={[
+				"kn-flow-node",
+				data.selected ? "is-selected" : "",
+				disabled ? "is-disabled" : "",
+				hasWarn ? "has-warning" : "",
+			]
+				.filter(Boolean)
+				.join(" ")}
 			style={{
-				width: 268,
-				backgroundColor: "var(--bg-surface)",
-				borderColor:
-					selected || data.isInspected ? meta.accent : "var(--border-subtle)",
-				borderWidth: selected || data.isInspected ? 2 : 1,
-				boxShadow:
-					selected || data.isInspected
-						? `0 0 0 3px ${meta.softBg}, var(--shadow-md)`
-						: "var(--shadow-sm)",
-				opacity: data.dimmed ? 0.28 : isDisabled ? 0.58 : 1,
+				opacity: data.dimmedByLineage ? 0.36 : undefined,
+				boxShadow: data.highlightedByLineage
+					? "0 0 0 2px var(--color-tertiary), 0 14px 28px -12px var(--color-glow)"
+					: undefined,
 			}}
 		>
-			{data.kind !== "source" && (
+			{data.nodeKind !== "loader" ? (
 				<Handle
 					type="target"
 					position={targetPos}
 					style={{
-						width: 11,
-						height: 11,
-						background: meta.accent,
-						border: "2px solid var(--bg-surface)",
+						width: 10,
+						height: 10,
+						background: kindAccent,
+						border: "2px solid var(--color-surface)",
 					}}
 				/>
-			)}
+			) : null}
 
-			{/* Colored category header strip (Mage.ai / KNIME / Dataiku style) */}
-			<div
-				className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-t-[10px] border-b"
-				style={{
-					backgroundColor: meta.softBg,
-					borderColor: "var(--border-subtle)",
-				}}
+			<button
+				type="button"
+				onClick={() => data.onInspect(data.nodeId)}
+				className="w-full text-left bg-transparent border-0 p-0 cursor-pointer block"
 			>
-				<div className="flex items-center gap-1.5 min-w-0">
-					<Icon
-						className="w-3.5 h-3.5 shrink-0"
-						style={{ color: meta.accent }}
-					/>
+				{/* Top Kind Bar + Status Badge + Chibi Ghost Warning */}
+				<div className="flex items-center justify-between gap-2 mb-1.5">
 					<span
-						className="text-[10px] font-extrabold tracking-wider truncate"
-						style={{ color: meta.accent }}
-					>
-						{data.stepIndex !== undefined
-							? `#${data.stepIndex + 1} · ${meta.tag}`
-							: meta.tag}
-					</span>
-				</div>
-
-				{/* Traffic-light execution indicator */}
-				<div className="flex items-center gap-1.5 shrink-0">
-					<span
-						className="w-2.5 h-2.5 rounded-full inline-block"
-						title={data.status}
+						className="text-[10px] font-extrabold tracking-wider uppercase px-2 py-0.5 rounded-full"
 						style={{
-							backgroundColor: statusDotColor(data.status),
-							boxShadow:
-								data.status === "verified" || data.status === "previewed"
-									? "0 0 6px var(--status-ok)"
-									: undefined,
+							background: `color-mix(in srgb, ${kindAccent} 18%, transparent)`,
+							color:
+								data.nodeKind === "loader"
+									? "var(--color-secondary-ink)"
+									: data.nodeKind === "profiler"
+										? "var(--color-warning-ink)"
+										: data.nodeKind === "verifier"
+											? "var(--color-success-ink)"
+											: "var(--color-accent-ink)",
 						}}
-					/>
-				</div>
-			</div>
+					>
+						{data.badge}
+					</span>
 
-			{/* Main body */}
-			<div className="px-3 py-2.5 flex flex-col gap-1.5">
-				<div
-					className="text-xs font-bold leading-snug line-clamp-2"
-					style={{ color: "var(--text-primary)" }}
-				>
+					<div className="flex items-center gap-1">
+						{hasWarn ? (
+							<span
+								className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10.5px] font-bold"
+								data-testid={`node-ghost-warning-${data.nodeId}`}
+								style={{
+									background: "var(--color-error-aura)",
+									color: "var(--color-error-ink)",
+									border: "1px solid var(--color-error)",
+								}}
+								title={`${data.warningCount} ${tr(data.locale, "cảnh báo", "warnings")}`}
+							>
+								<ChibiGhostAvatar
+									variant="spirit"
+									size={16}
+									reducedMotion={data.reducedMotion}
+								/>
+								{data.warningCount}
+							</span>
+						) : null}
+
+						{data.rejectedDelta && data.rejectedDelta > 0 ? (
+							<span
+								className="kn-pill kn-pill-warn font-mono-code text-[10px]"
+								data-testid={`node-rejected-badge-${data.nodeId}`}
+							>
+								-{data.rejectedDelta} rejected
+							</span>
+						) : null}
+					</div>
+				</div>
+
+				{/* Primary Title + Human Description */}
+				<div className="font-bold text-[12.5px] leading-snug truncate">
 					{data.title}
 				</div>
 				<div
-					className="text-[11px] leading-snug line-clamp-2"
-					style={{ color: "var(--text-secondary)" }}
+					className="text-[11px] mt-0.5 line-clamp-2"
+					style={{ color: "var(--color-text-secondary)" }}
 				>
 					{data.subtitle}
 				</div>
 
-				{/* Throughput & Diff badges */}
-				{(data.outputRows !== undefined ||
-					(data.modifiedCells !== undefined && data.modifiedCells > 0)) && (
-					<div className="flex flex-wrap items-center gap-1.5 pt-1">
-						{data.outputRows !== undefined && (
-							<span
-								className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold"
-								style={{
-									backgroundColor: "var(--bg-muted)",
-									color: "var(--text-primary)",
-								}}
-							>
-								{data.outputRows.toLocaleString()} rows
-							</span>
-						)}
-						{data.removedRows !== undefined && data.removedRows > 0 && (
-							<button
-								type="button"
-								title="Inspect quarantined / rejected rows"
-								className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold cursor-pointer hover:opacity-80"
-								style={{
-									backgroundColor: "var(--status-warn-bg)",
-									color: "var(--status-warn)",
-								}}
-								onClick={(e) => {
-									e.stopPropagation();
-									data.onOpenNdv?.("rejected");
-								}}
-							>
-								-{data.removedRows.toLocaleString()} rejected
-							</button>
-						)}
-						{data.modifiedCells !== undefined && data.modifiedCells > 0 && (
-							<span
-								className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold"
-								style={{
-									backgroundColor: "var(--accent-soft)",
-									color: "var(--accent-primary)",
-								}}
-							>
-								~{data.modifiedCells.toLocaleString()} cells
-							</span>
-						)}
+				{data.statusText ? (
+					<div className="mt-2">
+						<span className="kn-pill font-mono-code text-[10.5px]">
+							{data.statusText}
+						</span>
 					</div>
-				)}
+				) : null}
+			</button>
 
-				{/* Dagster-style Asset Checks Pills */}
-				{data.assetChecks && data.assetChecks.length > 0 && (
-					<div className="flex flex-wrap gap-1 pt-0.5">
-						{data.assetChecks.slice(0, 4).map((chk) => {
-							const isPass = chk.severity === "pass";
-							const isFail = chk.severity === "fail";
-							return (
-								<span
-									key={chk.label}
-									className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold"
-									style={{
-										backgroundColor: isPass
-											? "var(--status-ok-bg)"
-											: isFail
-												? "var(--status-err-bg)"
-												: "var(--status-warn-bg)",
-										color: isPass
-											? "var(--status-ok)"
-											: isFail
-												? "var(--status-err)"
-												: "var(--status-warn)",
-									}}
-								>
-									{isPass ? (
-										<CheckCircle2 className="w-2.5 h-2.5" />
-									) : (
-										<AlertTriangle className="w-2.5 h-2.5" />
-									)}
-									{chk.label}
-								</span>
-							);
-						})}
-					</div>
-				)}
-
-				{/* Column Lineage chips */}
-				{data.columnBadges.length > 0 && (
-					<div className="flex flex-wrap gap-1 pt-0.5">
-						{data.columnBadges.slice(0, 3).map((col) => (
-							<span
-								key={col}
-								className="px-1.5 py-0.5 rounded-md text-[10px] font-mono border truncate max-w-[100px]"
-								style={{
-									borderColor: "var(--border-subtle)",
-									color: "var(--text-secondary)",
-									backgroundColor: "var(--bg-canvas)",
-								}}
-							>
-								{col}
-							</span>
-						))}
-						{data.columnBadges.length > 3 && (
-							<span
-								className="text-[10px] px-1"
-								style={{ color: "var(--text-muted)" }}
-							>
-								+{data.columnBadges.length - 3}
-							</span>
-						)}
-					</div>
-				)}
-			</div>
-
-			{/* Footer Quick-Action Toolbar (n8n / KNIME hover & selected bar) */}
-			<div
-				className="flex items-center justify-between px-2.5 py-1.5 border-t rounded-b-[10px] text-[10px]"
-				style={{
-					borderColor: "var(--border-subtle)",
-					backgroundColor: "var(--bg-muted)",
-				}}
-			>
-				<div className="flex items-center gap-1.5">
+			{/* Arcane Chibi Action Strip */}
+			<div className="flex items-center justify-between gap-1 pt-2 mt-2 border-t nodrag">
+				<div className="flex items-center gap-1">
 					<button
 						type="button"
-						className="inline-flex items-center gap-1 font-semibold px-1.5 py-0.5 rounded hover:opacity-80 cursor-pointer"
-						style={{ color: meta.accent }}
-						onClick={(e) => {
-							e.stopPropagation();
-							data.onInspect?.();
-						}}
+						className="kn-btn kn-btn-sm"
+						style={{ padding: "3px 6px" }}
+						title={tr(data.locale, "Kiểm tra (Inspect)", "Inspect")}
+						onClick={() => data.onInspect(data.nodeId)}
 					>
-						<Eye className="w-3 h-3" />
-						<span>Inspect</span>
+						<ArcaneIcon name="all-seeing-eye" size={13} />
+						<span className="text-[10.5px]">Inspect</span>
 					</button>
-					{data.onOpenNdv && (
-						<button
-							type="button"
-							title="Open 3-Column Node Details View (INPUT | CONFIG | OUTPUT)"
-							className="inline-flex items-center gap-0.5 font-semibold px-1.5 py-0.5 rounded hover:opacity-80 cursor-pointer"
-							style={{ color: "var(--text-secondary)" }}
-							onClick={(e) => {
-								e.stopPropagation();
-								data.onOpenNdv?.("output");
-							}}
-						>
-							<Maximize2 className="w-2.5 h-2.5" />
-							<span>NDV</span>
-						</button>
-					)}
+					<button
+						type="button"
+						className="kn-btn kn-btn-sm kn-btn-mint"
+						style={{ padding: "3px 6px" }}
+						title="NDV (Input | Config | Output)"
+						data-testid={`node-ndv-btn-${data.nodeId}`}
+						onClick={() => data.onOpenNdv(data.nodeId)}
+					>
+						<ArcaneIcon name="crystal-eye" size={13} />
+						<span className="text-[10.5px]">NDV</span>
+					</button>
 				</div>
 
-				{data.kind === "step" && (
+				{data.step ? (
 					<div className="flex items-center gap-1">
 						<button
 							type="button"
-							title={isDisabled ? "Enable step" : "Disable step"}
-							aria-label={isDisabled ? "Enable step" : "Disable step"}
-							className="p-1 rounded hover:opacity-80 cursor-pointer"
-							style={{
-								color: isDisabled ? "var(--status-warn)" : "var(--text-muted)",
-							}}
-							onClick={(e) => {
-								e.stopPropagation();
-								data.onToggle?.();
-							}}
+							className="kn-btn kn-btn-sm"
+							style={{ padding: "3px 5px" }}
+							title={tr(data.locale, "Bật / tắt bước", "Toggle step")}
+							aria-label={tr(data.locale, "Bật/tắt", "Toggle")}
+							onClick={() => data.onToggleEnabled?.(data.step!.id)}
 						>
-							<Power className="w-3 h-3" />
+							<ArcaneIcon name="power-lightning" size={12} />
 						</button>
 						<button
 							type="button"
-							title="Duplicate step"
-							aria-label="Duplicate step"
-							className="p-1 rounded hover:opacity-80 cursor-pointer"
-							style={{ color: "var(--text-muted)" }}
-							onClick={(e) => {
-								e.stopPropagation();
-								data.onDuplicate?.();
-							}}
+							className="kn-btn kn-btn-sm"
+							style={{ padding: "3px 5px" }}
+							title={tr(data.locale, "Nhân bản bước", "Duplicate step")}
+							aria-label={tr(data.locale, "Nhân bản", "Duplicate")}
+							onClick={() => data.onDuplicate?.(data.step!.id)}
 						>
-							<Copy className="w-3 h-3" />
+							<ArcaneIcon name="solar-copy" size={12} />
 						</button>
 						<button
 							type="button"
-							title="Remove step"
-							aria-label="Remove step"
-							className="p-1 rounded hover:opacity-80 cursor-pointer"
-							style={{ color: "var(--status-err)" }}
-							onClick={(e) => {
-								e.stopPropagation();
-								data.onRemove?.();
-							}}
+							className="kn-btn kn-btn-sm kn-btn-danger"
+							style={{ padding: "3px 5px" }}
+							title={tr(data.locale, "Xóa bước", "Delete step")}
+							aria-label={tr(data.locale, "Xóa", "Delete")}
+							onClick={() => data.onRemove?.(data.step!.id)}
 						>
-							<Trash2 className="w-3 h-3" />
+							<ArcaneIcon name="trash-can" size={12} />
 						</button>
 					</div>
-				)}
+				) : null}
 			</div>
 
-			{data.kind !== "verifier" && data.category !== "aggregate" && (
+			{data.nodeKind !== "verifier" ? (
 				<Handle
 					type="source"
 					position={sourcePos}
 					style={{
-						width: 11,
-						height: 11,
-						background: meta.accent,
-						border: "2px solid var(--bg-surface)",
+						width: 10,
+						height: 10,
+						background: kindAccent,
+						border: "2px solid var(--color-surface)",
 					}}
 				/>
-			)}
+			) : null}
 		</div>
 	);
-});
+}

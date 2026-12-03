@@ -1,554 +1,1279 @@
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
-	AlertTriangle,
-	ArrowRight,
-	Check,
-	Plus,
-	Send,
-	Sparkles,
-	Wand2,
-} from "lucide-react";
-import { useMemo, useState } from "react";
+	type BoundCode,
+	pairRules,
+	ruleLabels,
+	validRule,
+} from "../../domain/bound-rules.ts";
 import {
 	buildDiagnosticSuggestions,
-	type ColumnDescriptor,
-	type OutlierSummary,
+	type CuratedRecipeTemplate,
+	describeStepHuman,
+	evaluateSortedBounds,
+	filterCuratedRecipes,
+	type OutlierMethod,
 	type PlanStep,
-	type PolicySnapshot,
-	type PreviewRowSample,
-	type ProfileReport,
-	parseNaturalIntentRich,
-	type RichIntentParseResult,
-	type RichSuggestion,
+	parseFormulaExpression,
+	type RecipeDomainCategory,
 } from "../../domain/index.ts";
-import type { Locale } from "../i18n.ts";
+import type { AdvisorTabId } from "../controller/types.ts";
+import type { WorkspaceController } from "../controller/useDataFlowWorkspace.ts";
+import { tr } from "../i18n.ts";
+import { ArcaneIcon } from "../vfx/ArcaneIcon.tsx";
+import {
+	type DragonActivityState,
+	ZombieDragonPromptStage,
+} from "../vfx/ZombieDragonPromptStage.tsx";
 
-interface SuggestionHubProps {
-	initialPrompt: string;
-	locale: Locale;
-	columns: readonly ColumnDescriptor[];
-	profile: ProfileReport | null;
-	policy: PolicySnapshot;
-	sampleRows: readonly PreviewRowSample[];
-	outlierSummary: OutlierSummary | null;
-	outlierColId: string;
-	existingStepCount: number;
-	onApplySteps: (steps: PlanStep[], summaryText: string) => void;
-	onOpenAiConsent: (optInCatCols: string[]) => void;
+export interface SuggestionHubProps {
+	ws: WorkspaceController;
+	collapsed: boolean;
+	onToggleCollapse: () => void;
+	width: number;
 }
 
-export function SuggestionHub({
-	initialPrompt,
-	locale,
-	columns,
-	profile,
-	policy,
-	sampleRows,
-	outlierSummary,
-	outlierColId,
-	existingStepCount,
-	onApplySteps,
-	onOpenAiConsent,
-}: SuggestionHubProps) {
-	const [prompt, setPrompt] = useState(initialPrompt);
-	const [parsedResult, setParsedResult] =
-		useState<RichIntentParseResult | null>(() =>
-			initialPrompt.trim()
-				? parseNaturalIntentRich(initialPrompt, columns, [], policy, {
-						seqStart: existingStepCount + 1,
-						sampleRows,
-						outlierSummary,
-						outlierColumnId: outlierColId,
-					})
-				: null,
-		);
-	const [appliedIds, setAppliedIds] = useState<Set<string>>(new Set());
-	const [optInCatCols, setOptInCatCols] = useState<string[]>([]);
+const TABS: Array<{
+	id: AdvisorTabId;
+	icon: "dragon-breath" | "solar-wand" | "scroll-unfurled" | "floating-ghost";
+	labelVi: string;
+	labelEn: string;
+}> = [
+	{
+		id: "suggestions",
+		icon: "dragon-breath",
+		labelVi: "Đề xuất",
+		labelEn: "Suggest",
+	},
+	{
+		id: "actions",
+		icon: "solar-wand",
+		labelVi: "Thao tác",
+		labelEn: "Actions",
+	},
+	{
+		id: "recipes",
+		icon: "scroll-unfurled",
+		labelVi: "Mẫu",
+		labelEn: "Recipes",
+	},
+	{
+		id: "outliers",
+		icon: "floating-ghost",
+		labelVi: "Ngoại lệ",
+		labelEn: "Outliers",
+	},
+];
 
-	const catCols = useMemo(
+export function SuggestionHub({
+	ws,
+	collapsed,
+	onToggleCollapse,
+	width,
+}: SuggestionHubProps) {
+	const columns = ws.descriptor?.columns ?? [];
+	const [isTyping, setIsTyping] = useState(false);
+	const idleTimerRef = useRef<number | null>(null);
+
+	// Manual Action State
+	const [manualOp, setManualOp] = useState<
+		| "trim_and_case"
+		| "deduplicate"
+		| "normalize_date"
+		| "parse_currency"
+		| "filter_null"
+		| "derive_formula"
+	>("trim_and_case");
+	const [manualColId, setManualColId] = useState<string>(
+		() => columns[0]?.columnId ?? "c1",
+	);
+	const [dateFormat, setDateFormat] = useState<"ISO" | "DMY" | "MDY">("DMY");
+	const [formulaLabel, setFormulaLabel] = useState<string>("calculated_metric");
+	const [formulaText, setFormulaText] = useState<string>("");
+
+	// Bound Rules
+	const [boundCode, setBoundCode] = useState<BoundCode>("NUM07");
+	const [boundCol, setBoundCol] = useState<string>(
+		() => columns[0]?.columnId ?? "c1",
+	);
+	const [boundOther, setBoundOther] = useState<string>(
+		() => columns[1]?.columnId ?? columns[0]?.columnId ?? "c1",
+	);
+	const [boundMin, setBoundMin] = useState<string>("0");
+	const [boundMax, setBoundMax] = useState<string>("100000");
+
+	// Recipes State
+	const [recipeName, setRecipeName] = useState("");
+	const [recipeQuery, setRecipeQuery] = useState("");
+	const [recipeCat, setRecipeCat] = useState<RecipeDomainCategory | "all">(
+		"all",
+	);
+
+	// Outliers State
+	const numericCols = useMemo(
 		() =>
 			columns.filter(
-				(c) => c.inferredRole === "category" || c.inferredType === "text",
+				(c) => c.inferredType === "decimal" || c.inferredType === "integer",
 			),
 		[columns],
 	);
+	const [outlierColId, setOutlierColId] = useState<string>(
+		() => numericCols[0]?.columnId ?? "",
+	);
+	const [customLow, setCustomLow] = useState<string>("0");
+	const [customHigh, setCustomHigh] = useState<string>("100000");
 
-	// Dynamic placeholder tailored to real column names of the active table
-	const smartPlaceholder = useMemo(() => {
-		const numCol = columns.find(
-			(c) => c.inferredType === "integer" || c.inferredType === "decimal",
-		)?.displayLabel;
-		const txtCol = columns.find(
-			(c) => c.inferredType === "text" || c.inferredRole === "category",
-		)?.displayLabel;
-		if (locale === "vi") {
-			return `Mô tả bước xử lý bằng tiếng Việt (VD: xóa trùng, cắt khoảng trắng${txtCol ? ` cột ${txtCol}` : ""}${numCol ? `, lọc ${numCol} > 50` : ""}${txtCol && numCol ? `, nhóm theo ${txtCol} tính tổng ${numCol}` : ""})...`;
+	useEffect(() => {
+		if (
+			columns.length > 0 &&
+			!columns.some((c) => c.columnId === manualColId)
+		) {
+			setManualColId(columns[0]!.columnId);
+			setBoundCol(columns[0]!.columnId);
+			setBoundOther(columns[1]?.columnId ?? columns[0]!.columnId);
 		}
-		return `Describe steps in plain English (e.g. remove duplicates, trim${txtCol ? ` ${txtCol}` : ""}${numCol ? `, filter ${numCol} > 50` : ""}${txtCol && numCol ? `, group by ${txtCol} sum ${numCol}` : ""})...`;
-	}, [columns, locale]);
+		if (
+			numericCols.length > 0 &&
+			!numericCols.some((c) => c.columnId === outlierColId)
+		) {
+			setOutlierColId(numericCols[0]!.columnId);
+		}
+	}, [columns, numericCols, manualColId, outlierColId]);
 
-	const diagnosticSuggestions = useMemo(
-		() =>
-			buildDiagnosticSuggestions(
-				profile,
-				columns,
-				policy,
-				sampleRows,
-				existingStepCount + 100,
-			),
-		[profile, columns, policy, sampleRows, existingStepCount],
+	useEffect(() => {
+		if (ws.advisorTab === "outliers" && outlierColId) {
+			void ws.loadOutlierForColumn(outlierColId);
+		}
+	}, [ws.advisorTab, outlierColId, ws.loadOutlierForColumn]);
+
+	useEffect(
+		() => () => {
+			if (idleTimerRef.current !== null)
+				window.clearTimeout(idleTimerRef.current);
+		},
+		[],
 	);
 
-	const runAnalyze = (text: string) => {
-		const cleaned = text.trim();
-		if (!cleaned) return;
-		const res = parseNaturalIntentRich(
-			cleaned,
-			columns,
-			profile?.diagnostics ?? [],
-			policy,
-			{
-				seqStart: existingStepCount + 1,
-				sampleRows,
-				outlierSummary,
-				outlierColumnId: outlierColId,
-			},
-		);
-		setParsedResult(res);
-		setAppliedIds(new Set());
+	const bumpTypingActivity = (value: string) => {
+		ws.setPromptText(value);
+		setIsTyping(true);
+		if (idleTimerRef.current !== null) {
+			window.clearTimeout(idleTimerRef.current);
+		}
+		idleTimerRef.current = window.setTimeout(() => {
+			setIsTyping(false);
+		}, 1400);
 	};
 
-	const applySingle = (s: RichSuggestion) => {
-		onApplySteps(
-			[s.step],
-			locale === "vi" ? `Đã thêm: ${s.titleVi}` : `Added: ${s.titleEn}`,
+	const dragonState: DragonActivityState = ws.busyLabel
+		? "thinking"
+		: isTyping
+			? "typing"
+			: "idle";
+
+	const emittedRunes = useMemo(() => {
+		const words = ws.promptText
+			.trim()
+			.split(/[\s,;]+/)
+			.filter((w) => w.length >= 2 && !/\d{5,}/.test(w));
+		return words.slice(-4);
+	}, [ws.promptText]);
+
+	const diagnosticSuggestions = useMemo(() => {
+		if (!ws.descriptor) return [];
+		return buildDiagnosticSuggestions(
+			ws.profileReport,
+			ws.descriptor.columns,
+			ws.policy,
+			ws.previewReport?.sampleRows ?? ws.rawGrid.rows,
+			ws.plan.steps.length + 1,
 		);
-		setAppliedIds((prev) => new Set(prev).add(s.id));
-	};
+	}, [
+		ws.descriptor,
+		ws.profileReport,
+		ws.policy,
+		ws.previewReport,
+		ws.rawGrid.rows,
+		ws.plan.steps.length,
+	]);
 
-	const applyAllParsed = () => {
-		if (!parsedResult || parsedResult.steps.length === 0) return;
-		onApplySteps(
-			parsedResult.steps,
-			locale === "vi" ? parsedResult.summaryVi : parsedResult.summaryEn,
-		);
-		setAppliedIds(new Set(parsedResult.suggestions.map((s) => s.id)));
-	};
+	const formulaPreview = useMemo(() => {
+		if (!formulaText.trim()) return null;
+		return parseFormulaExpression(formulaText, columns);
+	}, [formulaText, columns]);
 
-	const quickPrompts = useMemo(() => {
-		const numCol = columns.find(
-			(c) => c.inferredType === "integer" || c.inferredType === "decimal",
-		)?.displayLabel;
-		const txtCol = columns.find(
-			(c) => c.inferredRole === "category" || c.inferredType === "text",
-		)?.displayLabel;
-		return [
-			{
-				vi: "Dọn sạch theo chẩn đoán",
-				en: "Auto-clean diagnostics",
-				text:
-					locale === "vi" ? "Tự động dọn sạch lỗi" : "Auto clean all issues",
-			},
-			{
-				vi: "Xóa dòng trùng lặp",
-				en: "Remove duplicates",
-				text: locale === "vi" ? "Xóa trùng lặp" : "Remove duplicate rows",
-			},
-			...(numCol
-				? [
-						{
-							vi: `Lọc ${numCol} > 50`,
-							en: `Filter ${numCol} > 50`,
-							text:
-								locale === "vi"
-									? `Lọc ${numCol} lớn hơn 50`
-									: `Filter ${numCol} > 50`,
-						},
-					]
-				: []),
-			...(txtCol && numCol
-				? [
-						{
-							vi: `Tổng hợp ${numCol} theo ${txtCol}`,
-							en: `Sum ${numCol} by ${txtCol}`,
-							text:
-								locale === "vi"
-									? `Nhóm theo ${txtCol} tính tổng ${numCol}`
-									: `Group by ${txtCol} sum ${numCol}`,
-						},
-					]
-				: []),
-		];
-	}, [columns, locale]);
+	const curatedTemplates = useMemo(
+		() => filterCuratedRecipes(recipeQuery, recipeCat),
+		[recipeQuery, recipeCat],
+	);
 
-	const renderSuggestionCard = (s: RichSuggestion) => {
-		const isApplied = appliedIds.has(s.id);
+	const activeOutlierEntry = outlierColId
+		? ws.outliers.byColumn[outlierColId]
+		: undefined;
+	const activeOutlierSummary = activeOutlierEntry?.summary;
+
+	if (collapsed) {
 		return (
-			<div
-				key={s.id}
-				data-testid="suggestion-card"
-				className="p-2.5 rounded-lg border flex flex-col gap-1.5 text-xs transition-all"
-				style={{
-					backgroundColor: "var(--bg-canvas)",
-					borderColor: isApplied ? "var(--status-ok)" : "var(--border-subtle)",
-				}}
+			<aside
+				className="w-[48px] shrink-0 kn-surface flex flex-col items-center py-3 gap-2"
+				data-testid="suggestion-hub-collapsed"
 			>
-				<div className="flex items-start justify-between gap-2">
-					<div className="flex flex-col gap-0.5 min-w-0">
-						<div className="flex flex-wrap items-center gap-1">
-							{s.diagnosticFamily && (
-								<span
-									className="px-1.5 py-0.5 rounded font-mono text-[10px] font-bold"
-									style={{
-										backgroundColor: "var(--status-warn-bg)",
-										color: "var(--status-warn)",
-									}}
-								>
-									{s.diagnosticFamily}
-								</span>
-							)}
-							<span className="font-bold leading-snug">
-								{locale === "vi" ? s.titleVi : s.titleEn}
-							</span>
-						</div>
-						<p
-							className="text-[11px] leading-snug"
-							style={{ color: "var(--text-secondary)" }}
-						>
-							{locale === "vi" ? s.whyVi : s.whyEn}
-						</p>
-					</div>
-					<button
-						type="button"
-						className={
-							isApplied
-								? "df-btn-secondary px-2 py-1 rounded-md text-[11px] font-semibold shrink-0 inline-flex items-center gap-1 cursor-pointer"
-								: "df-btn-primary px-2 py-1 rounded-md text-[11px] font-semibold shrink-0 inline-flex items-center gap-1 cursor-pointer"
-						}
-						onClick={() => applySingle(s)}
-					>
-						{isApplied ? (
-							<>
-								<Check className="w-3 h-3" />
-								{locale === "vi" ? "Đã thêm" : "Added"}
-							</>
-						) : (
-							<>
-								<Plus className="w-3 h-3" />
-								{locale === "vi" ? "Thêm" : "Apply"}
-							</>
-						)}
-					</button>
-				</div>
-
-				{/* Concrete Impact & Live Before -> After example */}
-				<div
-					className="flex flex-wrap items-center justify-between gap-1.5 pt-1 border-t text-[10px]"
-					style={{
-						borderColor: "var(--border-subtle)",
-						color: "var(--text-muted)",
-					}}
-				>
-					<span>{locale === "vi" ? s.impactVi : s.impactEn}</span>
-					{s.exampleBefore && s.exampleAfter && (
-						<span
-							className="inline-flex items-center gap-1 font-mono px-1.5 py-0.5 rounded"
-							style={{
-								backgroundColor: "var(--accent-soft)",
-								color: "var(--accent-primary)",
-							}}
-						>
-							<span className="line-through opacity-75">{s.exampleBefore}</span>
-							<ArrowRight className="w-2.5 h-2.5" />
-							<span className="font-bold">{s.exampleAfter}</span>
-						</span>
+				<button
+					type="button"
+					className="kn-btn kn-btn-sm"
+					onClick={onToggleCollapse}
+					data-testid="advisor-expand-btn"
+					title={tr(
+						ws.locale,
+						"Mở Trợ lý Mô tả & Đề xuất Thông minh",
+						"Expand Smart Advisor",
 					)}
-				</div>
-			</div>
+				>
+					»
+				</button>
+				{TABS.map((t) => (
+					<button
+						key={t.id}
+						type="button"
+						className={`kn-btn kn-btn-sm ${ws.advisorTab === t.id ? "kn-btn-primary" : ""}`}
+						style={{ padding: 6 }}
+						title={ws.locale === "vi" ? t.labelVi : t.labelEn}
+						onClick={() => {
+							ws.setAdvisorTab(t.id);
+							onToggleCollapse();
+						}}
+					>
+						<ArcaneIcon name={t.icon} size={15} />
+					</button>
+				))}
+			</aside>
 		);
+	}
+
+	const applyQuickChip = async (
+		chipId: "diag" | "dedup" | "trim_date" | "sec",
+	) => {
+		if (!ws.descriptor) return;
+		if (chipId === "diag") {
+			const fixes = diagnosticSuggestions.map((s) => s.step).slice(0, 4);
+			if (fixes.length > 0) await ws.appendSteps(fixes);
+			return;
+		}
+		if (chipId === "dedup") {
+			const idCol =
+				columns.find(
+					(c) => c.inferredRole === "id" || /id|ma/i.test(c.displayLabel),
+				) ?? columns[0];
+			await ws.appendSteps([
+				{
+					id: `dedup_${Date.now().toString().slice(-4)}`,
+					enabled: true,
+					op: "deduplicate",
+					mode: idCol ? "key" : "whole_row",
+					...(idCol ? { columnIds: [idCol.columnId] } : {}),
+					keep: "first_source",
+					incompleteKey: "keep",
+				},
+			]);
+			return;
+		}
+		if (chipId === "trim_date") {
+			const next: PlanStep[] = [];
+			const txtCol = columns.find((c) => c.inferredType === "text");
+			const dtCol = columns.find((c) => c.inferredType === "date");
+			if (txtCol) {
+				next.push({
+					id: `trim_${txtCol.columnId}_${Date.now().toString().slice(-3)}`,
+					enabled: true,
+					op: "trim_and_case",
+					columnId: txtCol.columnId,
+					nfc: true,
+					trim: true,
+					collapseSpaces: true,
+					casing: "none",
+					locale: ws.locale === "vi" ? "vi-VN" : "en-US",
+				});
+			}
+			if (dtCol) {
+				next.push({
+					id: `date_${dtCol.columnId}_${Date.now().toString().slice(-3)}`,
+					enabled: true,
+					op: "normalize_date",
+					columnId: dtCol.columnId,
+					inputFormat: "DMY",
+					onInvalid: "keep_and_flag",
+				});
+			}
+			if (next.length > 0) await ws.appendSteps(next);
+			return;
+		}
+		// sec (=CMD)
+		const noteCol =
+			columns.find((c) => /note|formula|text/i.test(c.displayLabel)) ??
+			columns.find((c) => c.inferredType === "text");
+		if (noteCol) {
+			await ws.appendSteps([
+				{
+					id: `sec_filter_${noteCol.columnId}_${Date.now().toString().slice(-3)}`,
+					enabled: true,
+					op: "filter_rows",
+					predicate: {
+						kind: "compare",
+						columnId: noteCol.columnId,
+						op: "neq",
+						value: { tag: "text", value: "=CMD()" },
+					},
+					unknownPolicy: "keep",
+				},
+			]);
+		}
+	};
+
+	const addManualStep = async () => {
+		const seq = ws.plan.steps.length + 1;
+		const uid = `${manualOp}_${seq}_${Date.now().toString().slice(-3)}`;
+		if (manualOp === "trim_and_case") {
+			await ws.appendSteps([
+				{
+					id: uid,
+					enabled: true,
+					op: "trim_and_case",
+					columnId: manualColId,
+					nfc: true,
+					trim: true,
+					collapseSpaces: true,
+					casing: "none",
+					locale: ws.locale === "vi" ? "vi-VN" : "en-US",
+				},
+			]);
+		} else if (manualOp === "normalize_date") {
+			await ws.appendSteps([
+				{
+					id: uid,
+					enabled: true,
+					op: "normalize_date",
+					columnId: manualColId,
+					inputFormat: dateFormat,
+					onInvalid: "keep_and_flag",
+				},
+			]);
+		} else if (manualOp === "parse_currency") {
+			await ws.appendSteps([
+				{
+					id: uid,
+					enabled: true,
+					op: "parse_currency",
+					columnId: manualColId,
+					locale: "en-US",
+					currency: "USD",
+					scale: 2,
+					rounding: "half_up",
+					onInvalid: "keep_and_flag",
+				},
+			]);
+		} else if (manualOp === "deduplicate") {
+			await ws.appendSteps([
+				{
+					id: uid,
+					enabled: true,
+					op: "deduplicate",
+					mode: "key",
+					columnIds: [manualColId],
+					keep: "first_source",
+					incompleteKey: "keep",
+				},
+			]);
+		} else if (manualOp === "filter_null") {
+			await ws.appendSteps([
+				{
+					id: uid,
+					enabled: true,
+					op: "filter_rows",
+					predicate: {
+						kind: "null_check",
+						columnId: manualColId,
+						op: "not_null",
+					},
+					unknownPolicy: "drop",
+				},
+			]);
+		} else if (manualOp === "derive_formula" && formulaPreview?.ok) {
+			await ws.appendSteps([
+				{
+					id: uid,
+					enabled: true,
+					op: "derive_formula_check",
+					mode: "create",
+					expression: formulaPreview.ast,
+					targetColumnId: `drv_${seq}`,
+					targetLabel: formulaLabel.trim() || `formula_${seq}`,
+					scale: 2,
+					tolerance: 0,
+				},
+			]);
+		}
 	};
 
 	return (
-		<div className="df-card p-3.5 flex flex-col gap-3">
-			<div className="flex items-center justify-between gap-2">
-				<div className="flex items-center gap-1.5 font-bold text-xs">
-					<Sparkles
-						className="w-4 h-4"
-						style={{ color: "var(--accent-primary)" }}
-					/>
-					<span>
-						{locale === "vi"
-							? "Trợ lý Mô tả & Đề xuất Thông minh"
-							: "Smart Intent & Suggestion Advisor"}
-					</span>
-				</div>
-				<span
-					className="text-[10px] px-1.5 py-0.5 rounded-full font-semibold"
-					style={{
-						backgroundColor: "var(--status-ok-bg)",
-						color: "var(--status-ok)",
-					}}
-				>
-					0-token local
-				</span>
-			</div>
-
-			{/* Multi-clause Natural Language Description Form */}
-			<form
-				className="flex flex-col gap-2"
-				onSubmit={(e) => {
-					e.preventDefault();
-					runAnalyze(prompt);
-				}}
-			>
-				<textarea
-					rows={3}
-					data-testid="nl-intent-input"
-					value={prompt}
-					onChange={(e) => setPrompt(e.target.value)}
-					placeholder={smartPlaceholder}
-					className="w-full p-2.5 rounded-lg border text-xs resize-y leading-relaxed"
-					style={{
-						backgroundColor: "var(--bg-canvas)",
-						borderColor: "var(--border-subtle)",
-					}}
-				/>
-				<div className="flex items-center gap-2">
-					<button
-						type="submit"
-						data-testid="nl-analyze-btn"
-						className="df-btn-primary flex-1 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center justify-center gap-1.5"
-					>
-						<Send className="w-3.5 h-3.5" />
-						{locale === "vi"
-							? "Phân tích mô tả → Đề xuất"
-							: "Analyze Description"}
-					</button>
-					{parsedResult && parsedResult.steps.length > 0 && (
-						<button
-							type="button"
-							data-testid="nl-apply-all-btn"
-							className="df-btn-secondary px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center gap-1"
-							style={{
-								color: "var(--status-ok)",
-								borderColor: "var(--status-ok)",
-							}}
-							onClick={applyAllParsed}
-						>
-							<Wand2 className="w-3.5 h-3.5" />
-							{locale === "vi"
-								? `Áp tất cả (${parsedResult.steps.length})`
-								: `Apply All (${parsedResult.steps.length})`}
-						</button>
-					)}
-				</div>
-			</form>
-
-			{/* Quick Intent Chips */}
-			<div className="flex flex-wrap gap-1.5">
-				{quickPrompts.map((q) => (
-					<button
-						key={q.text}
-						type="button"
-						className="df-btn-secondary px-2 py-1 rounded-full text-[11px] cursor-pointer"
-						onClick={() => {
-							setPrompt(q.text);
-							runAnalyze(q.text);
-						}}
-					>
-						{locale === "vi" ? q.vi : q.en}
-					</button>
-				))}
-			</div>
-
-			{/* Parsed Prompt Results: Rich Cards + Transparent Unmatched Clauses */}
-			{parsedResult && (
-				<div
-					data-testid="nl-parsed-results"
-					className="flex flex-col gap-2 pt-2 border-t"
-					style={{ borderColor: "var(--border-subtle)" }}
-				>
-					<div className="flex items-center justify-between text-[11px] font-semibold">
-						<span style={{ color: "var(--accent-primary)" }}>
-							{locale === "vi"
-								? parsedResult.summaryVi
-								: parsedResult.summaryEn}
-						</span>
+		<aside
+			className="shrink-0 kn-surface flex flex-col min-h-0 overflow-hidden"
+			style={{ width }}
+			data-testid="suggestion-hub"
+		>
+			{/* Header + Collapse Button */}
+			<div className="px-3.5 py-2.5 border-b flex items-center justify-between gap-2">
+				<div className="flex items-center gap-2 min-w-0">
+					<ArcaneIcon name="dragon-face" size={20} style={{ flexShrink: 0 }} />
+					<div className="min-w-0">
+						<h2 className="text-[13px] font-extrabold m-0 truncate">
+							{tr(
+								ws.locale,
+								"Trợ lý Mô tả & Đề xuất Thông minh",
+								"Smart Intent & Advisor Hub",
+							)}
+						</h2>
 					</div>
+				</div>
+				<button
+					type="button"
+					className="kn-btn kn-btn-sm"
+					onClick={onToggleCollapse}
+					data-testid="advisor-collapse-btn"
+					aria-label={tr(ws.locale, "Thu gọn", "Collapse")}
+				>
+					«
+				</button>
+			</div>
 
-					{parsedResult.suggestions.map(renderSuggestionCard)}
-
-					{(parsedResult.unmatchedClauses.length > 0 ||
-						parsedResult.disambiguations.length > 0) && (
-						<div
-							data-testid="unmatched-clause-banner"
-							className="p-2.5 rounded-lg border flex flex-col gap-1.5 text-[11px]"
+			{/* 4 Arcane Chibi Tabs */}
+			<div
+				role="tablist"
+				className="grid grid-cols-4 gap-1 p-1.5 border-b"
+				style={{ background: "var(--color-card)" }}
+			>
+				{TABS.map((t) => {
+					const active = ws.advisorTab === t.id;
+					return (
+						<button
+							key={t.id}
+							type="button"
+							role="tab"
+							aria-selected={active}
+							data-testid={`advisor-tab-${t.id}`}
+							onClick={() => ws.setAdvisorTab(t.id)}
+							className="px-2 py-1.5 rounded-lg text-[11.5px] font-bold flex flex-col items-center gap-0.5 transition-all"
 							style={{
-								backgroundColor: "var(--status-warn-bg)",
-								borderColor: "var(--status-warn)",
+								background: active ? "var(--color-accent)" : "transparent",
+								color: active ? "#FFFFFF" : "var(--color-text-secondary)",
 							}}
 						>
-							<div
-								className="font-bold flex items-center gap-1.5"
-								style={{ color: "var(--status-warn)" }}
-							>
-								<AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-								<span>
-									{locale === "vi"
-										? "Ý chưa ánh xạ tự động được:"
-										: "Clauses needing clarification:"}
+							<ArcaneIcon name={t.icon} size={15} />
+							<span>{ws.locale === "vi" ? t.labelVi : t.labelEn}</span>
+						</button>
+					);
+				})}
+			</div>
+
+			{/* Tab Body */}
+			<div className="flex-1 min-h-0 overflow-y-auto p-3.5 flex flex-col gap-3">
+				{ws.advisorTab === "suggestions" ? (
+					<>
+						{/* Interactive 3D / Lottie Zombie Dragon Guardian */}
+						<ZombieDragonPromptStage
+							state={dragonState}
+							emittedRunes={emittedRunes}
+							theme={ws.theme}
+							locale={ws.locale}
+							reducedMotion={ws.reducedMotion}
+						/>
+
+						{/* 0-Token Local Prompt Input */}
+						<div className="flex flex-col gap-2">
+							<div className="flex items-center justify-between gap-2">
+								<span className="kn-pill kn-pill-mint">0-token local</span>
+								<span
+									className="text-[11px]"
+									style={{ color: "var(--color-text-secondary)" }}
+								>
+									{tr(
+										ws.locale,
+										"Phân tích cú pháp Việt/Anh",
+										"Bilingual NL parser",
+									)}
 								</span>
 							</div>
-							{parsedResult.disambiguations.map((item) => {
-								const rhs = item.clause.indexOf("=");
-								const token = item.token;
-								const start = token
-									? item.clause
-											.toLowerCase()
-											.indexOf(token.toLowerCase(), rhs + 1)
-									: -1;
-								return (
-									<div
-										key={`${item.clause}:${token ?? item.ambiguityType}`}
-										className="flex flex-col gap-1"
-									>
-										<span>
-											{locale === "vi" ? item.messageVi : item.messageEn}
-										</span>
-										<div className="flex flex-wrap gap-1">
-											{item.candidates
-												.filter(
-													(candidate) =>
-														candidate.suggestedStep || (token && start >= 0),
-												)
-												.map((candidate) => (
-													<button
-														type="button"
-														key={candidate.columnId}
-														className="df-btn-secondary px-2 py-1"
-														onClick={() => {
-															if (candidate.suggestedStep) {
-																onApplySteps(
-																	[candidate.suggestedStep],
-																	candidate.displayLabel,
-																);
-																return;
-															}
-															if (!token || start < 0) return;
-															const reference =
-																rhs >= 0
-																	? `[${candidate.columnId}]`
-																	: candidate.displayLabel;
-															const updatedClause =
-																item.clause.slice(0, start) +
-																reference +
-																item.clause.slice(start + token.length);
-															const updated = prompt.replace(
-																item.clause,
-																() => updatedClause,
-															);
-															setPrompt(updated);
-															runAnalyze(updated);
-														}}
-													>
-														{candidate.displayLabel}
-													</button>
-												))}
-										</div>
-									</div>
-								);
-							})}
 
-							{parsedResult.unmatchedClauses.map((u) => (
-								<div key={u.clause} className="flex flex-col gap-0.5">
-									<span className="font-mono font-semibold">“{u.clause}”</span>
-									<span style={{ color: "var(--text-secondary)" }}>
-										{locale === "vi" ? u.hintVi : u.hintEn}
+							<textarea
+								rows={3}
+								value={ws.promptText}
+								data-testid="advisor-prompt-textarea"
+								onChange={(e) => bumpTypingActivity(e.target.value)}
+								onBlur={() => setIsTyping(false)}
+								placeholder={tr(
+									ws.locale,
+									"Mô tả bằng tiếng Việt (vd: Xóa dòng trùng theo id, cắt khoảng trắng customer_name, chuẩn hóa ngày)...",
+									"Describe cleanup intent (e.g. deduplicate by id, trim customer_name, normalize dates)...",
+								)}
+								className="w-full p-2.5 rounded-xl border text-[12.5px] resize-y"
+								style={{
+									background: "var(--color-card)",
+									color: "var(--color-text)",
+								}}
+							/>
+
+							<div className="flex items-center gap-2">
+								<button
+									type="button"
+									className="kn-btn kn-btn-primary flex-1"
+									data-testid="analyze-prompt-btn"
+									onClick={() => {
+										setIsTyping(false);
+										const res = ws.analyzePromptLocal();
+										if (res && res.steps.length > 0) {
+											void ws.appendSteps(res.steps);
+										}
+									}}
+								>
+									<ArcaneIcon name="crystal-wand" size={14} />
+									{tr(ws.locale, "Phân tích mô tả", "Analyze Intent")}
+								</button>
+
+								<button
+									type="button"
+									className="kn-btn kn-btn-mint"
+									data-testid="ask-ai-gateway-btn"
+									onClick={() => void ws.openAiConsent(ws.promptText)}
+								>
+									<ArcaneIcon name="sparkles" size={14} />
+									{tr(ws.locale, "Hỏi AI Gateway", "Ask AI Gateway")}
+								</button>
+							</div>
+
+							<label className="flex items-center gap-2 text-[11.5px] cursor-pointer">
+								<input
+									type="checkbox"
+									checked={ws.optInAiCategorySample}
+									onChange={(e) =>
+										ws.setOptInAiCategorySample(e.target.checked)
+									}
+								/>
+								<span style={{ color: "var(--color-text-secondary)" }}>
+									{tr(
+										ws.locale,
+										"Opt-in mẫu danh mục AI (chỉ nhãn thống kê, 0 dữ liệu nhạy cảm)",
+										"Opt-in AI category sample (labels only, 0 PII)",
+									)}
+								</span>
+							</label>
+						</div>
+
+						{/* Quick Suggest Chips */}
+						<div className="flex flex-col gap-1.5">
+							<span
+								className="text-[11px] font-bold uppercase tracking-wider"
+								style={{ color: "var(--color-text-secondary)" }}
+							>
+								{tr(ws.locale, "Gợi ý nhanh 1 chạm", "1-Click Quick Spells")}
+							</span>
+							<div className="flex flex-wrap gap-1.5">
+								<button
+									type="button"
+									className="kn-btn kn-btn-sm kn-btn-mint"
+									data-testid="chip-clean-diagnostics"
+									onClick={() => void applyQuickChip("diag")}
+								>
+									{tr(
+										ws.locale,
+										"Dọn sạch theo chẩn đoán",
+										"Fix from Diagnostics",
+									)}
+								</button>
+								<button
+									type="button"
+									className="kn-btn kn-btn-sm"
+									data-testid="chip-deduplicate"
+									onClick={() => void applyQuickChip("dedup")}
+								>
+									{tr(ws.locale, "Xóa dòng trùng lặp", "Remove Duplicates")}
+								</button>
+								<button
+									type="button"
+									className="kn-btn kn-btn-sm"
+									data-testid="chip-trim-dates"
+									onClick={() => void applyQuickChip("trim_date")}
+								>
+									{tr(ws.locale, "Chuẩn hóa ngày & Trim", "Trim & Dates")}
+								</button>
+								<button
+									type="button"
+									className="kn-btn kn-btn-sm kn-btn-danger"
+									data-testid="chip-block-cmd"
+									onClick={() => void applyQuickChip("sec")}
+								>
+									{tr(ws.locale, "Lọc ô =CMD()", "Filter =CMD()")}
+								</button>
+							</div>
+						</div>
+
+						{/* Local Parse Feedback */}
+						{ws.intentResult ? (
+							<div
+								className="p-2.5 rounded-xl border flex flex-col gap-1.5"
+								style={{ background: "var(--color-card)" }}
+								data-testid="intent-parse-feedback"
+							>
+								<div className="text-[12px] font-bold">
+									{ws.locale === "vi"
+										? ws.intentResult.summaryVi
+										: ws.intentResult.summaryEn}
+								</div>
+								{ws.intentResult.unmatchedClauses.map((u) => (
+									<div
+										key={u.clause}
+										className="text-[11px]"
+										style={{ color: "var(--color-warning-ink)" }}
+									>
+										• {u.clause}: {ws.locale === "vi" ? u.hintVi : u.hintEn}
+									</div>
+								))}
+							</div>
+						) : null}
+
+						{/* AI Gateway Proposal Result */}
+						{ws.aiResult ? (
+							<div
+								className="p-3 rounded-xl border flex flex-col gap-2"
+								style={{
+									background: "var(--color-accent-soft)",
+									borderColor: "var(--color-accent)",
+								}}
+								data-testid="ai-gateway-result"
+							>
+								<div className="flex items-center justify-between gap-2">
+									<span className="kn-pill kn-pill-accent">
+										{ws.aiResult.origin} · {ws.aiResult.proposalId}
 									</span>
+								</div>
+								<p className="text-[11.5px] m-0">
+									{ws.locale === "vi" ? ws.aiResult.noteVi : ws.aiResult.noteEn}
+								</p>
+								{ws.aiResult.suggestions.map((sug) => (
+									<div
+										key={`${sug.op}-${sug.columnAlias}-${sug.reasonCode}`}
+										className="p-2 rounded-lg border flex items-center justify-between gap-2"
+										style={{ background: "var(--color-surface)" }}
+									>
+										<div className="min-w-0">
+											<div className="font-mono-code font-bold text-[11.5px] truncate">
+												{sug.op} ({sug.columnLabel ?? sug.columnAlias})
+											</div>
+										</div>
+										{sug.step ? (
+											<button
+												type="button"
+												className="kn-btn kn-btn-sm kn-btn-mint"
+												onClick={() => void ws.appendSteps([sug.step!])}
+											>
+												+ {tr(ws.locale, "Thêm", "Add")}
+											</button>
+										) : null}
+									</div>
+								))}
+							</div>
+						) : null}
+
+						{/* Proactive Diagnostics Suggestions */}
+						{diagnosticSuggestions.length > 0 ? (
+							<div className="flex flex-col gap-1.5">
+								<span
+									className="text-[11px] font-bold uppercase tracking-wider"
+									style={{ color: "var(--color-text-secondary)" }}
+								>
+									{tr(ws.locale, "Chẩn đoán tự phát hiện", "Detected Issues")}
+								</span>
+								{diagnosticSuggestions.slice(0, 5).map((sug) => (
+									<div
+										key={sug.id}
+										className="p-2.5 rounded-xl border flex items-center justify-between gap-2"
+										style={{ background: "var(--color-card)" }}
+									>
+										<div className="min-w-0">
+											<div className="font-bold text-[12px] truncate">
+												{ws.locale === "vi" ? sug.titleVi : sug.titleEn}
+											</div>
+											<div
+												className="text-[11px] truncate"
+												style={{ color: "var(--color-text-secondary)" }}
+											>
+												{ws.locale === "vi" ? sug.whyVi : sug.whyEn}
+											</div>
+										</div>
+										<button
+											type="button"
+											className="kn-btn kn-btn-sm kn-btn-mint shrink-0"
+											onClick={() => void ws.appendSteps([sug.step])}
+										>
+											{tr(ws.locale, "Áp dụng", "Apply")}
+										</button>
+									</div>
+								))}
+							</div>
+						) : null}
+					</>
+				) : null}
+
+				{ws.advisorTab === "actions" ? (
+					<div className="flex flex-col gap-3">
+						<div
+							className="p-3 rounded-xl border flex flex-col gap-2.5"
+							style={{ background: "var(--color-card)" }}
+						>
+							<div className="font-bold text-[12.5px]">
+								{tr(
+									ws.locale,
+									"Tạo Bước Biến Đổi Thủ Công",
+									"Manual Step Builder",
+								)}
+							</div>
+
+							<label className="flex flex-col gap-1 text-[11.5px]">
+								<span style={{ color: "var(--color-text-secondary)" }}>
+									{tr(
+										ws.locale,
+										"Phép toán an toàn (Allowlist):",
+										"Safe Operation:",
+									)}
+								</span>
+								<select
+									value={manualOp}
+									onChange={(e) =>
+										setManualOp(e.target.value as typeof manualOp)
+									}
+									className="px-2.5 py-1.5 rounded-lg border text-[12px]"
+									style={{ background: "var(--color-surface)" }}
+								>
+									<option value="trim_and_case">
+										{tr(
+											ws.locale,
+											"Làm sạch khoảng trắng & NFC",
+											"Trim & NFC Text",
+										)}
+									</option>
+									<option value="deduplicate">
+										{tr(
+											ws.locale,
+											"Xóa dòng trùng theo khóa",
+											"Deduplicate by Key",
+										)}
+									</option>
+									<option value="normalize_date">
+										{tr(
+											ws.locale,
+											"Chuẩn hóa ngày (YYYY-MM-DD)",
+											"Normalize Date",
+										)}
+									</option>
+									<option value="parse_currency">
+										{tr(
+											ws.locale,
+											"Chuẩn hóa số / tiền tệ",
+											"Parse Currency / Decimal",
+										)}
+									</option>
+									<option value="filter_null">
+										{tr(
+											ws.locale,
+											"Loại bỏ ô trống (Not Null)",
+											"Filter Not Null",
+										)}
+									</option>
+									<option value="derive_formula">
+										{tr(
+											ws.locale,
+											"Công thức AST (+ - * / SUM)",
+											"Derived Formula AST",
+										)}
+									</option>
+								</select>
+							</label>
+
+							{manualOp !== "derive_formula" ? (
+								<label className="flex flex-col gap-1 text-[11.5px]">
+									<span style={{ color: "var(--color-text-secondary)" }}>
+										{tr(ws.locale, "Cột mục tiêu:", "Target Column:")}
+									</span>
+									<select
+										value={manualColId}
+										onChange={(e) => setManualColId(e.target.value)}
+										className="px-2.5 py-1.5 rounded-lg border text-[12px]"
+										style={{ background: "var(--color-surface)" }}
+									>
+										{columns.map((c) => (
+											<option key={c.columnId} value={c.columnId}>
+												{c.displayLabel} ({c.inferredType})
+											</option>
+										))}
+									</select>
+								</label>
+							) : (
+								<div className="flex flex-col gap-2">
+									<input
+										type="text"
+										value={formulaLabel}
+										onChange={(e) => setFormulaLabel(e.target.value)}
+										placeholder="Column name"
+										className="px-2.5 py-1.5 rounded-lg border text-[12px]"
+										style={{ background: "var(--color-surface)" }}
+									/>
+									<input
+										type="text"
+										value={formulaText}
+										onChange={(e) => setFormulaText(e.target.value)}
+										placeholder="e.g. amount * 1.1"
+										className="px-2.5 py-1.5 rounded-lg border font-mono-code text-[12px]"
+										style={{ background: "var(--color-surface)" }}
+									/>
+									{formulaPreview && !formulaPreview.ok ? (
+										<span
+											className="text-[11px]"
+											style={{ color: "var(--color-error-ink)" }}
+										>
+											{ws.locale === "vi"
+												? formulaPreview.messageVi
+												: formulaPreview.messageEn}
+										</span>
+									) : null}
+								</div>
+							)}
+
+							{manualOp === "normalize_date" ? (
+								<select
+									value={dateFormat}
+									onChange={(e) =>
+										setDateFormat(e.target.value as "ISO" | "DMY" | "MDY")
+									}
+									className="px-2.5 py-1.5 rounded-lg border text-[12px]"
+									style={{ background: "var(--color-surface)" }}
+								>
+									<option value="DMY">DD/MM/YYYY</option>
+									<option value="MDY">MM/DD/YYYY</option>
+									<option value="ISO">YYYY-MM-DD (ISO)</option>
+								</select>
+							) : null}
+
+							<button
+								type="button"
+								className="kn-btn kn-btn-primary w-full"
+								disabled={manualOp === "derive_formula" && !formulaPreview?.ok}
+								onClick={() => void addManualStep()}
+							>
+								+ {tr(ws.locale, "Chèn bước vào quy trình", "Add Step to Flow")}
+							</button>
+						</div>
+
+						{/* Policy Bound Rules */}
+						<div
+							className="p-3 rounded-xl border flex flex-col gap-2"
+							style={{ background: "var(--color-card)" }}
+						>
+							<div className="font-bold text-[12.5px]">
+								{tr(
+									ws.locale,
+									"Ràng buộc Miền Dữ liệu (Bound Rules)",
+									"Domain Bound Rules",
+								)}
+							</div>
+							<select
+								value={boundCode}
+								onChange={(e) => setBoundCode(e.target.value as BoundCode)}
+								className="px-2 py-1.5 rounded-lg border text-[11.5px]"
+								style={{ background: "var(--color-surface)" }}
+							>
+								{(Object.keys(ruleLabels) as BoundCode[]).map((code) => (
+									<option key={code} value={code}>
+										{code}: {ruleLabels[code]}
+									</option>
+								))}
+							</select>
+							<div className="grid grid-cols-2 gap-1.5">
+								<select
+									value={boundCol}
+									onChange={(e) => setBoundCol(e.target.value)}
+									className="px-2 py-1 rounded-lg border text-[11.5px]"
+									style={{ background: "var(--color-surface)" }}
+								>
+									{columns.map((c) => (
+										<option key={c.columnId} value={c.columnId}>
+											{c.displayLabel}
+										</option>
+									))}
+								</select>
+								{pairRules.has(boundCode) ? (
+									<select
+										value={boundOther}
+										onChange={(e) => setBoundOther(e.target.value)}
+										className="px-2 py-1 rounded-lg border text-[11.5px]"
+										style={{ background: "var(--color-surface)" }}
+									>
+										{columns.map((c) => (
+											<option key={c.columnId} value={c.columnId}>
+												{c.displayLabel}
+											</option>
+										))}
+									</select>
+								) : (
+									<div className="flex gap-1">
+										<input
+											type="text"
+											value={boundMin}
+											onChange={(e) => setBoundMin(e.target.value)}
+											placeholder="min"
+											className="w-1/2 px-1.5 py-1 rounded-lg border text-[11px]"
+											style={{ background: "var(--color-surface)" }}
+										/>
+										<input
+											type="text"
+											value={boundMax}
+											onChange={(e) => setBoundMax(e.target.value)}
+											placeholder="max"
+											className="w-1/2 px-1.5 py-1 rounded-lg border text-[11px]"
+											style={{ background: "var(--color-surface)" }}
+										/>
+									</div>
+								)}
+							</div>
+							<button
+								type="button"
+								className="kn-btn kn-btn-sm kn-btn-mint"
+								onClick={() => {
+									const candidate = {
+										code: boundCode,
+										column: boundCol,
+										...(pairRules.has(boundCode) ? { other: boundOther } : {}),
+										...(boundCode === "NUM07" || boundCode === "DOM09"
+											? { min: boundMin, max: boundMax }
+											: {}),
+									};
+									if (!validRule(candidate)) return;
+									void ws.updateBoundRules([
+										...(ws.policy.boundRules ?? []),
+										candidate,
+									]);
+								}}
+							>
+								+ {tr(ws.locale, "Bật ràng buộc kiểm tra", "Enable Bound Rule")}
+							</button>
+							{(ws.policy.boundRules ?? []).map((r) => (
+								<div
+									key={`${r.code}-${r.column}-${r.other ?? r.min ?? ""}`}
+									className="text-[11px] flex items-center justify-between gap-2 p-1.5 rounded-lg border"
+									style={{ background: "var(--color-surface)" }}
+								>
+									<span className="font-mono-code">
+										{r.code} ({r.column})
+									</span>
+									<button
+										type="button"
+										className="text-[11px]"
+										style={{ color: "var(--color-error-ink)" }}
+										onClick={() =>
+											void ws.updateBoundRules(
+												(ws.policy.boundRules ?? []).filter(
+													(item) => item !== r,
+												),
+											)
+										}
+									>
+										✕
+									</button>
 								</div>
 							))}
 						</div>
-					)}
-				</div>
-			)}
 
-			{/* Proactive Diagnostic Suggestions */}
-			{diagnosticSuggestions.length > 0 && (
-				<div
-					className="flex flex-col gap-2 pt-2 border-t"
-					style={{ borderColor: "var(--border-subtle)" }}
-				>
-					<div className="flex items-center justify-between">
-						<span className="text-[11px] font-bold">
-							{locale === "vi"
-								? `Đề xuất từ Chẩn đoán (${diagnosticSuggestions.length})`
-								: `Diagnostic Suggestions (${diagnosticSuggestions.length})`}
-						</span>
-						<button
-							type="button"
-							className="text-[11px] font-semibold cursor-pointer underline"
-							style={{ color: "var(--accent-primary)" }}
-							onClick={() =>
-								onApplySteps(
-									diagnosticSuggestions.map((s) => s.step),
-									locale === "vi"
-										? `Đã áp dụng ${diagnosticSuggestions.length} đề xuất sửa lỗi chẩn đoán.`
-										: `Applied ${diagnosticSuggestions.length} diagnostic quick fixes.`,
-								)
-							}
+						{/* Active Plan Step List */}
+						{ws.plan.steps.length > 0 ? (
+							<div className="flex flex-col gap-1.5">
+								<span
+									className="text-[11px] font-bold uppercase tracking-wider"
+									style={{ color: "var(--color-text-secondary)" }}
+								>
+									{tr(ws.locale, "Thứ tự thực thi", "Pipeline Sequence")}
+								</span>
+								{ws.plan.steps.map((s, idx) => (
+									<div
+										key={s.id}
+										className="p-2 rounded-xl border flex items-center justify-between gap-2 text-[11.5px]"
+										style={{ background: "var(--color-surface)" }}
+									>
+										<span className="truncate font-semibold">
+											{idx + 1}.{" "}
+											{describeStepHuman(s, columns, ws.locale).title}
+										</span>
+										<button
+											type="button"
+											className="kn-btn kn-btn-sm kn-btn-danger"
+											onClick={() => void ws.removeStep(s.id)}
+										>
+											✕
+										</button>
+									</div>
+								))}
+							</div>
+						) : null}
+					</div>
+				) : null}
+
+				{ws.advisorTab === "recipes" ? (
+					<div className="flex flex-col gap-3">
+						<div
+							className="p-3 rounded-xl border flex flex-col gap-2"
+							style={{ background: "var(--color-card)" }}
 						>
-							{locale === "vi" ? "Áp dụng hết" : "Apply all"}
-						</button>
-					</div>
-					<div className="flex flex-col gap-1.5 max-h-56 overflow-auto pr-0.5">
-						{diagnosticSuggestions.slice(0, 6).map(renderSuggestionCard)}
-					</div>
-				</div>
-			)}
-
-			{/* Optional Privacy-Safe AI Gateway Consent Launcher */}
-			<div
-				className="pt-2 border-t flex flex-col gap-2"
-				style={{ borderColor: "var(--border-subtle)" }}
-			>
-				{catCols.length > 0 && (
-					<div
-						className="text-[10px] flex flex-wrap items-center gap-1.5"
-						style={{ color: "var(--text-muted)" }}
-					>
-						<span>
-							{locale === "vi" ? "Opt-in mẫu danh mục AI:" : "AI opt-in:"}
-						</span>
-						{catCols.slice(0, 3).map((cc) => (
-							<label
-								key={cc.columnId}
-								className="inline-flex items-center gap-1 cursor-pointer"
-							>
+							<div className="font-bold text-[12.5px]">
+								{tr(
+									ws.locale,
+									"Lưu Quy Trình Thành Mẫu Cục Bộ",
+									"Save Plan as Local Recipe",
+								)}
+							</div>
+							<div className="flex gap-1.5">
 								<input
-									type="checkbox"
-									checked={optInCatCols.includes(cc.columnId)}
-									onChange={(e) =>
-										setOptInCatCols((prev) =>
-											e.target.checked
-												? [...prev, cc.columnId]
-												: prev.filter((id) => id !== cc.columnId),
-										)
-									}
+									type="text"
+									value={recipeName}
+									onChange={(e) => setRecipeName(e.target.value)}
+									placeholder={tr(
+										ws.locale,
+										"Tên mẫu (0 dữ liệu thô)...",
+										"Recipe name...",
+									)}
+									className="flex-1 px-2.5 py-1.5 rounded-lg border text-[12px]"
+									style={{ background: "var(--color-surface)" }}
 								/>
-								<span>{cc.displayLabel}</span>
-							</label>
+								<button
+									type="button"
+									className="kn-btn kn-btn-primary kn-btn-sm"
+									disabled={ws.plan.steps.length === 0}
+									onClick={() => {
+										void ws.saveCurrentPlanAsRecipe(recipeName).then((ok) => {
+											if (ok) setRecipeName("");
+										});
+									}}
+								>
+									{tr(ws.locale, "Lưu", "Save")}
+								</button>
+							</div>
+							{ws.recipes.map((rcp) => (
+								<div
+									key={rcp.recipeId}
+									className="p-2 rounded-lg border flex items-center justify-between gap-2"
+									style={{ background: "var(--color-surface)" }}
+								>
+									<span className="text-[12px] font-semibold truncate">
+										{rcp.name} ({rcp.steps.length})
+									</span>
+									<div className="flex gap-1">
+										<button
+											type="button"
+											className="kn-btn kn-btn-sm kn-btn-mint"
+											onClick={() => void ws.applySavedRecipe(rcp)}
+										>
+											{tr(ws.locale, "Dùng", "Use")}
+										</button>
+										<button
+											type="button"
+											className="kn-btn kn-btn-sm kn-btn-danger"
+											onClick={() => void ws.deleteSavedRecipe(rcp.recipeId)}
+										>
+											✕
+										</button>
+									</div>
+								</div>
+							))}
+						</div>
+
+						{/* Search Curated Templates */}
+						<div className="flex gap-1.5">
+							<input
+								type="text"
+								value={recipeQuery}
+								onChange={(e) => setRecipeQuery(e.target.value)}
+								placeholder={tr(
+									ws.locale,
+									"Tìm mẫu có sẵn...",
+									"Search recipes...",
+								)}
+								className="flex-1 px-2.5 py-1.5 rounded-lg border text-[12px]"
+								style={{ background: "var(--color-card)" }}
+							/>
+							<select
+								value={recipeCat}
+								onChange={(e) =>
+									setRecipeCat(e.target.value as RecipeDomainCategory | "all")
+								}
+								className="px-2 py-1.5 rounded-lg border text-[11.5px]"
+								style={{ background: "var(--color-card)" }}
+							>
+								<option value="all">All</option>
+								<option value="sales">Sales</option>
+								<option value="finance">Finance</option>
+								<option value="crm">CRM</option>
+							</select>
+						</div>
+
+						{curatedTemplates.map((tpl: CuratedRecipeTemplate) => (
+							<div
+								key={tpl.id}
+								className="p-2.5 rounded-xl border flex flex-col gap-1.5"
+								style={{ background: "var(--color-card)" }}
+							>
+								<div className="flex items-center justify-between gap-2">
+									<span className="font-bold text-[12px]">
+										{ws.locale === "vi" ? tpl.nameVi : tpl.nameEn}
+									</span>
+									<button
+										type="button"
+										className="kn-btn kn-btn-sm kn-btn-mint"
+										onClick={() =>
+											void ws.appendSteps(
+												tpl.buildSteps(
+													columns,
+													ws.policy,
+													ws.plan.steps.length + 1,
+												),
+											)
+										}
+									>
+										{tr(ws.locale, "Áp dụng", "Apply")}
+									</button>
+								</div>
+								<p
+									className="text-[11px] m-0"
+									style={{ color: "var(--color-text-secondary)" }}
+								>
+									{ws.locale === "vi" ? tpl.descVi : tpl.descEn}
+								</p>
+							</div>
 						))}
 					</div>
-				)}
-				<button
-					type="button"
-					className="df-btn-secondary w-full px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
-					onClick={() => onOpenAiConsent(optInCatCols)}
-				>
-					{locale === "vi"
-						? "Hỏi AI Gateway (Duyệt payload ẩn danh)"
-						: "Ask AI Gateway (Review anonymized payload)"}
-				</button>
+				) : null}
+
+				{ws.advisorTab === "outliers" ? (
+					<div className="flex flex-col gap-3">
+						<label className="flex flex-col gap-1 text-[11.5px]">
+							<span style={{ color: "var(--color-text-secondary)" }}>
+								{tr(
+									ws.locale,
+									"Chọn cột số kiểm tra ngoại lai:",
+									"Inspect numeric column:",
+								)}
+							</span>
+							<select
+								value={outlierColId}
+								onChange={(e) => setOutlierColId(e.target.value)}
+								className="px-2.5 py-1.5 rounded-lg border text-[12px]"
+								style={{ background: "var(--color-card)" }}
+							>
+								{numericCols.length === 0 ? (
+									<option value="">
+										{tr(ws.locale, "Không có cột số", "No numeric columns")}
+									</option>
+								) : null}
+								{numericCols.map((c) => (
+									<option key={c.columnId} value={c.columnId}>
+										{c.displayLabel}
+									</option>
+								))}
+							</select>
+						</label>
+
+						{activeOutlierSummary && activeOutlierEntry ? (
+							<div
+								className="p-3 rounded-xl border flex flex-col gap-2"
+								style={{ background: "var(--color-card)" }}
+							>
+								<div className="grid grid-cols-2 gap-2 text-[11.5px] font-mono-code">
+									<div>Q1: {activeOutlierSummary.q1 ?? "—"}</div>
+									<div>Q3: {activeOutlierSummary.q3 ?? "—"}</div>
+									<div>Median: {activeOutlierSummary.median ?? "—"}</div>
+									<div>P99: {activeOutlierSummary.p99 ?? "—"}</div>
+									<div>Tukey Low: {activeOutlierSummary.tukeyLower ?? "—"}</div>
+									<div>
+										Tukey High: {activeOutlierSummary.tukeyUpper ?? "—"}
+									</div>
+								</div>
+
+								<div className="flex flex-wrap gap-1.5 pt-2 border-t">
+									{(["KEEP", "TUKEY_IQR", "P99"] as OutlierMethod[]).map(
+										(method) => (
+											<button
+												key={method}
+												type="button"
+												className={`kn-btn kn-btn-sm ${
+													ws.selectedOutlierMethod === method
+														? "kn-btn-primary"
+														: ""
+												}`}
+												onClick={() =>
+													void ws.applyOutlierFilter(outlierColId, method)
+												}
+											>
+												{method}
+											</button>
+										),
+									)}
+								</div>
+
+								<div className="flex gap-1.5 items-center pt-1">
+									<input
+										type="number"
+										value={customLow}
+										onChange={(e) => setCustomLow(e.target.value)}
+										className="w-24 px-2 py-1 rounded-lg border text-[11.5px]"
+										style={{ background: "var(--color-surface)" }}
+									/>
+									<span>–</span>
+									<input
+										type="number"
+										value={customHigh}
+										onChange={(e) => setCustomHigh(e.target.value)}
+										className="w-24 px-2 py-1 rounded-lg border text-[11.5px]"
+										style={{ background: "var(--color-surface)" }}
+									/>
+									<button
+										type="button"
+										className="kn-btn kn-btn-sm kn-btn-mint"
+										onClick={() => {
+											const lo = Number(customLow);
+											const hi = Number(customHigh);
+											if (
+												Number.isFinite(lo) &&
+												Number.isFinite(hi) &&
+												lo < hi
+											) {
+												const evalPreview = evaluateSortedBounds(
+													activeOutlierEntry.sortedFinite,
+													activeOutlierEntry.unknownCount,
+													lo,
+													hi,
+												);
+												if (evalPreview.keptCount >= 0) {
+													void ws.applyOutlierFilter(
+														outlierColId,
+														"CUSTOM",
+														lo,
+														hi,
+													);
+												}
+											}
+										}}
+									>
+										CUSTOM
+									</button>
+								</div>
+							</div>
+						) : null}
+					</div>
+				) : null}
 			</div>
-		</div>
+		</aside>
 	);
 }
