@@ -1,1008 +1,674 @@
-import {
-	AlertTriangle,
-	CheckCircle2,
-	FileSpreadsheet,
-	Filter,
-	Info,
-	Table2,
-	UploadCloud,
-	Wrench,
-	X,
-} from "lucide-react";
-import { type DragEvent, useRef, useState } from "react";
-import type {
-	ColumnRole,
-	DiagnosticRecord,
-	PolicySnapshot,
-	PreviewRowSample,
-	ProfileReport,
-	SnapshotDescriptor,
-} from "../../domain/index.ts";
-import { formatDiagnosticTitle, type Locale, t } from "../i18n.ts";
-import { BoundRuleEditor } from "./BoundRuleEditor.tsx";
-import { type ColumnQuickAction, DataGrid } from "./DataGrid.tsx";
+import { useEffect, useRef, useState } from "react";
+import { BUDGET_LIMITS, buildDiagnosticQuickFix } from "../../domain/index.ts";
+import type { WorkspaceController } from "../controller/useDataFlowWorkspace.ts";
+import { formatDiagnosticTitle, tr } from "../i18n.ts";
+import { OFFLINE_SAMPLES } from "../samples.ts";
+import { ArcaneIcon } from "../vfx/ArcaneIcon.tsx";
+import { ChibiGhostAvatar } from "../vfx/ChibiGhostAvatar.tsx";
+import { DataGrid } from "./DataGrid.tsx";
 
-export interface NeedsInputContext {
-	format: "csv" | "xlsx" | "json";
-	file?: File;
-	bytes?: Uint8Array;
-	availableSheets?: string[];
-	headerChoice?: { sheetName: string; index: number };
-	candidateTables?: string[];
-	csvCandidates?: {
-		delimiters: ("," | ";" | "\t")[];
-		singleColumn: boolean;
-		sampleLines: string[];
-	};
+export interface ImportStageProps {
+	ws: WorkspaceController;
 }
 
-import { WelcomeBlueprint } from "./WelcomeBlueprint.tsx";
+export function ImportStage({ ws }: ImportStageProps) {
+	const fileInputRef = useRef<HTMLInputElement | null>(null);
+	const dropZoneRef = useRef<HTMLDivElement | null>(null);
+	const importFileRef = useRef(ws.importFile);
+	importFileRef.current = ws.importFile;
+	const [dragOver, setDragOver] = useState(false);
+	const [quickGoal, setQuickGoal] = useState(ws.promptText);
 
-interface ImportStageProps {
-	busy: boolean;
-	activeTab: "diagnostics" | "columns" | "raw";
-	onTabChange: (tab: "diagnostics" | "columns" | "raw") => void;
-	welcomeGoal: string;
-	onWelcomeGoalChange: (goal: string) => void;
-	onRunSampleRecipe: () => void;
-	onLoadSampleCsv: (csv: string) => void;
-	locale: Locale;
-	descriptor: SnapshotDescriptor | null;
-	profile: ProfileReport | null;
-	policy: PolicySnapshot;
-	needsInput: NeedsInputContext | null;
-	rawRows: readonly PreviewRowSample[];
-	rawTotal: number;
-	rawPage: number;
-	activeFilterLabel: string | null;
-	onFileSelected: (file: File) => void;
-	onLoadSampleF04: () => void;
-	onLoadSampleF06: () => void;
-	onResolveNeedsInput: (options: Record<string, unknown>) => void;
-	onRawPageChange: (page: number) => void;
-	onFilterByDiagnostic: (label: string, rids: number[] | undefined) => void;
-	onClearFilter: () => void;
-	onQuickFixDiagnostic: (diag: DiagnosticRecord) => void;
-	onColumnQuickAction?: (columnId: string, action: ColumnQuickAction) => void;
-	onPolicyChange: (nextPolicy: PolicySnapshot) => void;
-	onGoToPlan: () => void;
-}
+	useEffect(() => {
+		const el = dropZoneRef.current;
+		if (!el) return;
+		const onDragOver = (e: globalThis.DragEvent) => {
+			e.preventDefault();
+			setDragOver(true);
+		};
+		const onDragLeave = () => setDragOver(false);
+		const onDrop = (e: globalThis.DragEvent) => {
+			e.preventDefault();
+			setDragOver(false);
+			const file = e.dataTransfer?.files?.[0];
+			if (file) void importFileRef.current(file);
+		};
+		el.addEventListener("dragover", onDragOver);
+		el.addEventListener("dragleave", onDragLeave);
+		el.addEventListener("drop", onDrop);
+		return () => {
+			el.removeEventListener("dragover", onDragOver);
+			el.removeEventListener("dragleave", onDragLeave);
+			el.removeEventListener("drop", onDrop);
+		};
+	}, []);
 
-export function ImportStage({
-	busy,
-	activeTab,
-	onTabChange,
-	welcomeGoal,
-	onWelcomeGoalChange,
-	onRunSampleRecipe,
-	onLoadSampleCsv,
-	locale,
-	descriptor,
-	profile,
-	policy,
-	needsInput,
-	rawRows,
-	rawTotal,
-	rawPage,
-	activeFilterLabel,
-	onFileSelected,
-	onLoadSampleF04,
-	onLoadSampleF06,
-	onResolveNeedsInput,
-	onRawPageChange,
-	onFilterByDiagnostic,
-	onClearFilter,
-	onQuickFixDiagnostic,
-	onColumnQuickAction,
-	onPolicyChange,
-	onGoToPlan,
-}: ImportStageProps) {
-	const [dragging, setDragging] = useState(false);
-	const fileInput = useRef<HTMLInputElement>(null);
-	const vi = locale === "vi";
-	const [csvDelim, setCsvDelim] = useState<"," | ";" | "\t">(",");
-	const [csvHeaderRow, setCsvHeaderRow] = useState(0);
-	const [csvHasHeader, setCsvHasHeader] = useState(true);
-
-	const handleDrop = (e: DragEvent<HTMLElement>) => {
-		e.preventDefault();
-		setDragging(false);
-		const file = e.dataTransfer.files?.[0];
-		if (file && !busy) onFileSelected(file);
+	const onStage1GoalSubmit = async () => {
+		const parsed = ws.analyzePromptLocal(quickGoal);
+		if (parsed && parsed.steps.length > 0) {
+			await ws.appendSteps(parsed.steps, true);
+		} else {
+			ws.setPromptText(quickGoal);
+			ws.setStage("plan");
+		}
 	};
 
 	return (
-		<section className="flex flex-col gap-5">
-			<input
-				ref={fileInput}
-				type="file"
-				data-testid="file-input"
-				hidden
-				onChange={(event) => {
-					const file = event.currentTarget.files?.[0];
-					event.currentTarget.value = "";
-					if (file && !busy) onFileSelected(file);
-				}}
-			/>
-			{!descriptor ? (
-				<>
-					<section className="df-intro">
-						<div className="df-intro-copy">
-							<h1>
-								{vi ? "Bắt đầu với KNdataflow" : "Get started with KNdataflow"}
-							</h1>
-							<p>
-								{vi
-									? "Nhập dữ liệu hoặc chạy quy trình mẫu để xem một lần xử lý từ đầu đến cuối."
-									: "Import your data or try a sample workflow from input to verified output."}
+		<div className="flex-1 min-h-0 overflow-y-auto p-5 flex flex-col gap-5">
+			{/* Hero Summoning Dropzone + Offline Samples */}
+			<section className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
+				<div
+					ref={dropZoneRef}
+					data-testid="import-dropzone"
+					className="xl:col-span-5 rounded-2xl border-2 border-dashed p-5 flex flex-col justify-between gap-4 transition-all"
+					style={{
+						background: dragOver
+							? "var(--color-accent-soft)"
+							: "var(--color-surface)",
+						borderColor: dragOver
+							? "var(--color-secondary)"
+							: "var(--color-border-hover)",
+						boxShadow: "0 12px 32px -16px var(--color-glow)",
+					}}
+				>
+					<div className="flex items-start gap-3.5">
+						<div
+							className="w-12 h-12 rounded-2xl flex items-center justify-center shrink-0"
+							style={{
+								background:
+									"linear-gradient(135deg, var(--color-accent-soft), var(--color-secondary-soft))",
+								border: "1px solid var(--color-border-hover)",
+							}}
+						>
+							<ChibiGhostAvatar
+								variant="logo"
+								size={38}
+								reducedMotion={ws.reducedMotion}
+							/>
+						</div>
+						<div className="min-w-0">
+							<div className="flex items-center gap-2 flex-wrap">
+								<h1 className="text-[17px] font-extrabold m-0 tracking-tight">
+									{tr(
+										ws.locale,
+										"Cổng Nạp Dữ Liệu Cục Bộ",
+										"Local Arcane Data Portal",
+									)}
+								</h1>
+								<span className="kn-pill kn-pill-mint">
+									.XLSX · .CSV · .JSON
+								</span>
+							</div>
+							<p
+								className="text-[12.5px] mt-1 mb-0"
+								style={{ color: "var(--color-text-secondary)" }}
+							>
+								{tr(
+									ws.locale,
+									"Kéo thả bảng tính, CSV lớn (DuckDB-WASM) hoặc JSON có cấu trúc. Mọi phân tích & chuẩn hóa chạy 100% trong trình duyệt.",
+									"Drop spreadsheets, large CSVs (DuckDB-WASM), or nested JSON. Everything runs locally in your browser.",
+								)}
 							</p>
 						</div>
-						<WelcomeBlueprint
-							locale={locale}
-							busy={busy}
-							onRun={onRunSampleRecipe}
-						/>
-					</section>
-					<div className="df-start-grid">
-						<section
-							className="df-card df-upload"
-							aria-label={t(locale, "stageImport")}
-							data-dragging={dragging}
-							onDragOver={(event) => {
-								event.preventDefault();
-								setDragging(!busy);
+					</div>
+
+					<div className="flex flex-wrap items-center gap-2.5">
+						<input
+							ref={fileInputRef}
+							type="file"
+							accept=".csv,.xlsx,.xls,.json"
+							className="hidden"
+							data-testid="file-upload-input"
+							onChange={(e) => {
+								const file = e.target.files?.[0];
+								if (file) void ws.importFile(file);
+								e.currentTarget.value = "";
 							}}
-							onDragLeave={() => setDragging(false)}
-							onDrop={handleDrop}
+						/>
+						<button
+							type="button"
+							className="kn-btn kn-btn-primary"
+							data-testid="choose-file-btn"
+							onClick={() => fileInputRef.current?.click()}
 						>
-							<span className="df-upload-icon">
-								<UploadCloud size={23} aria-hidden="true" />
-							</span>
-							<h2>{vi ? "Thêm bảng dữ liệu" : "Add a data table"}</h2>
-							<p>{t(locale, "dropTitle")}</p>
-							<p>{t(locale, "dropSub")}</p>
+							<ArcaneIcon name="cauldron" size={16} />
+							{tr(ws.locale, "Chọn tệp từ máy", "Choose Local File")}
+						</button>
+						{ws.descriptor ? (
 							<button
 								type="button"
-								className="df-btn-primary df-action"
-								disabled={busy}
-								onClick={() => fileInput.current?.click()}
+								className="kn-btn"
+								onClick={() => void ws.resetWorkspace()}
+								data-testid="reset-workspace-btn"
 							>
-								{t(locale, "chooseFileBtn")}
+								{tr(ws.locale, "Làm mới phiên", "Reset Session")}
 							</button>
-						</section>
-						<section className="df-card df-start-options">
-							<label>
-								<strong>
-									{vi ? "Mục tiêu xử lý" : "Processing goal"}{" "}
-									<small>{vi ? "Tùy chọn" : "Optional"}</small>
-								</strong>
-								<input
-									type="text"
-									data-testid="stage1-nl-input"
-									value={welcomeGoal}
-									onChange={(event) => onWelcomeGoalChange(event.target.value)}
-									placeholder={
-										vi
-											? "Ví dụ: Tạo cột doanh thu = giá × số lượng"
-											: "Example: Create revenue = price × quantity"
-									}
-								/>
-							</label>
-							<div>
-								<h2>{vi ? "Dữ liệu mẫu" : "Sample datasets"}</h2>
-								<div className="df-sample-actions">
-									<button
-										type="button"
-										className="df-control"
-										data-testid="load-sample-f04"
-										disabled={busy}
-										onClick={onLoadSampleF04}
-									>
-										{t(locale, "loadSampleBtn")}
-									</button>
-									<button
-										type="button"
-										className="df-control"
-										data-testid="load-sample-f06"
-										disabled={busy}
-										onClick={onLoadSampleF06}
-									>
-										{t(locale, "loadSampleLargeBtn")}
-									</button>
-									<button
-										type="button"
-										className="df-control"
-										data-testid="load-sample-retail"
-										disabled={busy}
-										onClick={() =>
-											onLoadSampleCsv(
-												"product,price,quantity\nBook,9.99,2\nPen,1.5,3\nBook,9.99,2",
-											)
-										}
-									>
-										{vi ? "Bán lẻ" : "Retail"}
-									</button>
-									<button
-										type="button"
-										className="df-control"
-										data-testid="load-sample-hotel"
-										disabled={busy}
-										onClick={() =>
-											onLoadSampleCsv(
-												"booking,room,nights\n0001,Single,2\n0002,Double,4\n0003,Double,1",
-											)
-										}
-									>
-										{vi ? "Khách sạn" : "Hotel"}
-									</button>
-								</div>
-							</div>
-						</section>
+						) : null}
 					</div>
-				</>
-			) : (
-				<section className="df-card df-dataset">
-					<span className="df-upload-icon">
-						<FileSpreadsheet size={22} aria-hidden="true" />
-					</span>
-					<div>
-						<h1>{vi ? "Khám phá dữ liệu nguồn" : "Explore source data"}</h1>
-						<p>
-							{descriptor.format.toUpperCase()} ·{" "}
-							{descriptor.rowCount.toLocaleString(locale)}{" "}
-							{vi ? "dòng" : "rows"} × {descriptor.columns.length}{" "}
-							{vi ? "cột" : "columns"} ·{" "}
-							{(descriptor.fileByteLength / 1024).toFixed(1)} KiB ·{" "}
-							{descriptor.inferredContext} ·{" "}
-							{profile?.engineMode === "duckdb_columnar"
-								? "DuckDB"
-								: "Canonical"}
-						</p>
-					</div>
-					<div className="df-sample-actions">
-						<button
-							type="button"
-							className="df-control"
-							disabled={busy}
-							onClick={() => fileInput.current?.click()}
-						>
-							{vi ? "Đổi file" : "Replace file"}
-						</button>
-						<button
-							type="button"
-							className="df-btn-primary df-action"
-							disabled={busy}
-							onClick={onGoToPlan}
-						>
-							{vi ? "Lập quy trình" : "Build workflow"} →
-						</button>
-					</div>
-				</section>
-			)}
+				</div>
 
-			{/* Complete NEEDS_INPUT Resolver for CSV / XLSX / JSON */}
-			{needsInput && (
-				<div
-					className="df-card p-4 flex flex-col gap-3 border-l-4"
-					style={{ borderLeftColor: "var(--status-warn)" }}
-				>
-					<div className="flex items-center gap-2 font-bold text-sm">
-						<AlertTriangle
-							className="w-4 h-4"
-							style={{ color: "var(--status-warn)" }}
-						/>
-						<span>
-							{locale === "vi"
-								? "Cần xác nhận cấu trúc đọc file trước khi nạp"
-								: "Layout confirmation required before import"}
+				{/* 4 Curated Offline Samples */}
+				<div className="xl:col-span-7 kn-surface p-4 flex flex-col gap-3">
+					<div className="flex items-center justify-between gap-2">
+						<div className="flex items-center gap-2">
+							<ArcaneIcon name="sparkles" size={18} />
+							<h2 className="text-[13.5px] font-bold m-0">
+								{tr(
+									ws.locale,
+									"Kho Dữ Liệu Mẫu Offline (Nhấn 1 lần để kiểm chứng)",
+									"Offline Demo Vault (1-Click Verification)",
+								)}
+							</h2>
+						</div>
+						<span
+							className="text-[11px] font-semibold"
+							style={{ color: "var(--color-text-secondary)" }}
+						>
+							{tr(ws.locale, "Không tải mạng", "Zero network")}
 						</span>
 					</div>
 
-					{needsInput.headerChoice && (
-						<form
-							onSubmit={(e) => {
-								e.preventDefault();
-								const form = new FormData(e.currentTarget);
-								onResolveNeedsInput({
-									sheetName: needsInput.headerChoice?.sheetName,
-									headerRowIndex: Number(form.get("row")) - 1,
-									hasHeader: form.has("header"),
-								});
-							}}
-						>
-							<label>
-								Dòng đầu bảng{" "}
-								<input
-									name="row"
-									type="number"
-									min={1}
-									required
-									defaultValue={needsInput.headerChoice.index + 1}
-								/>
-							</label>
-							<label>
-								<input name="header" type="checkbox" defaultChecked /> Dòng đầu
-								chứa tên cột
-							</label>
-							<button type="submit">Đọc bảng đã chọn</button>
-						</form>
-					)}
-					{needsInput.availableSheets && (
-						<div className="flex flex-wrap items-center gap-2 text-xs">
-							<span>
-								{locale === "vi"
-									? "Chọn sheet hiển thị:"
-									: "Choose visible sheet:"}
-							</span>
-							{needsInput.availableSheets.map((sheet) => (
+					<div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+						{OFFLINE_SAMPLES.map((sample) => {
+							const active = ws.activeFileName === sample.fileName;
+							return (
 								<button
-									key={sheet}
+									key={sample.id}
 									type="button"
-									className="df-btn-primary px-3 py-1.5 rounded-md cursor-pointer"
-									onClick={() => onResolveNeedsInput({ sheetName: sheet })}
+									data-testid={`sample-btn-${sample.id}`}
+									onClick={() => {
+										void ws.loadOfflineSample(sample.id).then((ok) => {
+											if (ok) {
+												setQuickGoal(
+													ws.locale === "vi"
+														? sample.defaultGoalVi
+														: sample.defaultGoalEn,
+												);
+											}
+										});
+									}}
+									className="text-left p-3 rounded-xl border transition-all flex flex-col gap-1.5"
+									style={{
+										background: active
+											? "var(--color-accent-soft)"
+											: "var(--color-card)",
+										borderColor: active
+											? "var(--color-secondary)"
+											: "var(--color-border)",
+									}}
 								>
-									{sheet}
-								</button>
-							))}
-						</div>
-					)}
-
-					{needsInput.candidateTables && (
-						<div className="flex flex-wrap items-center gap-2 text-xs">
-							<span>
-								{locale === "vi"
-									? "Chọn bảng JSON:"
-									: "Choose JSON array property:"}
-							</span>
-							{needsInput.candidateTables.map((tbl) => (
-								<button
-									key={tbl}
-									type="button"
-									className="df-btn-primary px-3 py-1.5 rounded-md cursor-pointer"
-									onClick={() => onResolveNeedsInput({ tablePath: tbl })}
-								>
-									{tbl}
-								</button>
-							))}
-						</div>
-					)}
-
-					{needsInput.csvCandidates && (
-						<div className="flex flex-col gap-3 text-xs">
-							<div className="flex flex-wrap items-center gap-3">
-								<label className="flex items-center gap-1.5">
-									Delimiter:
-									<select
-										value={csvDelim}
-										onChange={(e) =>
-											setCsvDelim(e.target.value as "," | ";" | "\t")
-										}
-										className="px-2 py-1 rounded border"
-										style={{
-											backgroundColor: "var(--bg-canvas)",
-											borderColor: "var(--border-subtle)",
-										}}
+									<div className="flex items-start justify-between gap-2 flex-wrap">
+										<span className="font-bold text-[12.5px] leading-snug">
+											{ws.locale === "vi" ? sample.titleVi : sample.titleEn}
+										</span>
+										<span className="kn-pill kn-pill-accent font-mono-code shrink-0 text-[10.5px]">
+											{sample.badge}
+										</span>
+									</div>
+									<p
+										className="text-[11.5px] m-0 line-clamp-2"
+										style={{ color: "var(--color-text-secondary)" }}
 									>
-										<option value=",">Comma (,)</option>
-										<option value=";">Semicolon (;)</option>
-										<option value={"\t"}>Tab (\t)</option>
-									</select>
-								</label>
-								<label className="flex items-center gap-1.5">
-									Header row offset:
-									<input
-										type="number"
-										min={0}
-										max={20}
-										value={csvHeaderRow}
-										onChange={(e) =>
-											setCsvHeaderRow(Math.max(0, Number(e.target.value)))
-										}
-										className="px-2 py-1 rounded border w-16"
-										style={{
-											backgroundColor: "var(--bg-canvas)",
-											borderColor: "var(--border-subtle)",
-										}}
-									/>
-								</label>
-								<label className="flex items-center gap-1.5">
-									<input
-										type="checkbox"
-										checked={csvHasHeader}
-										onChange={(e) => setCsvHasHeader(e.target.checked)}
-									/>
-									First row is header
-								</label>
+										{ws.locale === "vi" ? sample.descVi : sample.descEn}
+									</p>
+								</button>
+							);
+						})}
+					</div>
+				</div>
+			</section>
+
+			{/* NEEDS_INPUT Resolution Drawer */}
+			{ws.needsInput ? (
+				<section
+					data-testid="needs-input-panel"
+					className="kn-card p-4 border-2 flex flex-col gap-3"
+					style={{ borderColor: "var(--color-warning)" }}
+				>
+					<div className="flex items-center justify-between gap-2">
+						<div className="flex items-center gap-2">
+							<span className="kn-pill kn-pill-warn">NEEDS_INPUT</span>
+							<h2 className="text-[14px] font-bold m-0">
+								{tr(
+									ws.locale,
+									`Cần xác nhận cấu trúc cho ${ws.needsInput.file.name}`,
+									`Structure selection needed for ${ws.needsInput.file.name}`,
+								)}
+							</h2>
+						</div>
+						<button
+							type="button"
+							className="kn-btn kn-btn-sm"
+							onClick={() => ws.setNeedsInput(null)}
+						>
+							✕
+						</button>
+					</div>
+
+					<div className="flex flex-wrap gap-2">
+						{ws.needsInput.sheetCandidates?.map((sheet) => (
+							<button
+								key={sheet}
+								type="button"
+								data-testid={`needs-input-sheet-${sheet}`}
+								className="kn-btn kn-btn-mint"
+								onClick={() => void ws.resolveNeedsInput({ sheetName: sheet })}
+							>
+								Sheet: {sheet}
+							</button>
+						))}
+
+						{ws.needsInput.tableCandidates?.map((path) => (
+							<button
+								key={path}
+								type="button"
+								className="kn-btn kn-btn-mint font-mono-code"
+								onClick={() => void ws.resolveNeedsInput({ tablePath: path })}
+							>
+								JSON Path: {path}
+							</button>
+						))}
+
+						{ws.needsInput.format === "csv" ? (
+							<>
 								<button
 									type="button"
-									className="df-btn-primary px-3 py-1.5 rounded-md font-semibold cursor-pointer"
+									className="kn-btn kn-btn-mint"
 									onClick={() =>
-										onResolveNeedsInput({
-											delimiter: csvDelim,
-											hasHeader: csvHasHeader,
-											headerRowIndex: csvHeaderRow,
-											confirmSingleColumn: true,
+										void ws.resolveNeedsInput({
+											delimiter: ",",
+											hasHeader: true,
 										})
 									}
 								>
-									{locale === "vi" ? "Xác nhận & Nạp bảng" : "Confirm & Import"}
+									CSV (,) + Header
 								</button>
-							</div>
-							{needsInput.csvCandidates.sampleLines.length > 0 && (
-								<pre
-									className="p-2.5 rounded border overflow-auto max-h-28 text-[11px]"
-									style={{
-										backgroundColor: "var(--bg-canvas)",
-										borderColor: "var(--border-subtle)",
-									}}
+								<button
+									type="button"
+									className="kn-btn"
+									onClick={() =>
+										void ws.resolveNeedsInput({
+											delimiter: ";",
+											hasHeader: true,
+										})
+									}
 								>
-									{needsInput.csvCandidates.sampleLines.join("\n")}
-								</pre>
-							)}
-						</div>
-					)}
-				</div>
-			)}
+									CSV (;) + Header
+								</button>
+								<button
+									type="button"
+									className="kn-btn"
+									onClick={() =>
+										void ws.resolveNeedsInput({
+											delimiter: ",",
+											hasHeader: false,
+										})
+									}
+								>
+									CSV (No Header)
+								</button>
+							</>
+						) : null}
+					</div>
+				</section>
+			) : null}
 
-			{/* Health Score 4-Card KPI Breakdown */}
-			{descriptor && profile && (
+			{/* Stage 1 Results: Profile Health, Diagnostics, Quick NL Goal & Raw DataGrid */}
+			{ws.descriptor ? (
 				<>
-					<div className="df-card p-5 flex flex-col gap-4">
-						<div className="flex flex-wrap items-center justify-between gap-2">
-							<div>
-								<h2 className="text-base font-bold">
-									{t(locale, "healthTitle")}
+					{/* Quick Goal Prompt -> Stage 2 Pipeline */}
+					<section className="kn-card p-3.5 flex flex-col md:flex-row md:items-center gap-3">
+						<div className="flex items-center gap-2 shrink-0">
+							<span className="kn-pill kn-pill-mint">0-token local</span>
+							<span className="font-bold text-[12.5px]">
+								{tr(ws.locale, "Mục tiêu nhanh:", "Quick Intent:")}
+							</span>
+						</div>
+						<input
+							type="text"
+							value={quickGoal}
+							onChange={(e) => setQuickGoal(e.target.value)}
+							data-testid="stage1-quick-goal-input"
+							placeholder={tr(
+								ws.locale,
+								"Ví dụ: Xóa dòng trùng lặp, trim khoảng trắng, chuẩn hóa ngày...",
+								"E.g. Remove duplicate rows, trim spaces, normalize dates...",
+							)}
+							className="flex-1 px-3 py-2 rounded-xl border text-[13px] min-w-0"
+							style={{
+								background: "var(--color-surface)",
+								color: "var(--color-text)",
+							}}
+						/>
+						<button
+							type="button"
+							className="kn-btn kn-btn-primary shrink-0"
+							data-testid="stage1-apply-goal-btn"
+							onClick={() => void onStage1GoalSubmit()}
+						>
+							<ArcaneIcon name="crystal-wand" size={15} />
+							{tr(
+								ws.locale,
+								"Biên dịch sang Quy trình",
+								"Compile into Pipeline",
+							)}
+						</button>
+					</section>
+
+					{/* Profiler Summary + Diagnostics */}
+					<section className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+						<div className="lg:col-span-4 kn-card p-4 flex flex-col gap-3">
+							<div className="flex items-center justify-between">
+								<h2 className="text-[13.5px] font-bold m-0">
+									{tr(
+										ws.locale,
+										"Báo cáo Profiler Tại Máy",
+										"Local Profiler Summary",
+									)}
 								</h2>
-								<p
-									className="text-xs"
-									style={{ color: "var(--text-secondary)" }}
-								>
-									{t(locale, "healthHint")}
-								</p>
-							</div>
-							<div className="flex items-baseline gap-2">
-								<span
-									className="text-3xl font-extrabold tracking-tight"
-									data-testid="health-score"
-									style={{
-										color:
-											(profile.health.score ?? 0) >= 85
-												? "var(--status-ok)"
-												: (profile.health.score ?? 0) >= 60
-													? "var(--status-warn)"
-													: "var(--status-err)",
-									}}
-								>
-									{profile.health.score !== null
-										? `${profile.health.score.toFixed(1)}%`
-										: t(locale, "unavailable")}
+								<span className="kn-pill kn-pill-accent font-mono-code">
+									{ws.engineMode}
 								</span>
 							</div>
-						</div>
 
-						<div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-							{(
-								[
-									[
-										"completeness",
-										t(locale, "completeness"),
-										profile.health.completeness,
-									],
-									[
-										"uniqueness",
-										t(locale, "uniqueness"),
-										profile.health.uniqueness,
-									],
-									["validity", t(locale, "validity"), profile.health.validity],
-									[
-										"consistency",
-										t(locale, "consistency"),
-										profile.health.consistency,
-									],
-								] as const
-							).map(([key, label, comp]) => {
-								const pct =
-									comp.available && comp.ratio !== null
-										? comp.ratio * 100
-										: null;
-								return (
+							<div className="grid grid-cols-3 gap-2">
+								<div
+									className="p-2.5 rounded-xl border"
+									style={{ background: "var(--color-surface)" }}
+								>
 									<div
-										key={key}
-										className="rounded-lg border p-3 flex flex-col gap-2"
+										className="text-[11px]"
+										style={{ color: "var(--color-text-secondary)" }}
+									>
+										{tr(ws.locale, "Sức khỏe", "Health")}
+									</div>
+									<div
+										className="text-[20px] font-extrabold font-mono-code"
+										style={{ color: "var(--color-secondary-ink)" }}
+									>
+										{ws.profileReport?.health.score !== null &&
+										ws.profileReport?.health.score !== undefined
+											? Math.round(ws.profileReport.health.score)
+											: "—"}
+									</div>
+								</div>
+								<div
+									className="p-2.5 rounded-xl border"
+									style={{ background: "var(--color-surface)" }}
+								>
+									<div
+										className="text-[11px]"
+										style={{ color: "var(--color-text-secondary)" }}
+									>
+										{tr(ws.locale, "Số dòng", "Rows")}
+									</div>
+									<div className="text-[20px] font-extrabold font-mono-code">
+										{ws.descriptor.rowCount.toLocaleString()}
+									</div>
+								</div>
+								<div
+									className="p-2.5 rounded-xl border"
+									style={{ background: "var(--color-surface)" }}
+								>
+									<div
+										className="text-[11px]"
+										style={{ color: "var(--color-text-secondary)" }}
+									>
+										{tr(ws.locale, "Cảnh báo", "Alerts")}
+									</div>
+									<div
+										className="text-[20px] font-extrabold font-mono-code"
 										style={{
-											backgroundColor: "var(--bg-muted)",
-											borderColor: "var(--border-subtle)",
+											color:
+												ws.allDiagnostics.length > 0
+													? "var(--color-warning-ink)"
+													: "var(--color-success-ink)",
 										}}
 									>
-										<div className="flex items-center justify-between text-xs font-semibold">
-											<span>{label}</span>
-											<span>{pct !== null ? `${pct.toFixed(1)}%` : "N/A"}</span>
-										</div>
-										<div
-											className="w-full h-2 rounded-full overflow-hidden"
-											style={{ backgroundColor: "var(--border-subtle)" }}
-										>
-											<div
-												className="h-full rounded-full transition-all"
-												style={{
-													width: `${pct ?? 0}%`,
-													backgroundColor:
-														pct === null
-															? "var(--text-muted)"
-															: pct >= 90
-																? "var(--status-ok)"
-																: pct >= 70
-																	? "var(--status-warn)"
-																	: "var(--status-err)",
-												}}
-											/>
-										</div>
-										<div
-											className="text-[11px]"
-											style={{ color: "var(--text-muted)" }}
-										>
-											{comp.available
-												? `${comp.numerator.toLocaleString()} / ${comp.denominator.toLocaleString()}`
-												: t(locale, "unavailable")}
-										</div>
+										{ws.allDiagnostics.length}
 									</div>
-								);
-							})}
-						</div>
-					</div>
-
-					<BoundRuleEditor
-						columns={profile.columnProfiles}
-						policy={policy}
-						onChange={onPolicyChange}
-					/>
-					{profile.formulaAudits.length > 0 && (
-						<label>
-							<input
-								type="checkbox"
-								checked={policy.formulaComparison !== "undecided"}
-								onChange={(e) =>
-									onPolicyChange({
-										...policy,
-										formulaComparison: e.target.checked
-											? "default"
-											: "undecided",
-									})
-								}
-							/>{" "}
-							Dùng sai số đối chiếu công thức mặc định (10⁻⁹)
-						</label>
-					)}
-					{/* Sub-Tabs: Diagnostics & Formulas | Column Profiles & Policy | Raw Data Grid */}
-					<div className="df-card p-4 flex flex-col gap-4">
-						<div
-							className="flex flex-wrap items-center justify-between gap-2 border-b pb-3"
-							style={{ borderColor: "var(--border-subtle)" }}
-						>
-							<div className="df-tabstrip">
-								{(
-									[
-										[
-											"diagnostics",
-											locale === "vi"
-												? `Chẩn đoán & Công thức (${profile.diagnostics.length})`
-												: `Diagnostics & Formulas (${profile.diagnostics.length})`,
-										],
-										[
-											"columns",
-											locale === "vi"
-												? `Hồ sơ cột & Policy (${profile.columnProfiles.length})`
-												: `Column Profiles & Policy (${profile.columnProfiles.length})`,
-										],
-										[
-											"raw",
-											locale === "vi"
-												? `Bảng dữ liệu gốc (${rawTotal.toLocaleString()} dòng)`
-												: `Raw Data Grid (${rawTotal.toLocaleString()} rows)`,
-										],
-									] as const
-								).map(([tabId, tabLabel]) => (
-									<button
-										key={tabId}
-										type="button"
-										aria-pressed={activeTab === tabId}
-										onClick={() => onTabChange(tabId)}
-									>
-										{tabLabel}
-									</button>
-								))}
+								</div>
 							</div>
 
-							{activeFilterLabel && (
-								<div
-									className="flex items-center gap-2 px-2.5 py-1 rounded-full text-xs font-medium"
-									style={{
-										backgroundColor: "var(--status-warn-bg)",
-										color: "var(--status-warn)",
-									}}
-								>
-									<Filter className="w-3.5 h-3.5" />
-									<span>{activeFilterLabel}</span>
-									<button
-										type="button"
-										aria-label="Clear diagnostic row filter"
-										className="cursor-pointer"
-										onClick={onClearFilter}
+							<div className="flex flex-wrap gap-1.5">
+								{ws.descriptor.columns.map((col) => (
+									<span
+										key={col.columnId}
+										className="kn-pill font-mono-code text-[11px]"
+										title={`${col.displayLabel} (${col.inferredRole})`}
 									>
-										<X className="w-3.5 h-3.5" />
-									</button>
-								</div>
-							)}
+										{col.displayLabel}:{" "}
+										<strong style={{ color: "var(--color-accent-ink)" }}>
+											{col.inferredType}
+										</strong>
+									</span>
+								))}
+							</div>
 						</div>
 
-						{activeTab === "diagnostics" && (
-							<div className="flex flex-col gap-2">
-								{profile.diagnostics.length === 0 ? (
-									<div
-										className="p-6 text-center rounded-lg border flex flex-col items-center gap-2 text-sm"
-										style={{
-											borderColor: "var(--border-subtle)",
-											color: "var(--status-ok)",
-										}}
-									>
-										<CheckCircle2 className="w-6 h-6" />
-										<span>
-											{locale === "vi"
-												? "Không phát hiện vấn đề chất lượng nào trong bảng."
-												: "No quality issues detected in this table."}
-										</span>
-									</div>
-								) : (
-									profile.diagnostics.map((d) => {
-										const sevColor =
-											d.severity === "error"
-												? "var(--status-err)"
-												: d.severity === "warning"
-													? "var(--status-warn)"
-													: "var(--accent-primary)";
-										const sevBg =
-											d.severity === "error"
-												? "var(--status-err-bg)"
-												: d.severity === "warning"
-													? "var(--status-warn-bg)"
-													: "var(--accent-soft)";
+						<div className="lg:col-span-8 kn-card p-4 flex flex-col gap-2.5">
+							<div className="flex items-center justify-between gap-2">
+								<div className="flex items-center gap-2">
+									<ChibiGhostAvatar
+										variant="spirit"
+										size={24}
+										reducedMotion={ws.reducedMotion}
+									/>
+									<h2 className="text-[13.5px] font-bold m-0">
+										{tr(
+											ws.locale,
+											"Chẩn đoán & Cơ hội Sửa Nhanh",
+											"Diagnostics & Quick-Fix Opportunities",
+										)}
+									</h2>
+								</div>
+								<span
+									className="text-[11.5px]"
+									style={{ color: "var(--color-text-secondary)" }}
+								>
+									{ws.profileReport
+										? `${ws.profileReport.checkedCount} checked · ${ws.profileReport.excludedCount} excluded`
+										: ""}
+								</span>
+							</div>
+
+							{ws.allDiagnostics.length === 0 ? (
+								<div
+									className="p-4 rounded-xl border text-[12.5px]"
+									style={{
+										background: "var(--color-success-soft)",
+										color: "var(--color-success-ink)",
+									}}
+								>
+									{tr(
+										ws.locale,
+										"Không phát hiện cảnh báo nghiêm trọng ở dữ liệu nguồn.",
+										"No critical anomalies detected on source import.",
+									)}
+								</div>
+							) : (
+								<div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-[168px] overflow-y-auto pr-1">
+									{ws.allDiagnostics.map((diag, i) => {
+										const fixStep = ws.descriptor
+											? buildDiagnosticQuickFix(
+													diag,
+													ws.descriptor.columns,
+													ws.policy,
+													ws.plan.steps.length + i + 1,
+												)
+											: null;
 										return (
 											<div
-												key={d.id}
-												className="rounded-lg border p-3 flex flex-wrap items-center justify-between gap-3 text-xs"
-												style={{
-													borderColor: "var(--border-subtle)",
-													backgroundColor: "var(--bg-muted)",
-												}}
+												key={diag.id}
+												data-testid={`diag-card-${diag.family}`}
+												className="p-2.5 rounded-xl border flex items-center justify-between gap-2"
+												style={{ background: "var(--color-surface)" }}
 											>
-												<div className="flex items-start gap-2.5">
-													<span
-														className="px-2 py-0.5 rounded font-mono font-bold shrink-0"
-														style={{ backgroundColor: sevBg, color: sevColor }}
-													>
-														{d.family}
-													</span>
-													<div className="flex flex-col gap-0.5">
-														<span className="font-semibold">
-															{formatDiagnosticTitle(d, locale)}
+												<div className="min-w-0">
+													<div className="flex items-center gap-1.5">
+														<span
+															className={`kn-pill font-mono-code ${
+																diag.severity === "error"
+																	? "kn-pill-error"
+																	: "kn-pill-warn"
+															}`}
+														>
+															{diag.family}:{diag.count}
 														</span>
-														<span style={{ color: "var(--text-muted)" }}>
-															Scope: <code>{d.scope}</code> · Status:{" "}
-															<code>{d.status}</code>
-															{d.denominator
-																? ` · ${d.count}/${d.denominator}`
-																: ""}
-														</span>
+														{diag.columnId ? (
+															<span
+																className="text-[11px] font-mono-code truncate"
+																style={{ color: "var(--color-text-secondary)" }}
+															>
+																{diag.columnId}
+															</span>
+														) : null}
+													</div>
+													<div className="text-[12px] font-semibold mt-1 truncate">
+														{formatDiagnosticTitle(diag, ws.locale)}
 													</div>
 												</div>
 
-												<div className="flex items-center gap-2">
-													{d.affectedRids && d.affectedRids.length > 0 && (
-														<button
-															type="button"
-															className="df-btn-secondary px-2.5 py-1.5 rounded-md cursor-pointer inline-flex items-center gap-1"
-															onClick={() => {
-																onFilterByDiagnostic(
-																	`${d.family} (${d.count})`,
-																	d.affectedRids,
-																);
-																onTabChange("raw");
-															}}
-														>
-															<Table2 className="w-3.5 h-3.5" />
-															{locale === "vi"
-																? "Xem dòng lỗi"
-																: "Inspect Rows"}
-														</button>
-													)}
-													{d.suggestedOp && (
-														<button
-															type="button"
-															className="df-btn-primary px-2.5 py-1.5 rounded-md font-semibold cursor-pointer inline-flex items-center gap-1"
-															onClick={() => onQuickFixDiagnostic(d)}
-														>
-															<Wrench className="w-3.5 h-3.5" />
-															{locale === "vi" ? "+ Sửa ngay" : "+ Quick Fix"}
-														</button>
-													)}
-												</div>
+												{fixStep ? (
+													<button
+														type="button"
+														className="kn-btn kn-btn-mint kn-btn-sm shrink-0"
+														onClick={() => void ws.appendSteps([fixStep], true)}
+													>
+														{tr(ws.locale, "Sửa ngay", "Fix")}
+													</button>
+												) : null}
 											</div>
 										);
-									})
-								)}
+									})}
+								</div>
+							)}
+						</div>
+					</section>
 
-								{profile.formulaAudits.length > 0 && (
-									<div className="mt-3 flex flex-col gap-2">
-										<h3 className="text-xs font-bold flex items-center gap-1.5">
-											<Info
-												className="w-4 h-4"
-												style={{ color: "var(--accent-primary)" }}
-											/>
-											Excel Formula Audits ({profile.formulaAudits.length})
-										</h3>
-										<div
-											className="overflow-auto rounded-lg border"
-											style={{ borderColor: "var(--border-subtle)" }}
-										>
-											<table className="w-full text-xs border-collapse">
-												<thead style={{ backgroundColor: "var(--bg-muted)" }}>
-													<tr>
-														<th className="p-2 text-left border-b">Cell</th>
-														<th className="p-2 text-left border-b">Formula</th>
-														<th className="p-2 text-left border-b">Cache</th>
-														<th className="p-2 text-left border-b">
-															Eval Status
-														</th>
-														<th className="p-2 text-left border-b">
-															Cached vs Expected
-														</th>
-													</tr>
-												</thead>
-												<tbody>
-													{profile.formulaAudits.map((fa) => (
-														<tr
-															key={`${fa.sheetId}-${fa.address}`}
-															className="border-b"
-														>
-															<td className="p-2 font-mono">{fa.address}</td>
-															<td className="p-2 font-mono">{fa.formula}</td>
-															<td className="p-2">{fa.cacheStatus}</td>
-															<td className="p-2 font-semibold">
-																{fa.evalStatus}
-															</td>
-															<td className="p-2 font-mono">
-																{String(fa.cachedValue ?? "∅")} →{" "}
-																{fa.expectedValue !== null
-																	? fa.expectedValue
-																	: "N/A"}
-															</td>
-														</tr>
-													))}
-												</tbody>
-											</table>
-										</div>
-									</div>
-								)}
+					{/* Raw Preview Virtualized Table with Chibi Ghost Alerts */}
+					<section className="kn-surface p-3.5 flex flex-col gap-2.5 flex-1 min-h-[260px]">
+						<div className="flex items-center justify-between gap-2 flex-wrap">
+							<div className="flex items-center gap-2">
+								<h2 className="text-[13.5px] font-bold m-0">
+									{tr(
+										ws.locale,
+										"Xem trước dữ liệu gốc",
+										"Source Preview Grid",
+									)}
+								</h2>
+								<span className="kn-pill font-mono-code">
+									{ws.rawGrid.rows.length.toLocaleString()} /{" "}
+									{ws.rawGrid.total.toLocaleString()}{" "}
+									{tr(ws.locale, "dòng", "rows")} ·{" "}
+									{tr(
+										ws.locale,
+										`Tối đa ${BUDGET_LIMITS.maxPreviewRows}`,
+										`Cap ${BUDGET_LIMITS.maxPreviewRows}`,
+									)}
+								</span>
 							</div>
-						)}
+							<span
+								className="text-[11.5px]"
+								style={{ color: "var(--color-text-secondary)" }}
+							>
+								{tr(
+									ws.locale,
+									"Nhấn vào Ma Chibi cạnh ô lỗi để xem chẩn đoán & thêm bước sửa",
+									"Click any Chibi Ghost next to an error cell for details & quick fix",
+								)}
+							</span>
+						</div>
 
-						{activeTab === "columns" && (
-							<div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-								{profile.columnProfiles.map((cp) => {
-									const nonMissingPct =
-										cp.totalRows > 0
-											? ((cp.totalRows - cp.missingCount) / cp.totalRows) * 100
-											: 0;
-									const currentRole =
-										policy.columnRoles[cp.columnId] ?? cp.inferredRole;
-									const hasNaTokens =
-										(policy.missingTokensByColumn[cp.columnId]?.length ?? 0) >
-										0;
-
-									return (
-										<div
-											key={cp.columnId}
-											className="rounded-lg border p-3.5 flex flex-col gap-2 text-xs"
-											style={{
-												borderColor: "var(--border-subtle)",
-												backgroundColor: "var(--bg-muted)",
-											}}
-										>
-											<div className="flex items-center justify-between gap-2">
-												<strong className="truncate">{cp.displayLabel}</strong>
-												<span
-													className="font-mono text-[10px] px-1.5 py-0.5 rounded"
-													style={{
-														backgroundColor: "var(--accent-soft)",
-														color: "var(--accent-primary)",
-													}}
-												>
-													{cp.columnId} · {cp.inferredType}
-												</span>
-											</div>
-
-											<div
-												className="flex items-center justify-between text-[11px]"
-												style={{ color: "var(--text-secondary)" }}
-											>
-												<span>Filled: {nonMissingPct.toFixed(0)}%</span>
-												<span>
-													Distinct: {cp.distinctCount.toLocaleString()}
-												</span>
-												<span>Missing: {cp.missingCount.toLocaleString()}</span>
-											</div>
-
-											<div
-												className="w-full h-1.5 rounded-full overflow-hidden"
-												style={{ backgroundColor: "var(--border-subtle)" }}
-											>
-												<div
-													className="h-full"
-													style={{
-														width: `${nonMissingPct}%`,
-														backgroundColor: "var(--accent-primary)",
-													}}
-												/>
-											</div>
-
-											{cp.sampleValues.length > 0 && (
-												<div className="flex flex-wrap gap-1">
-													{cp.sampleValues.slice(0, 4).map((sv) => (
-														<span
-															key={sv}
-															className="px-1.5 py-0.5 rounded border text-[10px] truncate max-w-[110px]"
-															style={{
-																backgroundColor: "var(--bg-surface)",
-																borderColor: "var(--border-subtle)",
-															}}
-														>
-															{sv}
-														</span>
-													))}
-												</div>
-											)}
-
-											<div
-												className="pt-2 mt-auto border-t flex flex-wrap items-center justify-between gap-2"
-												style={{ borderColor: "var(--border-subtle)" }}
-											>
-												<select
-													aria-label={`Role for ${cp.displayLabel}`}
-													value={currentRole}
-													className="px-1.5 py-1 rounded border text-[11px]"
-													style={{
-														backgroundColor: "var(--bg-surface)",
-														borderColor: "var(--border-subtle)",
-													}}
-													onChange={(e) =>
-														onPolicyChange({
-															...policy,
-															columnRoles: {
-																...policy.columnRoles,
-																[cp.columnId]: e.target.value as ColumnRole,
-															},
-														})
-													}
-												>
-													<option value="id">ID / Key</option>
-													<option value="date">Date</option>
-													<option value="currency">Currency</option>
-													<option value="metric">Metric</option>
-													<option value="category">Category</option>
-													<option value="text">Text</option>
-													<option value="boolean">Boolean</option>
-												</select>
-
-												<label className="flex items-center gap-1 text-[11px] cursor-pointer">
-													<input
-														type="checkbox"
-														checked={hasNaTokens}
-														onChange={(e) => {
-															const next = { ...policy.missingTokensByColumn };
-															if (e.target.checked) {
-																next[cp.columnId] = [
-																	"N/A",
-																	"null",
-																	"-",
-																	"none",
-																];
-															} else {
-																delete next[cp.columnId];
-															}
-															onPolicyChange({
-																...policy,
-																missingTokensByColumn: next,
-															});
-														}}
-													/>
-													Treat N/A as missing
-												</label>
-												<label>
-													<input
-														type="checkbox"
-														aria-label={`Required for ${cp.displayLabel}`}
-														checked={policy.requiredColumns.includes(
-															cp.columnId,
-														)}
-														disabled={
-															!policy.requiredColumns.includes(cp.columnId) &&
-															policy.requiredColumns.length >= 100
-														}
-														onChange={(e) =>
-															onPolicyChange({
-																...policy,
-																requiredColumns: e.target.checked
-																	? [...policy.requiredColumns, cp.columnId]
-																	: policy.requiredColumns.filter(
-																			(id) => id !== cp.columnId,
-																		),
-															})
-														}
-													/>
-													{locale === "vi"
-														? " Bắt buộc có giá trị"
-														: " Required value"}
-												</label>
-												<label>
-													{locale === "vi" ? "Kiểu đích " : "Target type "}
-													<select
-														aria-label={`Target type for ${cp.displayLabel}`}
-														value={policy.columnTargetTypes[cp.columnId] ?? ""}
-														onChange={(e) => {
-															const types = { ...policy.columnTargetTypes };
-															const value = e.target.value as
-																| PolicySnapshot["columnTargetTypes"][string]
-																| "";
-															if (value) types[cp.columnId] = value;
-															else delete types[cp.columnId];
-															onPolicyChange({
-																...policy,
-																columnTargetTypes: types,
-															});
-														}}
-													>
-														<option value="">
-															{locale === "vi"
-																? "Chưa xác nhận"
-																: "Unspecified"}
-														</option>
-														{Object.entries({
-															text: ["Văn bản", "Text"],
-															integer: ["Số nguyên", "Integer"],
-															decimal: ["Số thập phân", "Decimal"],
-															date: ["Ngày", "Date"],
-															timestamp: ["Ngày giờ", "Timestamp"],
-															boolean: ["Đúng/sai", "Boolean"],
-														}).map(([type, labels]) => (
-															<option key={type} value={type}>
-																{labels[locale === "vi" ? 0 : 1]}
-															</option>
-														))}
-													</select>
-												</label>
-											</div>
-										</div>
+						<DataGrid
+							columns={ws.descriptor.columns}
+							rows={ws.rawGrid.rows}
+							columnProfiles={ws.profileReport?.columnProfiles}
+							diagnostics={ws.allDiagnostics}
+							locale={ws.locale}
+							reducedMotion={ws.reducedMotion}
+							maxHeight={330}
+							onQuickFixColumn={(columnId, kind) => {
+								const id = `fix_${kind}_${Date.now().toString().slice(-4)}`;
+								if (kind === "trim" || kind === "sanitize_formula") {
+									void ws.appendSteps(
+										[
+											{
+												id,
+												enabled: true,
+												op: "trim_and_case",
+												columnId,
+												nfc: true,
+												trim: true,
+												collapseSpaces: true,
+												casing: "none",
+												locale: ws.locale === "vi" ? "vi-VN" : "en-US",
+											},
+										],
+										true,
 									);
-								})}
-							</div>
-						)}
-
-						{activeTab === "raw" && (
-							<DataGrid
-								columns={descriptor.columns}
-								rows={rawRows}
-								totalRows={rawTotal}
-								page={rawPage}
-								pageSize={50}
-								onPageChange={onRawPageChange}
-								columnProfiles={profile.columnProfiles}
-								locale={locale}
-								onColumnQuickAction={onColumnQuickAction}
-							/>
-						)}
-					</div>
+								} else if (kind === "normalize_date") {
+									void ws.appendSteps(
+										[
+											{
+												id,
+												enabled: true,
+												op: "normalize_date",
+												columnId,
+												inputFormat: "DMY",
+												onInvalid: "keep_and_flag",
+											},
+										],
+										true,
+									);
+								} else if (kind === "parse_currency") {
+									void ws.appendSteps(
+										[
+											{
+												id,
+												enabled: true,
+												op: "parse_currency",
+												columnId,
+												locale: "en-US",
+												currency: "USD",
+												scale: 2,
+												rounding: "half_up",
+												onInvalid: "keep_and_flag",
+											},
+										],
+										true,
+									);
+								}
+							}}
+						/>
+					</section>
 				</>
+			) : (
+				<section className="kn-surface p-8 flex flex-col items-center justify-center text-center gap-3 flex-1 min-h-[220px]">
+					<ChibiGhostAvatar
+						variant="floating"
+						size={72}
+						reducedMotion={ws.reducedMotion}
+					/>
+					<h2 className="text-[16px] font-bold m-0">
+						{tr(
+							ws.locale,
+							"Chưa có tập dữ liệu nào được triệu hồi",
+							"No dataset summoned yet",
+						)}
+					</h2>
+					<p
+						className="text-[12.5px] max-w-[480px] m-0"
+						style={{ color: "var(--color-text-secondary)" }}
+					>
+						{tr(
+							ws.locale,
+							"Chọn một tệp .xlsx, .csv, .json từ máy hoặc bấm ngay bộ mẫu 1,250 dòng ở trên để khám phá quy trình làm sạch, Ma Chibi bắt lỗi và biểu đồ kết quả.",
+							"Choose a local .xlsx, .csv, or .json file or click the 1,250-row sample above to inspect cleaning steps, Chibi Ghost anomaly beacons, and charts.",
+						)}
+					</p>
+				</section>
 			)}
-		</section>
+		</div>
 	);
 }

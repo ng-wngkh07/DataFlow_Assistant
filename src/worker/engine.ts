@@ -22,6 +22,7 @@ import {
 } from "../views/dashboard/series.ts";
 import { exportVerifiedCsv, rejectedCsvColumns } from "../views/export-csv.ts";
 import { exportVerifiedHtml } from "../views/export-html.ts";
+import { exportVerifiedJson } from "../views/export-json.ts";
 import { exportVerifiedXlsx } from "../views/export-xlsx.ts";
 import { type StoredVerifiedRun, WorkerScheduler } from "./scheduler.ts";
 
@@ -249,6 +250,11 @@ export function createDataFlowScheduler(options?: {
 				}
 				if (format === "xlsx") {
 					const res = exportVerifiedXlsx(run.manifest, run.rows);
+					if (!res.ok) return { kind: "error", fault: res.fault };
+					return { kind: "ok", data: { ...res.artifact } };
+				}
+				if (format === "json") {
+					const res = exportVerifiedJson(run.manifest, run.rows);
 					if (!res.ok) return { kind: "error", fault: res.fault };
 					return { kind: "ok", data: { ...res.artifact } };
 				}

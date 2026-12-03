@@ -305,7 +305,7 @@ export function verifyStageReadback(
 		healthAfterRetained,
 		remainingDiagnostics,
 		aggregateViewIds: Object.keys(expectedState.aggregateViews),
-		availableFormats: ["csv", "xlsx", "html"],
+		availableFormats: ["csv", "xlsx", "json", "html"],
 		verifiedAtIso: new Date().toISOString(),
 	};
 

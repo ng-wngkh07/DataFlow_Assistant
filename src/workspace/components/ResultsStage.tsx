@@ -1,318 +1,194 @@
-import { useState } from "react";
-import type { VerifiedRunManifest } from "../../domain/index.ts";
-import type { DashboardChartSeries } from "../../views/dashboard/series.ts";
-import type { VerifiedPageData } from "../../worker/client.ts";
-import type { Locale } from "../i18n.ts";
-import { type ChartRequest, DashboardPanel } from "./DashboardPanel.tsx";
+import type { WorkspaceController } from "../controller/useDataFlowWorkspace.ts";
+import { tr } from "../i18n.ts";
+import { ArcaneIcon } from "../vfx/ArcaneIcon.tsx";
+import { ChibiGhostAvatar } from "../vfx/ChibiGhostAvatar.tsx";
+import { DashboardPanel } from "./DashboardPanel.tsx";
 import { DataGrid } from "./DataGrid.tsx";
-import { type LoadSourceRows, StepDiagnostics } from "./StepDiagnostics.tsx";
 
-export type ResultTab = "dashboard" | "audit" | "clean" | "aggregates";
-
-interface ResultsStageProps {
-	loadSourceRows: LoadSourceRows;
-	locale: Locale;
-	verifiedManifest: VerifiedRunManifest | null;
-	verifyTab: ResultTab;
-	verifiedPageData: VerifiedPageData | null;
-	verifiedPage: number;
-	rowLimit?: number;
-	onTabChange: (tab: ResultTab) => void;
-	onPageChange: (page: number) => void;
-	onLoadChart: (spec: ChartRequest) => Promise<DashboardChartSeries | null>;
-	onPlan: () => void;
-	onExport: () => void;
+export interface ResultsStageProps {
+	ws: WorkspaceController;
 }
 
-export function ResultsStage({
-	loadSourceRows,
-	locale,
-	verifiedManifest,
-	verifyTab,
-	verifiedPageData,
-	verifiedPage,
-	rowLimit,
-	onTabChange,
-	onPageChange,
-	onLoadChart,
-	onPlan,
-	onExport,
-}: ResultsStageProps) {
-	const [auditStep, setAuditStep] = useState("");
-	const stepEffects = verifiedManifest?.stepEffects ?? [];
-	const matchingEffects = auditStep
-		? stepEffects.filter((effect) => effect.stepId === auditStep)
-		: stepEffects;
+export function ResultsStage({ ws }: ResultsStageProps) {
+	const manifest = ws.manifest;
+
+	if (!manifest) {
+		return (
+			<div className="flex-1 flex flex-col items-center justify-center p-8 text-center gap-3">
+				<ChibiGhostAvatar
+					variant="spirit"
+					size={64}
+					reducedMotion={ws.reducedMotion}
+				/>
+				<h2 className="text-[16px] font-bold m-0">
+					{tr(
+						ws.locale,
+						"Chưa có kết quả kiểm chứng",
+						"No verified results yet",
+					)}
+				</h2>
+				<p
+					className="text-[12.5px] max-w-[440px] m-0"
+					style={{ color: "var(--color-text-secondary)" }}
+				>
+					{tr(
+						ws.locale,
+						"Hãy chạy quy trình với nút Duyệt & Chạy kiểm chứng để xem biểu đồ phân tích và bảng sạch.",
+						"Run Approve & Run on the Pipeline stage to inspect verified analytics charts and clean rows.",
+					)}
+				</p>
+				<button
+					type="button"
+					className="kn-btn kn-btn-primary"
+					onClick={() => ws.setStage("plan")}
+				>
+					{tr(ws.locale, "Đi tới Quy trình", "Open Pipeline")}
+				</button>
+			</div>
+		);
+	}
+
+	const removedTotal = manifest.stepEffects.reduce(
+		(acc, eff) => acc + eff.removedRowCount,
+		0,
+	);
+	const modifiedTotal = manifest.stepEffects.reduce(
+		(acc, eff) => acc + eff.modifiedCellCount,
+		0,
+	);
 
 	return (
-		<section className="flex flex-col gap-4">
-			{verifiedManifest ? (
-				<>
-					<header className="df-card df-results">
-						<div className="df-results-heading">
-							<div>
-								<h1>
-									{locale === "vi"
-										? "Kết quả đã kiểm chứng"
-										: "Verified results"}
-								</h1>
-								<p>
-									<span className="font-mono" data-testid="verified-run-id">
-										{verifiedManifest.runId}
-									</span>
-								</p>
-							</div>
-							<button
-								type="button"
-								className="df-btn-primary df-action"
-								onClick={() => onExport()}
-							>
-								{locale === "vi" ? "Tải kết quả" : "Download results"} →
-							</button>
-						</div>
-						<dl className="df-run-metrics">
-							<div>
-								<dt>{locale === "vi" ? "Dòng giữ lại" : "Retained rows"}</dt>
-								<dd>
-									<span data-testid="verified-row-count">
-										{verifiedManifest.verifiedRowCount}
-									</span>{" "}
-									/ {verifiedManifest.inputRowCount}
-								</dd>
-							</div>
-							<div>
-								<dt>{locale === "vi" ? "Dòng đã loại" : "Removed rows"}</dt>
-								<dd>
-									{verifiedManifest.inputRowCount -
-										verifiedManifest.verifiedRowCount}
-								</dd>
-							</div>
-							<div>
-								<dt>
-									{locale === "vi" ? "Chất lượng nguồn" : "Source quality"}
-								</dt>
-								<dd>
-									{verifiedManifest.healthRaw.score == null
-										? "—"
-										: `${verifiedManifest.healthRaw.score.toFixed(1)}%`}
-								</dd>
-							</div>
-							<div>
-								<dt>
-									{locale === "vi"
-										? "Chất lượng trên dòng giữ lại"
-										: "Quality of retained rows"}
-								</dt>
-								<dd>
-									{verifiedManifest.healthAfterRetained.score == null
-										? "—"
-										: `${verifiedManifest.healthAfterRetained.score.toFixed(1)}%`}
-								</dd>
-							</div>
-						</dl>
-					</header>
-					<fieldset
-						className="df-tabstrip"
-						aria-label={locale === "vi" ? "Xem kết quả" : "Result views"}
+		<div className="flex-1 min-h-0 overflow-y-auto p-5 flex flex-col gap-5">
+			{/* Verification KPI Strip */}
+			<section className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+				<div className="kn-card p-3.5">
+					<div
+						className="text-[11.5px] font-semibold"
+						style={{ color: "var(--color-text-secondary)" }}
 					>
-						{(
-							[
-								["audit", "Nhật ký kiểm chứng", "Verification log"],
-								["clean", "Bảng đã kiểm chứng", "Verified table"],
-								["aggregates", "Bảng tổng hợp", "Aggregates"],
-								["dashboard", "Biểu đồ", "Charts"],
-							] as const
-						).map(([id, vi, en]) => (
-							<button
-								key={id}
-								type="button"
-								aria-pressed={verifyTab === id}
-								onClick={() => onTabChange(id)}
-							>
-								{locale === "vi" ? vi : en}
-							</button>
-						))}
-					</fieldset>
+						{tr(ws.locale, "Sức khỏe trước → sau", "Health Before → After")}
+					</div>
+					<div
+						className="text-[20px] font-extrabold font-mono-code mt-1"
+						style={{ color: "var(--color-success-ink)" }}
+					>
+						{ws.profileReport?.health.score !== null &&
+						ws.profileReport?.health.score !== undefined
+							? Math.round(ws.profileReport.health.score)
+							: "—"}{" "}
+						→{" "}
+						{manifest.healthAfterRetained.score !== null
+							? Math.round(manifest.healthAfterRetained.score)
+							: "—"}
+					</div>
+				</div>
 
-					{verifyTab === "dashboard" && (
-						<DashboardPanel
-							key={verifiedManifest.runId}
-							locale={locale}
-							columns={verifiedManifest.columns}
-							verifiedRowCount={verifiedManifest.verifiedRowCount}
-							rowLimit={rowLimit}
-							onLoadChart={onLoadChart}
+				<div className="kn-card p-3.5">
+					<div
+						className="text-[11.5px] font-semibold"
+						style={{ color: "var(--color-text-secondary)" }}
+					>
+						{tr(ws.locale, "Dòng sạch kiểm chứng", "Verified Clean Rows")}
+					</div>
+					<div className="text-[20px] font-extrabold font-mono-code mt-1">
+						{manifest.verifiedRowCount.toLocaleString()} /{" "}
+						<span className="text-[14px] opacity-70">
+							{(
+								ws.descriptor?.rowCount ?? manifest.verifiedRowCount
+							).toLocaleString()}
+						</span>
+					</div>
+				</div>
+
+				<div className="kn-card p-3.5">
+					<div
+						className="text-[11.5px] font-semibold"
+						style={{ color: "var(--color-text-secondary)" }}
+					>
+						{tr(ws.locale, "Đã loại bỏ / Cách ly", "Removed / Quarantined")}
+					</div>
+					<div
+						className="text-[20px] font-extrabold font-mono-code mt-1"
+						style={{
+							color:
+								removedTotal > 0
+									? "var(--color-warning-ink)"
+									: "var(--color-text)",
+						}}
+					>
+						-{removedTotal.toLocaleString()}
+					</div>
+				</div>
+
+				<div className="kn-card p-3.5">
+					<div
+						className="text-[11.5px] font-semibold"
+						style={{ color: "var(--color-text-secondary)" }}
+					>
+						{tr(ws.locale, "Ô được chuẩn hóa", "Cells Transformed")}
+					</div>
+					<div
+						className="text-[20px] font-extrabold font-mono-code mt-1"
+						style={{ color: "var(--color-secondary-ink)" }}
+					>
+						{modifiedTotal.toLocaleString()}
+					</div>
+				</div>
+			</section>
+
+			{/* Synchronized 6-Color Analytics Charts */}
+			<DashboardPanel
+				ws={ws}
+				runId={manifest.runId}
+				columns={manifest.columns}
+			/>
+
+			{/* Verification Audit Trail + Quick Export CTA */}
+			<section className="kn-surface p-4 flex flex-col gap-3">
+				<div className="flex items-center justify-between gap-3 flex-wrap">
+					<div className="flex items-center gap-2">
+						<ArcaneIcon
+							name="crystal-ball"
+							size={18}
+							style={{ color: "var(--color-accent-ink)" }}
 						/>
-					)}
-
-					{verifyTab === "audit" && (
-						<div className="df-card p-4 overflow-auto">
-							{stepEffects.length === 0 ? (
-								<p className="p-2 text-sm">
-									{locale === "vi"
-										? "Không có bước biến đổi trong lần chạy này."
-										: "This run had no transformation steps."}
-								</p>
-							) : (
-								<>
-									<label className="df-audit-filter">
-										<span>
-											{locale === "vi" ? "Lọc theo bước" : "Filter by step"}
-										</span>
-										<select
-											value={auditStep}
-											onChange={(event) => setAuditStep(event.target.value)}
-										>
-											<option value="">
-												{locale === "vi" ? "Tất cả các bước" : "All steps"}
-											</option>
-											{stepEffects.map((effect) => (
-												<option key={effect.stepId} value={effect.stepId}>
-													{effect.stepId} · {effect.op}
-												</option>
-											))}
-										</select>
-									</label>
-									<StepDiagnostics
-										effects={matchingEffects}
-										locale={locale}
-										load={loadSourceRows}
-									/>
-									<table className="w-full text-xs border-collapse">
-										<thead style={{ backgroundColor: "var(--bg-muted)" }}>
-											<tr>
-												<th className="p-2 text-left border-b">
-													{locale === "vi" ? "Bước" : "Step"}
-												</th>
-												<th className="p-2 text-left border-b">
-													{locale === "vi" ? "Thao tác" : "Operation"}
-												</th>
-												<th className="p-2 text-left border-b">
-													{locale === "vi" ? "Đầu vào" : "In"}
-												</th>
-												<th className="p-2 text-left border-b">
-													{locale === "vi" ? "Đầu ra" : "Out"}
-												</th>
-												<th className="p-2 text-left border-b">
-													{locale === "vi" ? "Dòng loại" : "Removed"}
-												</th>
-												<th className="p-2 text-left border-b">
-													{locale === "vi" ? "Ô thay đổi" : "Modified"}
-												</th>
-												<th className="p-2 text-left border-b">
-													{locale === "vi" ? "Ô gắn cờ" : "Flagged"}
-												</th>
-											</tr>
-										</thead>
-										<tbody>
-											{matchingEffects.map((s) => (
-												<tr key={s.stepId} className="border-b">
-													<td className="p-2 font-mono">{s.stepId}</td>
-													<td className="p-2 font-semibold">{s.op}</td>
-													<td className="p-2">{s.inputRowCount}</td>
-													<td className="p-2">{s.outputRowCount}</td>
-													<td className="p-2">{s.removedRowCount}</td>
-													<td className="p-2">{s.modifiedCellCount}</td>
-													<td className="p-2">{s.flaggedCellCount}</td>
-												</tr>
-											))}
-										</tbody>
-									</table>
-								</>
+						<h2 className="text-[13.5px] font-bold m-0">
+							{tr(
+								ws.locale,
+								"Dữ Liệu Sạch Sau Kiểm Chứng",
+								"Verified Output Preview",
 							)}
-						</div>
-					)}
+						</h2>
+						<span className="kn-pill kn-pill-mint font-mono-code">
+							{ws.verifiedGrid.rows.length.toLocaleString()} /{" "}
+							{ws.verifiedGrid.total.toLocaleString()} rows
+						</span>
+					</div>
 
-					{verifyTab === "clean" && verifiedPageData && (
-						<div className="df-card p-4">
-							<DataGrid
-								locale={locale}
-								columns={verifiedManifest.columns}
-								rows={verifiedPageData.rows}
-								totalRows={verifiedPageData.total}
-								page={verifiedPage}
-								pageSize={50}
-								onPageChange={onPageChange}
-							/>
-						</div>
-					)}
-
-					{verifyTab === "aggregates" && (
-						<div className="flex flex-col gap-3">
-							{Object.values(verifiedPageData?.aggregateViews ?? {}).length ===
-							0 ? (
-								<div
-									className="df-card p-6 text-xs"
-									style={{ color: "var(--text-muted)" }}
-								>
-									{locale === "vi"
-										? "Lần chạy này chưa có bảng tổng hợp theo nhóm."
-										: "No grouped aggregates in this run."}
-								</div>
-							) : (
-								Object.values(verifiedPageData?.aggregateViews ?? {}).map(
-									(v) => (
-										<div key={v.stepId} className="df-card p-4 overflow-auto">
-											<h3 className="text-xs font-bold mb-2">
-												{locale === "vi" ? "Bảng tổng hợp" : "Aggregate view"} ·{" "}
-												{v.stepId}
-											</h3>
-											<table className="w-full text-xs border-collapse">
-												<thead style={{ backgroundColor: "var(--bg-muted)" }}>
-													<tr>
-														{v.columns.map((col) => (
-															<th key={col} className="p-2 text-left border-b">
-																{col}
-															</th>
-														))}
-													</tr>
-												</thead>
-												<tbody>
-													{v.rows.map((r) => (
-														<tr
-															key={`${v.stepId}-${v.columns.map((c) => String(r[c] ?? "")).join("|")}`}
-															className="border-b"
-														>
-															{v.columns.map((col) => (
-																<td key={col} className="p-2 font-mono">
-																	{String(r[col] ?? "null")}
-																</td>
-															))}
-														</tr>
-													))}
-												</tbody>
-											</table>
-										</div>
-									),
-								)
-							)}
-						</div>
-					)}
-				</>
-			) : (
-				<div
-					className="df-card p-8 text-center text-sm"
-					style={{ color: "var(--text-secondary)" }}
-				>
-					<h1>
-						{locale === "vi"
-							? "Chưa có kết quả kiểm chứng"
-							: "No verified results yet"}
-					</h1>
-					<p>
-						{locale === "vi"
-							? "Xem trước, duyệt và chạy quy trình để xem kết quả tại đây."
-							: "Preview, approve, and run a workflow to see results here."}
-					</p>
 					<button
-						className="df-btn-primary df-action mt-3"
 						type="button"
-						onClick={onPlan}
+						className="kn-btn kn-btn-primary"
+						onClick={() => ws.setStage("export")}
+						data-testid="results-to-export-btn"
 					>
-						{locale === "vi" ? "Mở quy trình" : "Open workflow"}
+						<ArcaneIcon name="magic-potion" size={14} />
+						{tr(
+							ws.locale,
+							"Mở trang Xuất (.XLSX / .CSV / .JSON / .HTML)",
+							"Export (.XLSX / .CSV / .JSON / .HTML)",
+						)}
 					</button>
 				</div>
-			)}
-		</section>
+
+				<DataGrid
+					columns={manifest.columns}
+					rows={ws.verifiedGrid.rows}
+					diagnostics={manifest.remainingDiagnostics}
+					locale={ws.locale}
+					reducedMotion={ws.reducedMotion}
+					maxHeight={300}
+				/>
+			</section>
+		</div>
 	);
 }

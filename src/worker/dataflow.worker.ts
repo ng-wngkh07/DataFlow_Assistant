@@ -32,6 +32,7 @@ import {
 	type ViewFilterSpec,
 } from "../views/dashboard/series.ts";
 import { exportVerifiedHtml } from "../views/export-html.ts";
+import { createVerifiedJsonWriter } from "../views/export-json.ts";
 import { createVerifiedXlsxWriter } from "../views/export-xlsx.ts";
 import { DuckDbColumnarSession } from "./duckdb-columnar.ts";
 import { createDataFlowScheduler } from "./engine.ts";
@@ -953,7 +954,7 @@ async function handleMessage(msg: Record<string, unknown>) {
 					healthAfterRetained: profAfter.health,
 					remainingDiagnostics: profAfter.diagnostics,
 					aggregateViewIds: Object.keys(exec.aggregateViews),
-					availableFormats: ["csv", "xlsx", "html"],
+					availableFormats: ["csv", "xlsx", "json", "html"],
 					verifiedAtIso: new Date().toISOString(),
 				};
 				columnarVerifiedManifest = manifest;
@@ -1053,6 +1054,30 @@ async function handleMessage(msg: Record<string, unknown>) {
 			}
 			if (format === "xlsx") {
 				const writer = createVerifiedXlsxWriter(manifest);
+				let afterRid = 0;
+				for (let written = 0; written < manifest.verifiedRowCount; ) {
+					checkCancelled();
+					const rows = await columnarSession.readSampleCanonicalRows(
+						10_000,
+						manifest.columns,
+						afterRid,
+					);
+					const lastRow = rows.at(-1);
+					if (!lastRow) break;
+					writer.append(rows);
+					afterRid = lastRow.rid;
+					written += rows.length;
+				}
+				checkCancelled();
+				const result = writer.finish();
+				send(
+					result.ok ? "OK" : "ERROR",
+					result.ok ? result.artifact : result.fault,
+				);
+				return;
+			}
+			if (format === "json") {
+				const writer = createVerifiedJsonWriter(manifest);
 				let afterRid = 0;
 				for (let written = 0; written < manifest.verifiedRowCount; ) {
 					checkCancelled();

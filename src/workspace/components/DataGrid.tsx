@@ -1,614 +1,603 @@
-// biome-ignore-all lint/a11y/noNoninteractiveElementToInteractiveRole: Native table structure enhanced with an interactive, keyboard-operated ARIA grid.
-import { ChevronLeft, ChevronRight, Lock, MoreVertical } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { flexRender } from "@tanstack/react-table";
+import {
+	getCoreRowModel,
+	type LegacyColumnDef,
+	useLegacyTable,
+} from "@tanstack/react-table/legacy";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import { useMemo, useRef, useState } from "react";
 import type {
 	ColumnDescriptor,
 	ColumnProfileStats,
+	DiagnosticRecord,
 	PreviewRowSample,
 } from "../../domain/index.ts";
+import { formatDiagnosticTitle, type Locale, tr } from "../i18n.ts";
+import { ArcaneIcon } from "../vfx/ArcaneIcon.tsx";
+import { ChibiGhostAvatar } from "../vfx/ChibiGhostAvatar.tsx";
 
-export type ColumnQuickAction =
-	| "trim"
-	| "fill_missing"
-	| "normalize_date"
-	| "parse_currency"
-	| "filter_gt"
-	| "extract_code"
-	| "rename";
-
-interface DataGridProps {
-	columns: readonly ColumnDescriptor[];
-	rows: readonly PreviewRowSample[];
-	totalRows: number;
-	page: number;
-	pageSize: number;
-	onPageChange: (nextPage: number) => void;
-	emptyText?: string;
-	showDiffs?: boolean;
-	columnProfiles?: readonly ColumnProfileStats[];
-	locale?: "vi" | "en";
-	onColumnQuickAction?: (columnId: string, action: ColumnQuickAction) => void;
+export interface CellAnomalyInfo {
+	code: string;
+	severity: "error" | "warning";
+	titleVi: string;
+	titleEn: string;
+	hintVi: string;
+	hintEn: string;
+	quickFixKind?:
+		| "trim"
+		| "sanitize_formula"
+		| "normalize_date"
+		| "parse_currency";
 }
 
-const COLUMN_ACTIONS: {
-	action: ColumnQuickAction;
-	vi: string;
-	en: string;
-}[] = [
-	{
-		action: "trim",
-		vi: "Cắt khoảng trắng & chuẩn hóa",
-		en: "Trim & Normalize",
-	},
-	{ action: "fill_missing", vi: "Điền ô trống", en: "Fill Missing" },
-	{
-		action: "normalize_date",
-		vi: "Chuẩn hóa ngày → ISO",
-		en: "Normalize Date → ISO",
-	},
-	{ action: "parse_currency", vi: "Tách số tiền tệ", en: "Parse Currency" },
-	{
-		action: "filter_gt",
-		vi: "Lọc dòng trên cột này",
-		en: "Filter This Column",
-	},
-	{
-		action: "extract_code",
-		vi: "Tách mã theo dấu '-'",
-		en: "Split Code Pattern",
-	},
-	{ action: "rename", vi: "Đổi tên cột", en: "Rename Column" },
-];
+export interface DataGridProps {
+	columns: readonly ColumnDescriptor[];
+	rows: readonly PreviewRowSample[];
+	columnProfiles?: readonly ColumnProfileStats[];
+	diagnostics?: readonly DiagnosticRecord[];
+	visibleColumnIds?: readonly string[];
+	onlyAnomalousRows?: boolean;
+	locale: Locale;
+	reducedMotion?: boolean;
+	maxHeight?: number | string;
+	onQuickFixColumn?: (
+		columnId: string,
+		kind: NonNullable<CellAnomalyInfo["quickFixKind"]>,
+	) => void;
+}
 
-export function formatLocator(loc: PreviewRowSample["locator"]): string {
-	if (loc.kind === "csv") return `L${loc.startLine}`;
-	if (loc.kind === "xlsx") return loc.address;
-	return loc.pointer;
+const MAX_VIEWPORT_ANIMATED_GHOSTS = 16;
+
+function startsWithFormulaChar(value: string): boolean {
+	const trimmed = value.trimStart();
+	if (!trimmed) return false;
+	const ch = trimmed[0];
+	return (
+		ch === "=" ||
+		ch === "+" ||
+		ch === "@" ||
+		(ch === "-" && !/^-\d/.test(trimmed))
+	);
+}
+
+function isInvalidCalendarString(value: string): boolean {
+	const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
+	if (!m) return false;
+	const y = Number(m[1]);
+	const mo = Number(m[2]);
+	const d = Number(m[3]);
+	const dt = new Date(Date.UTC(y, mo - 1, d));
+	return (
+		dt.getUTCFullYear() !== y ||
+		dt.getUTCMonth() + 1 !== mo ||
+		dt.getUTCDate() !== d
+	);
+}
+
+function detectCellAnomaly(
+	col: ColumnDescriptor,
+	rawVal: string,
+	row: PreviewRowSample,
+	diagByCol: Map<string, DiagnosticRecord[]>,
+): CellAnomalyInfo | null {
+	const diff = row.diffs?.[col.columnId];
+	if (diff?.kind === "flagged") {
+		return {
+			code: "VERIFIER_FLAG",
+			severity: "error",
+			titleVi: "Ô bị đánh dấu cần kiểm tra",
+			titleEn: "Flagged cell after transform",
+			hintVi: `Giá trị "${rawVal}" không chuyển đổi an toàn được (${diff.before} → ${diff.after}).`,
+			hintEn: `Value "${rawVal}" was flagged (${diff.before} → ${diff.after}).`,
+		};
+	}
+
+	const tag = row.tags?.[col.columnId];
+	if (tag === "text" && startsWithFormulaChar(rawVal)) {
+		return {
+			code: "SEC01",
+			severity: "error",
+			titleVi: "Phát hiện chuỗi công thức nguy hiểm",
+			titleEn: "Formula injection payload detected",
+			hintVi: `"${rawVal}" có tiền tố kích hoạt công thức (${rawVal.trim()[0]}). Khi xuất CSV/XLSX cần vô hiệu hóa hoặc lọc.`,
+			hintEn: `"${rawVal}" starts with a spreadsheet formula trigger.`,
+			quickFixKind: "sanitize_formula",
+		};
+	}
+
+	if (
+		col.inferredType === "date" &&
+		rawVal &&
+		isInvalidCalendarString(rawVal)
+	) {
+		return {
+			code: "DAT03",
+			severity: "error",
+			titleVi: "Ngày không tồn tại trên lịch",
+			titleEn: "Calendar-invalid date",
+			hintVi: `"${rawVal}" sai ngày tháng lịch.`,
+			hintEn: `"${rawVal}" is not a valid calendar date.`,
+			quickFixKind: "normalize_date",
+		};
+	}
+
+	// TXT05 / trailing or hidden whitespace
+	if (
+		rawVal.length > 0 &&
+		(rawVal !== rawVal.trim() || /[\t\r\n]| {2,}/.test(rawVal))
+	) {
+		return {
+			code: "TXT05:999",
+			severity: "warning",
+			titleVi: "Khoảng trắng thừa / ký tự ẩn (TXT05)",
+			titleEn: "Extra whitespace / control gap (TXT05)",
+			hintVi: `Chuỗi "${rawVal}" chứa khoảng trắng đầu/cuối hoặc lặp liên tiếp.`,
+			hintEn: `String "${rawVal}" has leading/trailing/repeated spaces.`,
+			quickFixKind: "trim",
+		};
+	}
+
+	const colDiags = diagByCol.get(col.columnId);
+	if (colDiags) {
+		const hit = colDiags.find(
+			(d) =>
+				(d.severity === "error" || d.severity === "warning") &&
+				d.affectedRids?.includes(row.rid),
+		);
+		if (hit) {
+			const readableVi = formatDiagnosticTitle(hit, "vi");
+			const readableEn = formatDiagnosticTitle(hit, "en");
+			return {
+				code: hit.family,
+				severity: hit.severity === "error" ? "error" : "warning",
+				titleVi: readableVi,
+				titleEn: readableEn,
+				hintVi: `Dòng #${row.rid} bị bộ Profiler đánh dấu (${hit.family}).`,
+				hintEn: `Row #${row.rid} flagged by Profiler (${hit.family}).`,
+				quickFixKind:
+					hit.family === "NUM01"
+						? "parse_currency"
+						: hit.family === "DAT01" || hit.family === "DAT03"
+							? "normalize_date"
+							: hit.family === "TXT05"
+								? "trim"
+								: undefined,
+			};
+		}
+	}
+
+	return null;
 }
 
 export function DataGrid({
 	columns,
 	rows,
-	totalRows,
-	page,
-	pageSize,
-	onPageChange,
-	emptyText = "No rows to display.",
-	showDiffs = false,
-	columnProfiles,
-	locale = "vi",
-	onColumnQuickAction,
+	columnProfiles = [],
+	diagnostics = [],
+	visibleColumnIds,
+	onlyAnomalousRows = false,
+	locale,
+	reducedMotion = false,
+	maxHeight = 320,
+	onQuickFixColumn,
 }: DataGridProps) {
-	const [openMenuColId, setOpenMenuColId] = useState<string | null>(null);
-	const [showColumns, setShowColumns] = useState(false);
-	const [columnSearch, setColumnSearch] = useState("");
-	const [menuPosition, setMenuPosition] = useState({ top: 0, left: 0 });
-	const menuTrigger = useRef<HTMLButtonElement | null>(null);
-	const [hiddenColumns, setHiddenColumns] = useState<string[]>([]);
-	const [activeCell, setActiveCell] = useState<string | null>(null);
-	const [inspectedCell, setInspectedCell] = useState<{
-		label: string;
-		value: string;
+	const scrollParentRef = useRef<HTMLDivElement | null>(null);
+	const [activePopover, setActivePopover] = useState<{
+		key: string;
+		rid: number;
+		colLabel: string;
+		columnId: string;
+		info: CellAnomalyInfo;
 	} | null>(null);
-	const dialogRef = useRef<HTMLDialogElement>(null);
-	const visibleColumns = columns.filter(
-		(column) => !hiddenColumns.includes(column.columnId),
-	);
-	const matchingColumns = columns.filter((col) =>
-		col.displayLabel.toLowerCase().includes(columnSearch.trim().toLowerCase()),
-	);
-	const canRestoreActive = rows.some((entry) =>
-		visibleColumns.some(
-			(column) => `${entry.rid}:${column.columnId}` === activeCell,
-		),
-	);
 
-	useEffect(() => {
-		if (inspectedCell && !dialogRef.current?.open)
-			dialogRef.current?.showModal();
-	}, [inspectedCell]);
-	const totalPages = Math.max(1, Math.ceil(totalRows / pageSize));
-	const startRow = totalRows === 0 ? 0 : page * pageSize + 1;
-	const endRow = Math.min(totalRows, (page + 1) * pageSize);
-
-	const profileByColId = useMemo(
-		() => new Map((columnProfiles ?? []).map((p) => [p.columnId, p])),
+	const profileByCol = useMemo(
+		() => new Map(columnProfiles.map((p) => [p.columnId, p])),
 		[columnProfiles],
 	);
 
-	return (
-		<div className="flex flex-col gap-2">
-			{columns.length > 1 && (
-				<div className="text-xs">
-					<button
-						type="button"
-						className="df-btn-secondary rounded-md px-2 py-1"
-						aria-expanded={showColumns}
-						onClick={() => setShowColumns(!showColumns)}
-					>
-						{locale === "vi" ? "Cột hiển thị" : "Columns"}
-					</button>
-					{showColumns && (
-						<div className="flex flex-wrap gap-2 py-2">
-							<input
-								type="search"
-								className="rounded border px-2 py-1"
-								value={columnSearch}
-								onChange={(event) => setColumnSearch(event.target.value)}
-								placeholder={locale === "vi" ? "Tìm cột" : "Search columns"}
-								aria-label={locale === "vi" ? "Tìm cột" : "Search columns"}
-							/>
-							{matchingColumns.length === 0 && (
-								<span role="status">
-									{locale === "vi"
-										? "Không tìm thấy cột"
-										: "No matching columns"}
-								</span>
-							)}
-							{matchingColumns.map((column) => (
-								<label
-									key={column.columnId}
-									className="inline-flex items-center gap-1"
-								>
-									<input
-										type="checkbox"
-										checked={!hiddenColumns.includes(column.columnId)}
-										disabled={
-											visibleColumns.length === 1 &&
-											visibleColumns[0]?.columnId === column.columnId
-										}
-										onChange={(event) =>
-											setHiddenColumns((hidden) =>
-												event.target.checked
-													? hidden.filter((id) => id !== column.columnId)
-													: [...hidden, column.columnId],
-											)
-										}
-									/>
-									{column.displayLabel}
-								</label>
-							))}
-						</div>
-					)}
+	const diagByCol = useMemo(() => {
+		const map = new Map<string, DiagnosticRecord[]>();
+		for (const d of diagnostics) {
+			if (!d.columnId) continue;
+			const list = map.get(d.columnId) ?? [];
+			list.push(d);
+			map.set(d.columnId, list);
+		}
+		return map;
+	}, [diagnostics]);
+
+	const activeCols = useMemo(() => {
+		if (!visibleColumnIds) return [...columns];
+		const allowed = new Set(visibleColumnIds);
+		return columns.filter((c) => allowed.has(c.columnId));
+	}, [columns, visibleColumnIds]);
+
+	const filteredRows = useMemo(() => {
+		if (!onlyAnomalousRows) return [...rows];
+		return rows.filter((row) =>
+			activeCols.some(
+				(col) =>
+					detectCellAnomaly(
+						col,
+						row.values[col.columnId] ?? "",
+						row,
+						diagByCol,
+					) !== null,
+			),
+		);
+	}, [onlyAnomalousRows, rows, activeCols, diagByCol]);
+
+	const tableColumns = useMemo<LegacyColumnDef<PreviewRowSample>[]>(() => {
+		const ridCol: LegacyColumnDef<PreviewRowSample> = {
+			id: "__rid",
+			header: () => (
+				<div className="flex flex-col gap-1">
+					<span className="font-mono-code text-[11px] font-bold">#</span>
 				</div>
-			)}
-			{inspectedCell && (
-				<dialog
-					ref={dialogRef}
-					onClose={() => setInspectedCell(null)}
-					aria-label={locale === "vi" ? "Chi tiết ô" : "Cell detail"}
-					className="m-auto max-w-[90vw] rounded-lg border p-4"
-					style={{
-						backgroundColor: "var(--bg-surface)",
-						color: "var(--text-primary)",
-					}}
+			),
+			size: 62,
+			cell: ({ row }) => (
+				<span
+					className="font-mono-code text-[11.5px]"
+					style={{ color: "var(--color-text-secondary)" }}
 				>
-					<h3 className="font-semibold">{inspectedCell.label}</h3>
-					<pre className="my-3 max-h-[60vh] overflow-auto whitespace-pre-wrap break-all">
-						{inspectedCell.value}
-					</pre>
-					<button
-						type="button"
-						className="df-btn-secondary p-1"
-						onClick={() =>
-							void navigator.clipboard.writeText(inspectedCell.value)
-						}
-					>
-						{locale === "vi" ? "Sao chép" : "Copy"}
-					</button>
-					<button
-						type="button"
-						className="df-btn-secondary p-1"
-						onClick={() => dialogRef.current?.close()}
-					>
-						{locale === "vi" ? "Đóng" : "Close"}
-					</button>
-				</dialog>
-			)}
+					{row.original.rid}
+				</span>
+			),
+		};
+
+		const dataCols: LegacyColumnDef<PreviewRowSample>[] = activeCols.map(
+			(col) => {
+				const stat = profileByCol.get(col.columnId);
+				const badCount = stat ? stat.missingCount + stat.invalidCount : 0;
+				const invalidPenalty =
+					stat && stat.totalRows > 0
+						? Math.min(100, (badCount / stat.totalRows) * 100)
+						: 0;
+				const healthPct = Math.max(0, Math.round(100 - invalidPenalty));
+				const healthColor =
+					healthPct >= 90
+						? "var(--color-success)"
+						: healthPct >= 70
+							? "var(--color-warning)"
+							: "var(--color-error)";
+
+				return {
+					id: col.columnId,
+					size: 168,
+					header: () => (
+						<div className="flex flex-col gap-1 min-w-0">
+							<div className="flex items-center justify-between gap-1.5 min-w-0">
+								<span className="font-bold text-[12px] truncate">
+									{col.displayLabel}
+								</span>
+								<span
+									className="font-mono-code text-[10px] px-1.5 py-0.2 rounded border shrink-0"
+									style={{
+										background: "var(--color-surface)",
+										color: "var(--color-text-secondary)",
+									}}
+								>
+									{col.inferredType}
+								</span>
+							</div>
+							<div
+								className="w-full h-1.5 rounded-full overflow-hidden"
+								style={{ background: "var(--color-border)" }}
+								title={`${tr(locale, "Sức khỏe cột", "Column health")}: ${healthPct}%`}
+							>
+								<div
+									className="h-full rounded-full transition-all"
+									style={{
+										width: `${healthPct}%`,
+										background: healthColor,
+									}}
+								/>
+							</div>
+						</div>
+					),
+					cell: ({ row }) => row.original.values[col.columnId] ?? "",
+				};
+			},
+		);
+
+		return [ridCol, ...dataCols];
+	}, [activeCols, profileByCol, locale]);
+
+	const table = useLegacyTable({
+		data: filteredRows,
+		columns: tableColumns,
+		getCoreRowModel: getCoreRowModel(),
+	});
+
+	const tableRows = table.getRowModel().rows;
+	const rowVirtualizer = useVirtualizer({
+		count: tableRows.length,
+		getScrollElement: () => scrollParentRef.current,
+		estimateSize: () => 36,
+		overscan: 6,
+	});
+
+	const virtualItems = rowVirtualizer.getVirtualItems();
+	const paddingTop = virtualItems.length > 0 ? virtualItems[0]!.start : 0;
+	const paddingBottom =
+		virtualItems.length > 0
+			? rowVirtualizer.getTotalSize() - virtualItems.at(-1)!.end
+			: 0;
+
+	let animatedGhostQuota = MAX_VIEWPORT_ANIMATED_GHOSTS;
+
+	return (
+		<div className="relative flex flex-col w-full h-full min-h-0">
 			<div
-				className="overflow-auto max-h-[380px] rounded-lg border"
+				ref={scrollParentRef}
+				className="w-full flex-1 min-h-0 overflow-auto rounded-xl border"
 				style={{
-					borderColor: "var(--border-subtle)",
-					backgroundColor: "var(--bg-surface)",
+					maxHeight,
+					background: "var(--color-surface)",
 				}}
+				data-testid="virtual-data-grid"
 			>
 				<table
-					role="grid"
-					aria-rowcount={totalRows + 1}
-					className="w-full text-xs border-collapse"
+					className="w-full border-collapse text-left"
+					aria-rowcount={filteredRows.length}
 				>
 					<thead
-						className="sticky top-0 z-10"
-						style={{ backgroundColor: "var(--bg-muted)" }}
+						className="sticky top-0 z-10 border-b"
+						style={{ background: "var(--color-card)" }}
 					>
-						<tr>
-							<th
-								className="sticky left-0 z-10 px-2.5 py-2 text-left font-semibold border-b whitespace-nowrap align-top"
-								style={{
-									borderColor: "var(--border-subtle)",
-									backgroundColor: "var(--bg-muted)",
-									color: "var(--text-secondary)",
-								}}
-							>
-								#rid / Loc
-							</th>
-							{visibleColumns.map((col) => {
-								const prof = profileByColId.get(col.columnId);
-								const total = prof?.totalRows ?? 0;
-								const missingPct =
-									total > 0 && prof ? (prof.missingCount / total) * 100 : 0;
-								const invalidPct =
-									total > 0 && prof ? (prof.invalidCount / total) * 100 : 0;
-								const validPct = Math.max(0, 100 - missingPct - invalidPct);
-
-								return (
+						{table.getHeaderGroups().map((hg) => (
+							<tr key={hg.id}>
+								{hg.headers.map((header) => (
 									<th
-										key={col.columnId}
-										className="px-2.5 py-2 text-left font-semibold border-b whitespace-nowrap align-top relative"
-										style={{ borderColor: "var(--border-subtle)" }}
+										key={header.id}
+										className="px-2.5 py-2 border-r align-top"
+										style={{ minWidth: header.getSize() }}
 									>
-										<div className="flex items-center justify-between gap-1.5">
-											<div className="flex items-center gap-1.5 min-w-0">
-												<span>{col.displayLabel}</span>
-												<span
-													className="text-[10px] font-mono px-1.5 py-0.5 rounded"
-													style={{
-														backgroundColor: "var(--accent-soft)",
-														color: "var(--accent-primary)",
-													}}
-												>
-													{col.inferredType}
-												</span>
-												{col.hasLeadingZeroEvidence && (
-													<span title="Leading-zero text ID preserved">
-														<Lock
-															className="w-3 h-3"
-															style={{ color: "var(--status-ok)" }}
-														/>
-													</span>
+										{header.isPlaceholder
+											? null
+											: flexRender(
+													header.column.columnDef.header,
+													header.getContext(),
 												)}
-											</div>
-
-											{onColumnQuickAction && (
-												<button
-													type="button"
-													data-testid={`col-menu-btn-${col.columnId}`}
-													aria-expanded={openMenuColId === col.columnId}
-													onKeyDown={(event) => {
-														if (
-															event.key === "Escape" &&
-															openMenuColId === col.columnId
-														) {
-															event.stopPropagation();
-															setOpenMenuColId(null);
-														}
-													}}
-													aria-label={`Quick actions for ${col.displayLabel}`}
-													className="p-0.5 rounded hover:opacity-80 cursor-pointer"
-													style={{ color: "var(--text-muted)" }}
-													onClick={(event) => {
-														const rect =
-															event.currentTarget.getBoundingClientRect();
-														menuTrigger.current = event.currentTarget;
-														setMenuPosition({
-															top: Math.min(
-																rect.bottom + 4,
-																Math.max(4, window.innerHeight - 230),
-															),
-															left: Math.max(
-																4,
-																Math.min(
-																	rect.right - 192,
-																	window.innerWidth - 196,
-																),
-															),
-														});
-														setOpenMenuColId(
-															openMenuColId === col.columnId
-																? null
-																: col.columnId,
-														);
-													}}
-												>
-													<MoreVertical className="w-3.5 h-3.5" />
-												</button>
-											)}
-										</div>
-
-										{/* Dataiku-Style 3-Color Column Health Micro-Bar (Valid / Invalid / Missing) */}
-										{prof && total > 0 && (
-											<div
-												data-testid={`col-health-bar-${col.columnId}`}
-												className="mt-1.5 h-1.5 w-full rounded-full overflow-hidden flex"
-												style={{ backgroundColor: "var(--border-subtle)" }}
-												title={`Valid: ${validPct.toFixed(1)}% · Invalid: ${invalidPct.toFixed(1)}% · Missing: ${missingPct.toFixed(1)}% (${prof.distinctCount} distinct)`}
-											>
-												{validPct > 0 && (
-													<div
-														style={{
-															width: `${validPct}%`,
-															backgroundColor: "var(--status-ok)",
-														}}
-													/>
-												)}
-												{invalidPct > 0 && (
-													<div
-														style={{
-															width: `${invalidPct}%`,
-															backgroundColor: "var(--status-err)",
-														}}
-													/>
-												)}
-												{missingPct > 0 && (
-													<div
-														style={{
-															width: `${missingPct}%`,
-															backgroundColor: "var(--text-muted)",
-															opacity: 0.45,
-														}}
-													/>
-												)}
-											</div>
-										)}
-
-										{/* Contextual Column Quick Action Menu */}
-										{openMenuColId === col.columnId &&
-											onColumnQuickAction &&
-											createPortal(
-												<fieldset
-													data-testid={`col-menu-popover-${col.columnId}`}
-													aria-label={
-														locale === "vi" ? "Thao tác cột" : "Column actions"
-													}
-													onKeyDown={(event) => {
-														if (event.key !== "Escape") return;
-														event.stopPropagation();
-														setOpenMenuColId(null);
-														menuTrigger.current?.focus();
-													}}
-													className="fixed z-[60] w-48 max-h-[calc(100vh-8px)] overflow-auto rounded-lg border p-1 flex flex-col gap-0.5 shadow-[var(--shadow-md)]"
-													style={{
-														...menuPosition,
-														maxHeight: `calc(100dvh - ${menuPosition.top + 4}px)`,
-														backgroundColor: "var(--bg-surface)",
-														borderColor: "var(--border-strong)",
-													}}
-												>
-													{COLUMN_ACTIONS.map((item) => (
-														<button
-															key={item.action}
-															type="button"
-															data-testid={`col-action-${col.columnId}-${item.action}`}
-															className="w-full text-left px-2.5 py-1.5 rounded-md text-[11px] font-medium cursor-pointer hover:opacity-90"
-															style={{
-																backgroundColor: "transparent",
-																color: "var(--text-primary)",
-															}}
-															onMouseEnter={(e) => {
-																e.currentTarget.style.backgroundColor =
-																	"var(--bg-subtle-hover)";
-															}}
-															onMouseLeave={(e) => {
-																e.currentTarget.style.backgroundColor =
-																	"transparent";
-															}}
-															onClick={() => {
-																setOpenMenuColId(null);
-																onColumnQuickAction(col.columnId, item.action);
-															}}
-														>
-															{locale === "vi" ? item.vi : item.en}
-														</button>
-													))}
-												</fieldset>,
-												document.body,
-											)}
 									</th>
-								);
-							})}
-						</tr>
+								))}
+							</tr>
+						))}
 					</thead>
+
 					<tbody>
-						{rows.length === 0 ? (
+						{paddingTop > 0 ? (
 							<tr>
 								<td
-									colSpan={visibleColumns.length + 1}
-									className="px-4 py-8 text-center"
-									style={{ color: "var(--text-muted)" }}
-								>
-									{emptyText}
-								</td>
+									colSpan={tableColumns.length}
+									style={{ height: paddingTop, padding: 0 }}
+								/>
 							</tr>
-						) : (
-							rows.map((row, rowIndex) => (
-								<tr
-									key={row.rid}
-									aria-rowindex={startRow + rowIndex + 1}
-									className="df-grid-row border-b transition-colors"
-									style={{ borderColor: "var(--border-subtle)" }}
-								>
-									<th
-										scope="row"
-										className="sticky left-0 z-1 text-left font-normal px-2.5 py-1.5 font-mono whitespace-nowrap"
-										style={{
-											color: "var(--text-muted)",
-											backgroundColor: "var(--bg-surface)",
-										}}
-									>
-										{row.rid}{" "}
-										<span className="opacity-70">
-											({formatLocator(row.locator)})
-										</span>
-									</th>
-									{visibleColumns.map((col) => {
-										const val = row.values[col.columnId] ?? "";
-										const tag = row.tags[col.columnId] ?? "missing";
-										const cellId = `${row.rid}:${col.columnId}`;
-										const tabStop = canRestoreActive
-											? activeCell === cellId
-											: rowIndex === 0 &&
-												col.columnId === visibleColumns[0]?.columnId;
-										const diff = showDiffs
-											? row.diffs?.[col.columnId]
-											: undefined;
+						) : null}
 
-										const cellBg =
-											diff?.kind === "modified"
-												? "var(--diff-mod-bg)"
-												: diff?.kind === "flagged"
-													? "var(--diff-flag-bg)"
-													: diff?.kind === "created"
-														? "var(--diff-new-bg)"
-														: undefined;
+						{virtualItems.map((vItem) => {
+							const r = tableRows[vItem.index];
+							if (!r) return null;
+							return (
+								<tr
+									key={r.id}
+									className="border-b transition-colors hover:bg-[color:var(--color-card)]"
+									style={{ height: 36 }}
+								>
+									{r.getVisibleCells().map((cell) => {
+										if (cell.column.id === "__rid") {
+											return (
+												<td key={cell.id} className="px-2.5 py-1.5 border-r">
+													{flexRender(
+														cell.column.columnDef.cell,
+														cell.getContext(),
+													)}
+												</td>
+											);
+										}
+
+										const colDef = activeCols.find(
+											(c) => c.columnId === cell.column.id,
+										);
+										if (!colDef) return null;
+										const val = r.original.values[colDef.columnId] ?? "";
+										const diff = r.original.diffs?.[colDef.columnId];
+										const anomaly = detectCellAnomaly(
+											colDef,
+											val,
+											r.original,
+											diagByCol,
+										);
+										const cellKey = `${r.original.rid}:${colDef.columnId}`;
+										const canAnimateGhost =
+											anomaly !== null && animatedGhostQuota > 0;
+										if (canAnimateGhost) animatedGhostQuota -= 1;
 
 										return (
 											<td
-												key={col.columnId}
-												role="gridcell"
-												tabIndex={tabStop ? 0 : -1}
-												onFocus={() => setActiveCell(cellId)}
-												onKeyDown={(event) => {
-													if (
-														event.key === "Enter" ||
-														(event.shiftKey && event.key.toLowerCase() === "v")
-													) {
-														event.preventDefault();
-														setInspectedCell({
-															label: col.displayLabel,
-															value: val,
-														});
-														return;
-													}
-													const cell = event.currentTarget;
-													const tr = cell.parentElement;
-													if (!(tr instanceof HTMLTableRowElement)) return;
-													const adjacent =
-														event.key === "ArrowUp"
-															? tr.previousElementSibling
-															: event.key === "ArrowDown"
-																? tr.nextElementSibling
-																: null;
-													const target =
-														adjacent instanceof HTMLTableRowElement
-															? adjacent.cells[cell.cellIndex]
-															: event.key === "ArrowLeft"
-																? tr.cells[cell.cellIndex - 1]
-																: event.key === "ArrowRight"
-																	? tr.cells[cell.cellIndex + 1]
-																	: null;
-													if (target?.getAttribute("role") === "gridcell") {
-														event.preventDefault();
-														target.focus();
-													}
-												}}
-												className="px-2.5 py-1.5 max-w-[240px] truncate tabular-nums"
-												style={{ backgroundColor: cellBg }}
-												title={
-													diff
-														? `${diff.before} → ${diff.after} (${diff.kind})`
-														: val
+												key={cell.id}
+												data-testid={
+													anomaly
+														? `grid-cell-anomaly-${r.original.rid}-${colDef.columnId}`
+														: undefined
 												}
+												data-anomaly-code={anomaly?.code}
+												className={`px-2.5 py-1.5 border-r max-w-[260px] ${
+													anomaly?.severity === "error"
+														? "kn-cell-error-aura"
+														: anomaly?.severity === "warning"
+															? "kn-cell-warn-aura"
+															: ""
+												}`}
 											>
-												{diff ? (
-													<div className="flex items-center gap-1.5">
-														{diff.kind === "modified" && (
-															<>
-																<span className="line-through opacity-60">
-																	{diff.before || "∅"}
-																</span>
-																<span>→</span>
-																<strong style={{ color: "var(--status-ok)" }}>
-																	{diff.after}
-																</strong>
-															</>
-														)}
-														{diff.kind === "flagged" && (
-															<span
-																className="px-1.5 py-0.5 rounded font-medium"
-																style={{
-																	backgroundColor: "var(--status-warn-bg)",
-																	color: "var(--status-warn)",
-																}}
-															>
-																⚠ {diff.after}
-															</span>
-														)}
-														{diff.kind === "created" && (
-															<strong
-																style={{ color: "var(--accent-primary)" }}
-															>
-																{diff.after}
-															</strong>
-														)}
-													</div>
-												) : tag === "missing" ||
-													tag === "null" ||
-													tag === "blank" ? (
+												<div className="flex items-center justify-between gap-1.5 min-w-0">
 													<span
-														className="text-[10px] font-mono px-1.5 py-0.5 rounded"
+														className="truncate font-mono-code text-[12px]"
+														title={val}
 														style={{
-															backgroundColor: "var(--bg-muted)",
-															color: "var(--text-muted)",
+															color:
+																diff?.kind === "modified"
+																	? "var(--color-secondary-ink)"
+																	: "var(--color-text)",
 														}}
 													>
-														{tag.toUpperCase()}
+														{val === "" ? (
+															<span className="opacity-45 italic">null</span>
+														) : (
+															val
+														)}
 													</span>
-												) : tag === "error" ? (
-													<span
-														className="text-[10px] font-mono px-1.5 py-0.5 rounded font-semibold"
-														style={{
-															backgroundColor: "var(--status-err-bg)",
-															color: "var(--status-err)",
-														}}
-													>
-														{val}
-													</span>
-												) : (
-													<span>{val}</span>
-												)}
+
+													{anomaly ? (
+														<button
+															type="button"
+															className="kn-ghost-cell-beacon"
+															data-testid={`ghost-beacon-${r.original.rid}-${colDef.columnId}`}
+															aria-label={`${anomaly.code}: ${
+																locale === "vi"
+																	? anomaly.titleVi
+																	: anomaly.titleEn
+															}`}
+															onClick={() =>
+																setActivePopover({
+																	key: cellKey,
+																	rid: r.original.rid,
+																	colLabel: colDef.displayLabel,
+																	columnId: colDef.columnId,
+																	info: anomaly,
+																})
+															}
+														>
+															{canAnimateGhost ? (
+																<ChibiGhostAvatar
+																	variant="spirit"
+																	size={22}
+																	reducedMotion={reducedMotion}
+																/>
+															) : (
+																<ArcaneIcon name="ghost-tongue" size={18} />
+															)}
+														</button>
+													) : null}
+												</div>
 											</td>
 										);
 									})}
 								</tr>
-							))
-						)}
+							);
+						})}
+
+						{paddingBottom > 0 ? (
+							<tr>
+								<td
+									colSpan={tableColumns.length}
+									style={{ height: paddingBottom, padding: 0 }}
+								/>
+							</tr>
+						) : null}
+
+						{filteredRows.length === 0 ? (
+							<tr>
+								<td
+									colSpan={tableColumns.length}
+									className="p-6 text-center text-[12.5px]"
+									style={{ color: "var(--color-text-secondary)" }}
+								>
+									{tr(
+										locale,
+										"Không có dòng dữ liệu nào phù hợp bộ lọc hiện tại.",
+										"No rows match the active filter.",
+									)}
+								</td>
+							</tr>
+						) : null}
 					</tbody>
 				</table>
 			</div>
 
-			{/* Pagination Bar */}
-			<div
-				className="flex items-center justify-between text-xs"
-				style={{ color: "var(--text-secondary)" }}
-			>
-				<span>
-					{startRow}–{endRow} / {totalRows.toLocaleString()}
-				</span>
-				<div className="flex items-center gap-1.5">
-					<button
-						type="button"
-						disabled={page <= 0}
-						aria-label="Previous page"
-						className="df-btn-secondary px-2 py-1 rounded flex items-center gap-1 cursor-pointer"
-						onClick={() => onPageChange(Math.max(0, page - 1))}
+			{activePopover ? (
+				<div
+					role="dialog"
+					aria-label={
+						locale === "vi"
+							? activePopover.info.titleVi
+							: activePopover.info.titleEn
+					}
+					data-testid="ghost-anomaly-popover"
+					className="absolute right-3 bottom-3 z-30 w-[340px] max-w-[calc(100%-24px)] p-3.5 rounded-xl border shadow-xl flex flex-col gap-2"
+					style={{
+						background: "var(--color-surface)",
+						borderColor: "var(--color-error)",
+						boxShadow: "0 16px 36px -10px var(--color-shadow)",
+					}}
+				>
+					<div className="flex items-start justify-between gap-2">
+						<div className="flex items-center gap-2 min-w-0">
+							<ChibiGhostAvatar
+								variant="spirit"
+								size={30}
+								reducedMotion={reducedMotion}
+							/>
+							<div className="min-w-0">
+								<div className="flex items-center gap-1.5">
+									<span className="kn-pill kn-pill-error font-mono-code">
+										{activePopover.info.code}
+									</span>
+									<span
+										className="text-[11px] font-mono-code"
+										style={{ color: "var(--color-text-secondary)" }}
+									>
+										#{activePopover.rid} · {activePopover.colLabel}
+									</span>
+								</div>
+								<div className="font-bold text-[12.5px] mt-0.5">
+									{locale === "vi"
+										? activePopover.info.titleVi
+										: activePopover.info.titleEn}
+								</div>
+							</div>
+						</div>
+						<button
+							type="button"
+							onClick={() => setActivePopover(null)}
+							className="kn-btn kn-btn-sm"
+							aria-label={tr(locale, "Đóng", "Close")}
+						>
+							✕
+						</button>
+					</div>
+
+					<p
+						className="text-[12px] m-0"
+						style={{ color: "var(--color-text-secondary)" }}
 					>
-						<ChevronLeft className="w-3.5 h-3.5" />
-					</button>
-					<span className="px-2 font-mono">
-						{page + 1} / {totalPages}
-					</span>
-					<button
-						type="button"
-						disabled={page + 1 >= totalPages}
-						aria-label="Next page"
-						className="df-btn-secondary px-2 py-1 rounded flex items-center gap-1 cursor-pointer"
-						onClick={() => onPageChange(Math.min(totalPages - 1, page + 1))}
-					>
-						<ChevronRight className="w-3.5 h-3.5" />
-					</button>
+						{locale === "vi"
+							? activePopover.info.hintVi
+							: activePopover.info.hintEn}
+					</p>
+
+					{activePopover.info.quickFixKind && onQuickFixColumn ? (
+						<div className="flex justify-end pt-1">
+							<button
+								type="button"
+								className="kn-btn kn-btn-mint kn-btn-sm"
+								data-testid="ghost-quick-fix-btn"
+								onClick={() => {
+									onQuickFixColumn(
+										activePopover.columnId,
+										activePopover.info.quickFixKind!,
+									);
+									setActivePopover(null);
+								}}
+							>
+								<ArcaneIcon name="crystal-wand" size={13} />
+								{tr(locale, "Thêm bước sửa nhanh", "Add Quick Fix Step")}
+							</button>
+						</div>
+					) : null}
 				</div>
-			</div>
+			) : null}
 		</div>
 	);
 }
