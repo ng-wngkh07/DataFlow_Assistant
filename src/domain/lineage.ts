@@ -408,16 +408,22 @@ export function describeStepHuman(
 			const src = colLabel(step.sourceColumnId, columns);
 			const dst = step.targetLabel ?? step.targetColumnId;
 			const detail =
-				step.strategy.kind === "split"
-					? `split("${step.strategy.delimiter}")[${step.strategy.index}]`
-					: step.strategy.kind === "prefix"
-						? `prefix(${step.strategy.length})`
-						: `slice(${step.strategy.start}..${step.strategy.end})`;
+				step.strategy.kind === "json_dict_array"
+					? `json_dict_array(key="${step.strategy.key}", mode=${step.strategy.outputMode})`
+					: step.strategy.kind === "split"
+						? `split("${step.strategy.delimiter}")[${step.strategy.index}]`
+						: step.strategy.kind === "prefix"
+							? `prefix(${step.strategy.length})`
+							: `slice(${step.strategy.start}..${step.strategy.end})`;
 			return {
 				title:
-					locale === "vi"
-						? `Tách mã ${src} → ${dst}`
-						: `Extract ${src} → ${dst}`,
+					step.strategy.kind === "json_dict_array"
+						? locale === "vi"
+							? `Tách thể loại/JSON ${src} → ${dst}`
+							: `Extract Dict Array ${src} → ${dst}`
+						: locale === "vi"
+							? `Tách mã ${src} → ${dst}`
+							: `Extract ${src} → ${dst}`,
 				subtitle: detail,
 			};
 		}
@@ -570,11 +576,13 @@ export function describeStepSql(
 			const src = qId(step.sourceColumnId);
 			const dst = qId(step.targetColumnId);
 			const expr =
-				step.strategy.kind === "split"
-					? `split_part(${src}, ${qLit(step.strategy.delimiter)}, ${step.strategy.index + 1})`
-					: step.strategy.kind === "prefix"
-						? `SUBSTRING(${src}, 1, ${step.strategy.length})`
-						: `SUBSTRING(${src}, ${step.strategy.start + 1}, ${Math.max(1, step.strategy.end - step.strategy.start)})`;
+				step.strategy.kind === "json_dict_array"
+					? `-- Safe strict dict-array extract key=${qLit(step.strategy.key)} mode=${step.strategy.outputMode} delimiter=${qLit(step.strategy.delimiter)}\nNULL`
+					: step.strategy.kind === "split"
+						? `split_part(${src}, ${qLit(step.strategy.delimiter)}, ${step.strategy.index + 1})`
+						: step.strategy.kind === "prefix"
+							? `SUBSTRING(${src}, 1, ${step.strategy.length})`
+							: `SUBSTRING(${src}, ${step.strategy.start + 1}, ${Math.max(1, step.strategy.end - step.strategy.start)})`;
 			return `${nameComment}\nALTER TABLE working_table ADD COLUMN ${dst} VARCHAR;\nUPDATE working_table SET ${dst} = ${expr};`;
 		}
 		case "derive_formula_check": {

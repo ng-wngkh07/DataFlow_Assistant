@@ -302,6 +302,16 @@ export const PlanStepSchema = z.discriminatedUnion("op", [
 						index: z.number().int().nonnegative().max(64),
 					})
 					.strict(),
+				z
+					.object({
+						kind: z.literal("json_dict_array"),
+						key: z.string().min(1).max(64).default("name"),
+						outputMode: z
+							.enum(["distinct_list", "primary", "json_array"])
+							.default("distinct_list"),
+						delimiter: z.string().min(1).max(16).default(", "),
+					})
+					.strict(),
 			]),
 		})
 		.strict(),

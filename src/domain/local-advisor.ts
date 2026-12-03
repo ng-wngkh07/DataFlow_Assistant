@@ -11,6 +11,10 @@ import {
 	parseFormulaExpression,
 	splitFormulaClause,
 } from "./formula-parser.ts";
+import {
+	extractDictArrayGenres,
+	looksLikeDictArrayColumn,
+} from "./genres-extract.ts";
 import { describeStepHuman } from "./lineage.ts";
 import type { OutlierSummary } from "./outlier.ts";
 import type {
@@ -153,7 +157,16 @@ function sampleBeforeAfterForStep(
 		for (const r of sampleRows) {
 			const raw = (r.values[step.sourceColumnId] ?? "").trim();
 			if (!raw) continue;
-			if (step.strategy.kind === "split") {
+			if (step.strategy.kind === "json_dict_array") {
+				const extracted = extractDictArrayGenres(raw, {
+					key: step.strategy.key,
+					outputMode: step.strategy.outputMode,
+					delimiter: step.strategy.delimiter,
+				});
+				if (extracted.ok && extracted.value !== null) {
+					return { before: raw, after: extracted.value };
+				}
+			} else if (step.strategy.kind === "split") {
 				const part = raw.split(step.strategy.delimiter)[step.strategy.index];
 				if (part !== undefined) return { before: raw, after: part };
 			} else if (step.strategy.kind === "prefix") {
@@ -367,6 +380,61 @@ export function buildDiagnosticSuggestions(
 			diagnosticFamily: d.family,
 			step,
 		});
+	}
+
+	// Proactive recommendation for JSON/Python dict-array genre columns
+	if (sampleRows.length > 0) {
+		for (const col of columns) {
+			if (col.derivedFromStepId) continue;
+			if (col.inferredType !== "text" && col.inferredRole !== "category") {
+				continue;
+			}
+			const colSamples = sampleRows
+				.map((r) => r.values[col.columnId] ?? "")
+				.filter((v) => v.trim().length > 0);
+			if (!looksLikeDictArrayColumn(colSamples)) continue;
+
+			const targetLabel = `${col.displayLabel}_extracted`.slice(0, 128);
+			const targetColumnId = allocateDerivedColumnId(
+				targetLabel,
+				columns,
+				undefined,
+				undefined,
+				"d_genres",
+			);
+			const step: PlanStep = {
+				id: `sugg_genres_${seq++}`,
+				enabled: true,
+				op: "extract_code_pattern",
+				sourceColumnId: col.columnId,
+				targetColumnId,
+				targetLabel,
+				strategy: {
+					kind: "json_dict_array",
+					key: "name",
+					outputMode: "distinct_list",
+					delimiter: ", ",
+				},
+			};
+			const humanVi = describeStepHuman(step, columns, "vi");
+			const humanEn = describeStepHuman(step, columns, "en");
+			const example = sampleBeforeAfterForStep(step, sampleRows);
+			out.push({
+				id: `sugg-proactive-genres-${col.columnId}`,
+				source: "proactive",
+				confidence: "high",
+				titleVi: humanVi.title,
+				titleEn: humanEn.title,
+				whyVi: `Cột "${col.displayLabel}" chứa mảng từ điển JSON/Python — tách thể loại duy nhất mỗi phim vào cột mới để giữ nguyên dòng & không nhân bản doanh thu.`,
+				whyEn: `Column "${col.displayLabel}" contains JSON/Python dict arrays — extract distinct genres per film into a derived column while keeping film grain intact (no revenue duplication).`,
+				impactVi: humanVi.subtitle,
+				impactEn: humanEn.subtitle,
+				targetColumnLabels: [col.displayLabel],
+				exampleBefore: example.before,
+				exampleAfter: example.after,
+				step,
+			});
+		}
 	}
 
 	return out;
@@ -1028,7 +1096,8 @@ export function parseNaturalIntentRich(
 				sourceLabel: st.targetLabel ?? st.targetColumnId,
 				displayLabel: st.targetLabel ?? st.targetColumnId,
 				inferredType: "text",
-				inferredRole: "text",
+				inferredRole:
+					st.strategy.kind === "json_dict_array" ? "category" : "text",
 				hasLeadingZeroEvidence: false,
 				derivedFromStepId: st.id,
 			});
@@ -1074,7 +1143,8 @@ export function parseNaturalIntentRich(
 				sourceLabel: step.targetLabel ?? step.targetColumnId,
 				displayLabel: step.targetLabel ?? step.targetColumnId,
 				inferredType: "text",
-				inferredRole: "text",
+				inferredRole:
+					step.strategy.kind === "json_dict_array" ? "category" : "text",
 				hasLeadingZeroEvidence: false,
 				derivedFromStepId: step.id,
 			});
@@ -2018,16 +2088,31 @@ export function parseNaturalIntentRich(
 			}
 		}
 
-		// 9. Extract code pattern (split / prefix / slice)
+		// 9. Extract code pattern or JSON/Python dict-array genres
 		if (
-			/(tach ma|tach cot|extract|prefix|ky tu dau|cat chuoi|slice|split)/.test(
+			/(tach ma|tach cot|tach the loai|the loai|genre|dict|json|tu dien|mang json|extract|prefix|ky tu dau|cat chuoi|slice|split)/.test(
 				folded,
 			)
 		) {
+			const isDictGenreIntent =
+				/(the loai|genre|dict|json|tu dien|mang json|extract_genres)/.test(
+					folded,
+				);
 			const mentions = findClauseColumnMentions(clause, virtualColumns);
 			const topScore = mentions[0]?.score ?? 0;
 			const tied = mentions.filter((m) => topScore - m.score <= 5);
 			let srcCol: ColumnDescriptor | undefined;
+
+			const dictCols =
+				sampleRows.length > 0
+					? virtualColumns.filter((c) => {
+							if (c.derivedFromStepId) return false;
+							const colSamples = sampleRows
+								.map((r) => r.values[c.columnId] ?? "")
+								.filter((v) => v.trim().length > 0);
+							return looksLikeDictArrayColumn(colSamples);
+						})
+					: [];
 
 			if (tied.length === 1 && tied[0]) {
 				srcCol = tied[0].column;
@@ -2035,8 +2120,8 @@ export function parseNaturalIntentRich(
 				disambiguations.push({
 					clause,
 					ambiguityType: "ambiguous_column",
-					messageVi: "Nhiều cột mã phù hợp để tách — vui lòng chọn cột.",
-					messageEn: "Multiple columns matched for code extraction.",
+					messageVi: "Nhiều cột phù hợp để tách — vui lòng chọn cột nguồn.",
+					messageEn: "Multiple columns matched for pattern extraction.",
 					candidates: tied.map((m) => ({
 						columnId: m.column.columnId,
 						displayLabel: m.column.displayLabel,
@@ -2044,6 +2129,33 @@ export function parseNaturalIntentRich(
 					})),
 				});
 				continue;
+			} else if (isDictGenreIntent) {
+				if (dictCols.length === 1) {
+					srcCol = dictCols[0];
+				} else {
+					const fallbackPool =
+						dictCols.length > 0
+							? dictCols
+							: virtualColumns.filter(
+									(c) =>
+										c.inferredType === "text" || c.inferredRole === "category",
+								);
+					disambiguations.push({
+						clause,
+						ambiguityType:
+							fallbackPool.length > 1
+								? "ambiguous_column"
+								: "unresolved_column",
+						messageVi:
+							"Chưa rõ cột JSON/thể loại cần tách — vui lòng chọn cột.",
+						messageEn:
+							"Please select the source dict-array/genres column to extract.",
+						candidates: toAllColumnCandidates(
+							fallbackPool.length > 0 ? fallbackPool : virtualColumns,
+						),
+					});
+					continue;
+				}
 			} else {
 				const idCols = virtualColumns.filter((c) => c.inferredRole === "id");
 				if (idCols.length === 1) {
@@ -2064,6 +2176,9 @@ export function parseNaturalIntentRich(
 			}
 
 			if (srcCol) {
+				const srcLooksLikeDict =
+					isDictGenreIntent ||
+					dictCols.some((c) => c.columnId === srcCol?.columnId);
 				const prefixM =
 					/(\d+)\s*(?:ky tu dau|char|prefix)/.exec(folded) ??
 					/prefix\s*(\d+)/.exec(folded);
@@ -2075,31 +2190,49 @@ export function parseNaturalIntentRich(
 						clause,
 					);
 				const idxM = /(?:phan|index|vi tri)\s*(\d+)/.exec(folded);
+				const keyM = /(?:key|truong)\s*["']?([a-zA-Z0-9_]{1,32})["']?/i.exec(
+					clause,
+				);
 
 				const strategy: Extract<
 					PlanStep,
 					{ op: "extract_code_pattern" }
-				>["strategy"] = prefixM
-					? { kind: "prefix", length: Math.max(1, Number(prefixM[1])) }
-					: sliceM
-						? {
-								kind: "slice",
-								start: Math.max(0, Number(sliceM[1])),
-								end: Math.max(1, Number(sliceM[2])),
-							}
-						: {
-								kind: "split",
-								delimiter: delimM?.[1] ?? "-",
-								index: idxM ? Math.max(0, Number(idxM[1]) - 1) : 0,
-							};
+				>["strategy"] = srcLooksLikeDict
+					? {
+							kind: "json_dict_array",
+							key: keyM?.[1] ?? "name",
+							outputMode: /(chinh|primary|dau tien)/.test(folded)
+								? "primary"
+								: /(json_array|mang json)/.test(folded)
+									? "json_array"
+									: "distinct_list",
+							delimiter: delimM?.[1] ?? ", ",
+						}
+					: prefixM
+						? { kind: "prefix", length: Math.max(1, Number(prefixM[1])) }
+						: sliceM
+							? {
+									kind: "slice",
+									start: Math.max(0, Number(sliceM[1])),
+									end: Math.max(1, Number(sliceM[2])),
+								}
+							: {
+									kind: "split",
+									delimiter: delimM?.[1] ?? "-",
+									index: idxM ? Math.max(0, Number(idxM[1]) - 1) : 0,
+								};
 
-				const targetLabel = `${srcCol.displayLabel}_part`.slice(0, 128);
+				const targetLabel = (
+					strategy.kind === "json_dict_array"
+						? `${srcCol.displayLabel}_extracted`
+						: `${srcCol.displayLabel}_part`
+				).slice(0, 128);
 				const targetColumnId = allocateDerivedColumnId(
 					targetLabel,
 					virtualColumns,
 					options?.existingSteps,
 					reservedColIds,
-					"d_code",
+					strategy.kind === "json_dict_array" ? "d_genres" : "d_code",
 				);
 
 				const step: PlanStep = {

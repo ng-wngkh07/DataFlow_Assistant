@@ -509,6 +509,91 @@ export const CURATED_RECIPE_CATALOG: readonly CuratedRecipeTemplate[] = [
 			return steps;
 		},
 	},
+	{
+		id: "tpl_media_genres_revenue",
+		category: "marketing",
+		nameVi: "Tách Thể loại JSON & Phân tích Doanh thu Phim",
+		nameEn: "Extract Dict-Array Genres & Revenue Prep",
+		descVi:
+			"Tách danh sách thể loại duy nhất trên mỗi phim từ mảng dict JSON/Python, giữ nguyên dòng phim gốc để không nhân bản doanh thu.",
+		descEn:
+			"Safely extract distinct per-film genres from JSON/Python dict arrays into a derived category column without duplicating film revenue rows.",
+		tags: [
+			"genres",
+			"movies",
+			"json",
+			"dict",
+			"the loai",
+			"phim",
+			"extract",
+			"revenue",
+		],
+		stepSummaryVi: [
+			"Tách trường name duy nhất mỗi phim thành cột phân loại mới",
+			"Xóa dòng trùng lặp toàn bảng (giữ dòng đầu)",
+			"Chuẩn hóa khoảng trắng tên/tiêu đề phim",
+		],
+		stepSummaryEn: [
+			"Extract distinct 'name' tokens per film into a derived category column",
+			"Remove exact duplicate rows (keep first)",
+			"Trim whitespace on title/text columns",
+		],
+		buildSteps(columns, policy, seqStart) {
+			const steps: PlanStep[] = [];
+			let seq = seqStart;
+			const genreCol =
+				findCol(columns, (c) =>
+					/genre|the_loai|tag|categor/i.test(c.displayLabel),
+				) ??
+				findCol(columns, (c) => c.inferredType === "text") ??
+				columns[0];
+			const titleCol = findCol(
+				columns,
+				(c) =>
+					c.columnId !== genreCol?.columnId &&
+					(c.inferredType === "text" || c.inferredRole === "text"),
+			);
+
+			if (genreCol) {
+				steps.push({
+					id: `tpl_genre_ext_${seq++}`,
+					enabled: true,
+					op: "extract_code_pattern",
+					sourceColumnId: genreCol.columnId,
+					targetColumnId: `d_genres_${seq}`,
+					targetLabel: `${genreCol.displayLabel}_extracted`,
+					strategy: {
+						kind: "json_dict_array",
+						key: "name",
+						outputMode: "distinct_list",
+						delimiter: ", ",
+					},
+				});
+			}
+			steps.push({
+				id: `tpl_genre_dedup_${seq++}`,
+				enabled: true,
+				op: "deduplicate",
+				mode: "whole_row",
+				keep: "first_source",
+				incompleteKey: "keep",
+			});
+			if (titleCol) {
+				steps.push({
+					id: `tpl_genre_trim_${seq++}`,
+					enabled: true,
+					op: "trim_and_case",
+					columnId: titleCol.columnId,
+					nfc: true,
+					trim: true,
+					collapseSpaces: true,
+					casing: "none",
+					locale: policy.locale,
+				});
+			}
+			return steps;
+		},
+	},
 ];
 
 export function filterCuratedRecipes(

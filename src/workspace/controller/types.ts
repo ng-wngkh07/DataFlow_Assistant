@@ -1,11 +1,14 @@
 import type {
+	ExportChartSpecLocal,
 	Fault,
 	OutlierSummary,
 	PlanStep,
 	PreviewRowSample,
+	PrivacySafeDashboardPayload,
 	PrivacySafePlanPayload,
 	RichIntentParseResult,
 } from "../../domain/index.ts";
+import type { DashboardChartSeries } from "../../views/dashboard/series.ts";
 
 export type StageId = "import" | "plan" | "results" | "export";
 
@@ -20,13 +23,32 @@ export interface NeedsInputPromptState {
 	sheetCandidates?: string[];
 	tableCandidates?: string[];
 	headerCandidates?: number[];
+	nestedArrayOption?: boolean;
 }
 
 export interface PendingAiConsentState {
-	kind: "plan" | "outliers";
+	kind: "plan" | "outliers" | "export_dashboard";
+	endpoint: "/api/plan" | "/api/suggest" | "/api/dashboard";
 	goal: string;
 	includeCategoryColumns: boolean;
-	previewPayload: PrivacySafePlanPayload | Record<string, unknown>;
+	previewPayload:
+		| PrivacySafePlanPayload
+		| PrivacySafeDashboardPayload
+		| Record<string, unknown>;
+	aliasToColumnId: Record<string, string>;
+	payloadDigest: string;
+	byteLength: number;
+	multiValueGenreColumnIds?: string[];
+	fallbackSpecs?: ExportChartSpecLocal[];
+	runId?: string;
+	planDigest?: string;
+	policyDigest?: string;
+	fence: {
+		generation: number;
+		epoch: number;
+		draftSeq: number;
+		revision?: string;
+	};
 }
 
 interface AiGatewaySuggestionItem {
@@ -39,10 +61,31 @@ interface AiGatewaySuggestionItem {
 }
 
 export interface AiGatewayResultState {
+	status: "pending" | "success" | "empty" | "fallback" | "error";
 	origin: "primary" | "fallback" | "local_fallback";
 	proposalId: string;
 	suggestions: AiGatewaySuggestionItem[];
 	clarifications: string[];
+	errorCode?: string;
+	noteVi: string;
+	noteEn: string;
+}
+
+export interface ExportDashboardChartView {
+	spec: ExportChartSpecLocal;
+	series: DashboardChartSeries | null;
+}
+
+export interface ExportDashboardState {
+	status: "idle" | "pending" | "ready" | "empty" | "fallback" | "error";
+	origin: "primary" | "fallback" | "local_fallback" | "manual";
+	proposalId?: string;
+	errorCode?: string;
+	runId: string;
+	planDigest: string;
+	policyDigest: string;
+	multiValueGenreColumnIds: string[];
+	charts: ExportDashboardChartView[];
 	noteVi: string;
 	noteEn: string;
 }

@@ -28,6 +28,7 @@ export interface ActiveJobToken {
 }
 
 export interface StoredVerifiedRun {
+	plan?: Plan;
 	manifest: VerifiedRunManifest;
 	rows: CanonicalRow[];
 	rejectedByStep?: Record<

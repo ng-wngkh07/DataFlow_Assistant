@@ -1,13 +1,17 @@
 import {
+	type AiGoalEnum,
 	BUDGET_LIMITS,
 	type ColumnDescriptor,
 	createFault,
+	type ExportChartSpecLocal,
 	type FinalEnvelope,
 	type OutlierSummary,
 	type Plan,
+	type PlanStep,
 	type PolicySnapshot,
 	type PreviewReport,
 	type PreviewRowSample,
+	type PrivacySafeDashboardPayload,
 	type PrivacySafePlanPayload,
 	type StepEffectSummary,
 	type WorkerCommandOp,
@@ -60,6 +64,18 @@ export interface BuiltAiConsentData {
 	byteLength: number;
 }
 
+export interface BuiltDashboardAiConsentData {
+	payload: PrivacySafeDashboardPayload;
+	aliasToColumnId: Record<string, string>;
+	multiValueGenreColumnIds: string[];
+	payloadDigest: string;
+	byteLength: number;
+	runId: string;
+	planDigest: string;
+	policyDigest: string;
+	fallbackSpecs: ExportChartSpecLocal[];
+}
+
 /**
  * Main-thread Web Worker client managing generation, epoch, revision, stale drop,
  * and 2-second CANCEL watchdog termination per docs/algorithms/error-handling.md (T12, T18, T19).
@@ -72,7 +88,10 @@ export class DataFlowWorkerClient {
 	private draftSeq = 0;
 	private reqSeq = 0;
 	private readonly pending = new Map<string, PendingRequest>();
-	private readonly pendingAux = new Map<string, (data: unknown) => void>();
+	private readonly pendingAux = new Map<
+		string,
+		{ generation: number; epoch: number; resolve: (data: unknown) => void }
+	>();
 
 	constructor() {
 		this.spawnWorker();
@@ -113,6 +132,9 @@ export class DataFlowWorkerClient {
 			});
 		}
 		this.pending.clear();
+		for (const entry of this.pendingAux.values()) {
+			entry.resolve(null);
+		}
 		this.pendingAux.clear();
 
 		const gen = this.generation;
@@ -128,14 +150,29 @@ export class DataFlowWorkerClient {
 				data.type === "RAW_PAGE_RESULT" ||
 				data.type === "VERIFIED_PAGE_RESULT" ||
 				data.type === "BUILD_AI_CONSENT_RESULT" ||
+				data.type === "BUILD_DASHBOARD_AI_CONSENT_RESULT" ||
 				data.type === "PREVIEW_AT_NODE_RESULT" ||
 				data.type === "PREVIEW_NODE_BUNDLE_RESULT"
 			) {
 				const rid = String(data.requestId ?? "");
-				const cb = this.pendingAux.get(rid);
-				if (cb) {
+				const entry = this.pendingAux.get(rid);
+				if (entry) {
 					this.pendingAux.delete(rid);
-					cb(data.data ?? null);
+					const staleGen =
+						typeof data.generation === "number" &&
+						data.generation !== this.generation;
+					const staleEpoch =
+						typeof data.epoch === "number" && data.epoch !== this.epoch;
+					if (
+						staleGen ||
+						staleEpoch ||
+						entry.generation !== this.generation ||
+						entry.epoch !== this.epoch
+					) {
+						entry.resolve(null);
+					} else {
+						entry.resolve(data.data ?? null);
+					}
 				}
 				return;
 			}
@@ -247,9 +284,21 @@ export class DataFlowWorkerClient {
 		if (!this.worker) return Promise.resolve(null);
 		this.reqSeq += 1;
 		const requestId = `aux-${this.generation}-${this.reqSeq}`;
+		const sentGen = this.generation;
+		const sentEpoch = this.epoch;
 		return new Promise((resolve) => {
-			this.pendingAux.set(requestId, (val) => resolve(val as T | null));
-			this.worker?.postMessage({ type, requestId, ...body });
+			this.pendingAux.set(requestId, {
+				generation: sentGen,
+				epoch: sentEpoch,
+				resolve: (val) => resolve(val as T | null),
+			});
+			this.worker?.postMessage({
+				type,
+				requestId,
+				expectedGeneration: sentGen,
+				expectedEpoch: sentEpoch,
+				...body,
+			});
 		});
 	}
 
@@ -279,10 +328,21 @@ export class DataFlowWorkerClient {
 
 	buildAiConsentPayload(params: {
 		language: "vi" | "en";
-		goals: string[];
+		goals: AiGoalEnum[];
 		includeCategoryColumns: string[];
 	}) {
 		return this.sendAux<BuiltAiConsentData>("BUILD_AI_CONSENT", params);
+	}
+
+	buildDashboardAiConsentPayload(params: {
+		language: "vi" | "en";
+		runId: string;
+		planSteps: readonly PlanStep[];
+	}) {
+		return this.sendAux<BuiltDashboardAiConsentData>(
+			"BUILD_DASHBOARD_AI_CONSENT",
+			params,
+		);
 	}
 
 	previewAtNode(plan: Plan, policy: PolicySnapshot, targetStepId: string) {

@@ -22,6 +22,7 @@ import {
 	canonicalJsonStringify,
 	createFault,
 	type DiagnosticRecord,
+	extractDictArrayGenres,
 	type Fault,
 	type FormulaExprAst,
 	type OutlierSummary,
@@ -1798,52 +1799,121 @@ export class DuckDbColumnarSession {
 				}
 				const cid = quoteIdent(step.sourceColumnId);
 				const outCid = quoteIdent(step.targetColumnId);
-				const present = `${cid} IS NOT NULL AND trim(${cid}) <> ''`;
-				let extracted: string;
-				if (step.strategy.kind === "split") {
-					const delim = quoteLiteral(step.strategy.delimiter);
-					const idx = step.strategy.index + 1;
-					const parts = `string_split(${cid}, ${delim})`;
-					extracted = `CASE WHEN len(${parts}) > 1 THEN list_extract(${parts}, ${idx}) END`;
-				} else {
-					const start =
-						step.strategy.kind === "prefix" ? 0 : step.strategy.start;
-					const end =
-						step.strategy.kind === "prefix"
-							? step.strategy.length
-							: step.strategy.end;
-					extracted = `CASE WHEN ${end} > ${start} AND length(${cid}) >= ${end} THEN substring(${cid}, ${start + 1}, ${end - start}) END`;
-				}
-				await rt.conn.query(
-					`UPDATE working_table SET ${outCid} = ${extracted} WHERE ${present};`,
-				);
-				const counters = await rt.conn.query(`
-					SELECT count(${outCid}) AS modified, count(*) FILTER (WHERE ${present} AND ${outCid} IS NULL) AS flagged
-					FROM working_table;
-				`);
-				modifiedCellCount = Number(counters.toArray()[0]?.modified ?? 0);
-				flaggedCellCount = Number(counters.toArray()[0]?.flagged ?? 0);
-				if (flaggedCellCount)
-					warnings.push({
-						id: `step-${step.id}-txt10`,
-						family: "TXT10",
-						reason: "extract_pattern_unmatched",
-						ruleVersion: 1,
-						status: "VIOLATION",
-						severity: "warning",
-						scope: `column:${step.sourceColumnId}`,
-						columnId: step.sourceColumnId,
-						count: flaggedCellCount,
-						...(await sourceRows(
-							rt,
-							`SELECT _rid FROM working_table WHERE ${present} AND ${outCid} IS NULL`,
-						)),
-						messageKey: "diag.txt10.unmatched",
-						safeArgs: {
+				if (step.strategy.kind === "json_dict_array") {
+					let cursor = 0;
+					while (true) {
+						checkCancelled();
+						const batch = await rt.conn.query(
+							`SELECT _rid, ${cid} AS raw FROM working_table WHERE _rid > ${cursor} ORDER BY _rid LIMIT 4096`,
+						);
+						if (!batch.numRows) break;
+						const patchIds: number[] = [];
+						const patchValues: string[] = [];
+						for (const row of batch) {
+							cursor = Number(row._rid);
+							const raw = row.raw;
+							if (raw === null || raw === undefined) continue;
+							const text = String(raw);
+							if (text.trim() === "") continue;
+							const res = extractDictArrayGenres(text, {
+								key: step.strategy.key,
+								outputMode: step.strategy.outputMode,
+								delimiter: step.strategy.delimiter,
+							});
+							if (res.ok) {
+								if (res.value !== null) {
+									patchIds.push(cursor);
+									patchValues.push(quoteLiteral(res.value));
+									modifiedCellCount += 1;
+								}
+							} else {
+								flaggedCellCount += 1;
+								collectRowWarning(
+									warnings,
+									{
+										id: `step-${step.id}-txt10`,
+										family: "TXT10",
+										reason: "extract_pattern_unmatched",
+										ruleVersion: 1,
+										status: "VIOLATION",
+										severity: "warning",
+										scope: `column:${step.sourceColumnId}`,
+										columnId: step.sourceColumnId,
+										rid: cursor,
+										count: 1,
+										messageKey: "diag.txt10.unmatched",
+										safeArgs: { columnId: step.sourceColumnId },
+									},
+									cursor,
+								);
+							}
+						}
+						if (patchIds.length > 0) {
+							await rt.conn.query(`
+								UPDATE working_table SET ${outCid} = patch.value
+								FROM (SELECT unnest([${patchIds.join(",")}]) AS rid, unnest([${patchValues.join(",")}]) AS value) patch
+								WHERE working_table._rid = patch.rid;
+							`);
+						}
+					}
+					const txtWarn = warnings.find(
+						(w) =>
+							w.family === "TXT10" && w.reason === "extract_pattern_unmatched",
+					);
+					if (txtWarn) {
+						txtWarn.safeArgs = {
 							columnId: step.sourceColumnId,
 							count: flaggedCellCount,
-						},
-					});
+						};
+					}
+				} else {
+					const present = `${cid} IS NOT NULL AND trim(${cid}) <> ''`;
+					let extracted: string;
+					if (step.strategy.kind === "split") {
+						const delim = quoteLiteral(step.strategy.delimiter);
+						const idx = step.strategy.index + 1;
+						const parts = `string_split(${cid}, ${delim})`;
+						extracted = `CASE WHEN len(${parts}) > 1 THEN list_extract(${parts}, ${idx}) END`;
+					} else {
+						const start =
+							step.strategy.kind === "prefix" ? 0 : step.strategy.start;
+						const end =
+							step.strategy.kind === "prefix"
+								? step.strategy.length
+								: step.strategy.end;
+						extracted = `CASE WHEN ${end} > ${start} AND length(${cid}) >= ${end} THEN substring(${cid}, ${start + 1}, ${end - start}) END`;
+					}
+					await rt.conn.query(
+						`UPDATE working_table SET ${outCid} = ${extracted} WHERE ${present};`,
+					);
+					const counters = await rt.conn.query(`
+						SELECT count(${outCid}) AS modified, count(*) FILTER (WHERE ${present} AND ${outCid} IS NULL) AS flagged
+						FROM working_table;
+					`);
+					modifiedCellCount = Number(counters.toArray()[0]?.modified ?? 0);
+					flaggedCellCount = Number(counters.toArray()[0]?.flagged ?? 0);
+					if (flaggedCellCount)
+						warnings.push({
+							id: `step-${step.id}-txt10`,
+							family: "TXT10",
+							reason: "extract_pattern_unmatched",
+							ruleVersion: 1,
+							status: "VIOLATION",
+							severity: "warning",
+							scope: `column:${step.sourceColumnId}`,
+							columnId: step.sourceColumnId,
+							count: flaggedCellCount,
+							...(await sourceRows(
+								rt,
+								`SELECT _rid FROM working_table WHERE ${present} AND ${outCid} IS NULL`,
+							)),
+							messageKey: "diag.txt10.unmatched",
+							safeArgs: {
+								columnId: step.sourceColumnId,
+								count: flaggedCellCount,
+							},
+						});
+				}
 				writtenColumns = [step.targetColumnId];
 			} else if (step.op === "aggregate_group") {
 				const grpCols = step.groupColumnIds.map(quoteIdent).join(", ");
@@ -2272,6 +2342,33 @@ export class DuckDbColumnarSession {
 		);
 	}
 
+	/** Fetch only the verified fields used by a chart, including every verified row. */
+	async readVerifiedChartRows(
+		columns: readonly ColumnDescriptor[],
+		expectedRows: number,
+		checkCancelled: () => void,
+	): Promise<CanonicalRow[]> {
+		const rows: CanonicalRow[] = [];
+		let cursor = 0;
+		while (rows.length < expectedRows) {
+			checkCancelled();
+			const batch = await this.readCanonicalRows(
+				"verified_table",
+				4096,
+				columns,
+				cursor,
+			);
+			if (batch.length === 0)
+				throw new Error("Verified chart row count mismatch");
+			rows.push(...batch);
+			cursor = batch[batch.length - 1]!.rid;
+		}
+		if (rows.length !== expectedRows)
+			throw new Error("Verified chart row count mismatch");
+		checkCancelled();
+		return rows;
+	}
+
 	private async readCanonicalRows(
 		table: "raw_table" | "verified_table",
 		limit: number,
@@ -2281,7 +2378,7 @@ export class DuckDbColumnarSession {
 		if (!this.descriptor) return [];
 		const { conn } = await this.ensureRuntime();
 		const res = await conn.query(
-			`SELECT * FROM ${table} WHERE _rid > ${afterRid} ORDER BY _rid LIMIT ${limit};`,
+			`SELECT ${["_rid", ...cols.map((col) => quoteIdent(col.columnId))].join(", ")} FROM ${table} WHERE _rid > ${afterRid} ORDER BY _rid LIMIT ${limit};`,
 		);
 		return res.toArray().map((r) => {
 			const obj = r.toJSON() as Record<string, unknown>;

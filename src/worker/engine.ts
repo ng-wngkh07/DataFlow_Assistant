@@ -18,9 +18,14 @@ import { verifyStageReadback } from "../verifier/verifier.ts";
 import {
 	buildDashboardSeries,
 	type ChartFamily,
+	movieIdColumn,
 	type ViewFilterSpec,
 } from "../views/dashboard/series.ts";
 import { exportVerifiedCsv, rejectedCsvColumns } from "../views/export-csv.ts";
+import {
+	exportGenreRelation,
+	verifiedGenreStep,
+} from "../views/export-genres.ts";
 import { exportVerifiedHtml } from "../views/export-html.ts";
 import { exportVerifiedJson } from "../views/export-json.ts";
 import { exportVerifiedXlsx } from "../views/export-xlsx.ts";
@@ -209,6 +214,7 @@ export function createDataFlowScheduler(options?: {
 				return {
 					kind: "ok",
 					run: {
+						plan,
 						manifest: verified.manifest,
 						rows: verified.rows,
 						rejectedByStep,
@@ -218,6 +224,26 @@ export function createDataFlowScheduler(options?: {
 			},
 
 			async onExport(run, format, options) {
+				if (format === "csv" && typeof options.genreStepId === "string") {
+					const step =
+						run.plan && verifiedGenreStep(run.plan, options.genreStepId);
+					if (
+						!step ||
+						!run.manifest.columns.some((c) => c.columnId === step.source)
+					)
+						return {
+							kind: "error",
+							fault: createFault({
+								code: "EXPORT_FAILED",
+								phase: "EXPORT",
+								reason: "genre_source_unavailable",
+							}),
+						};
+					return {
+						kind: "ok",
+						data: exportGenreRelation(run.rows, step.source, step.key),
+					};
+				}
 				if (format === "csv" && typeof options.rejectedStepId === "string") {
 					const rejected = run.rejectedByStep?.[options.rejectedStepId];
 					const expected = run.manifest.stepEffects.find(
@@ -258,7 +284,38 @@ export function createDataFlowScheduler(options?: {
 					if (!res.ok) return { kind: "error", fault: res.fault };
 					return { kind: "ok", data: { ...res.artifact } };
 				}
-				const res = exportVerifiedHtml(run.manifest, run.rows);
+				const rawChartSpecs = Array.isArray(options.charts)
+					? (options.charts as {
+							title: string;
+							reasonCode?: string;
+							origin?: "primary" | "fallback" | "local_fallback" | "manual";
+							family: ChartFamily;
+							xColumnId: string;
+							yColumnId?: string;
+							seriesColumnId?: string;
+							aggregation?: "sum" | "mean" | "count";
+							genreAttribution?: "none" | "equal_split" | "primary";
+							genreDelimiter?: string;
+							topN?: number;
+						}[])
+					: [];
+				const charts = rawChartSpecs.map((spec) => ({
+					title: spec.title,
+					reasonCode: spec.reasonCode,
+					origin: spec.origin,
+					series: buildDashboardSeries(run.rows, {
+						movieIdColumnId: movieIdColumn(run.manifest.columns),
+						family: spec.family,
+						xColumnId: spec.xColumnId,
+						yColumnId: spec.yColumnId,
+						seriesColumnId: spec.seriesColumnId,
+						aggregation: spec.aggregation,
+						genreAttribution: spec.genreAttribution,
+						genreDelimiter: spec.genreDelimiter,
+						topN: spec.topN,
+					}),
+				}));
+				const res = exportVerifiedHtml(run.manifest, run.rows, { charts });
 				return { kind: "ok", data: { ...res.artifact } };
 			},
 
@@ -267,6 +324,7 @@ export function createDataFlowScheduler(options?: {
 				const rows = run ? run.rows : (snapshot?.rows ?? []);
 				if (kind === "chart") {
 					const series = buildDashboardSeries(rows, {
+						movieIdColumnId: movieIdColumn(run?.manifest.columns ?? []),
 						family: payload.family as ChartFamily,
 						xColumnId: String(payload.xColumnId ?? "c1"),
 						yColumnId:
@@ -279,6 +337,15 @@ export function createDataFlowScheduler(options?: {
 								: undefined,
 						aggregation:
 							(payload.aggregation as "sum" | "mean" | "count") ?? "sum",
+						genreAttribution:
+							payload.genreAttribution === "equal_split" ||
+							payload.genreAttribution === "primary"
+								? payload.genreAttribution
+								: "none",
+						genreDelimiter:
+							typeof payload.genreDelimiter === "string"
+								? payload.genreDelimiter
+								: undefined,
 						topN: typeof payload.topN === "number" ? payload.topN : undefined,
 						viewFilter: payload.viewFilter as ViewFilterSpec | undefined,
 					});

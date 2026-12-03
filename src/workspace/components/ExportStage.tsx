@@ -4,6 +4,7 @@ import type { WorkspaceController } from "../controller/useDataFlowWorkspace.ts"
 import { tr } from "../i18n.ts";
 import { ArcaneIcon } from "../vfx/ArcaneIcon.tsx";
 import { ChibiGhostAvatar } from "../vfx/ChibiGhostAvatar.tsx";
+import { ExportDashboardPanel } from "./ExportDashboardPanel.tsx";
 import { LocalHistory } from "./LocalHistory.tsx";
 
 export interface ExportStageProps {
@@ -275,6 +276,29 @@ export function ExportStage({ ws }: ExportStageProps) {
 					</div>
 				</section>
 			) : null}
+
+			{ws.plan.steps
+				.filter(
+					(s) =>
+						s.enabled &&
+						s.op === "extract_code_pattern" &&
+						s.strategy.kind === "json_dict_array" &&
+						manifest.columns.some((c) => c.derivedFromStepId === s.id) &&
+						manifest.columns.some((c) => c.columnId === s.sourceColumnId),
+				)
+				.map((s) => (
+					<button
+						key={s.id}
+						type="button"
+						className="kn-btn"
+						data-testid={`export-genres-${s.id}`}
+						onClick={() => void ws.exportVerified("csv", undefined, s.id)}
+					>
+						{tr(ws.locale, "Xuất bảng thể loại", "Export genre rows")} · {s.id}{" "}
+						(.csv)
+					</button>
+				))}
+			<ExportDashboardPanel ws={ws} manifest={manifest} />
 
 			{rejectedSteps.length > 0 ? (
 				<section className="kn-surface p-4 flex flex-col gap-2.5">

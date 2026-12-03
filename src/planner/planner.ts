@@ -265,6 +265,20 @@ export function validateAndNormalizePlan(
 					}),
 				};
 			}
+			if (
+				step.strategy.kind === "json_dict_array" &&
+				step.strategy.key.trim().length === 0
+			) {
+				return {
+					ok: false,
+					fault: createFault({
+						code: "INVALID_PLAN",
+						reason: "invalid_extract_key",
+						phase: "PLAN",
+						stepId: step.id,
+					}),
+				};
+			}
 			createdCols.add(step.targetColumnId);
 			writtenCols.add(step.targetColumnId);
 		} else if (step.op === "aggregate_group") {

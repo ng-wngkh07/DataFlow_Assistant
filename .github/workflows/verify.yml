@@ -37,6 +37,7 @@ jobs:
             config/serve.mjs
             config/edge-api.mjs
             config/gemini.mjs
+            config/groq.mjs
             src/domain/
             src/edge/
             package.json

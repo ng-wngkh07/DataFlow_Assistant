@@ -30,3 +30,11 @@ Từ run đã kiểm chứng, tạo báo cáo độc lập bằng template cố 
 
 - Gắn manifest, scope, thời điểm tạo, policy và số đo audit. Dùng JSON serializer với ký tự đặc biệt được escape đúng ngữ cảnh nhúng. Khởi tạo widget từ payload bằng text node và tài nguyên gói sẵn. Ghi cảnh báo khi dữ liệu chi tiết đã giới hạn; báo cáo không thay thế CSV/XLSX toàn dữ liệu.
 - Chốt atomic theo khả năng sink. Tạo Blob/URL sau finish và kiểm artifact theo manifest; writer hỗ trợ stream chỉ báo tải xong khi commit/close thành công. Nếu không hủy được sink dở, báo đường dẫn hiển thị được và trạng thái partial. Test T09/T14/T22 kiểm bằng reader độc lập.
+
+## Dashboard khi xuất
+
+Sau khi có verified run, người dùng có thể chọn đề xuất API hoặc tạo biểu đồ ngoại tuyến. HTML nhúng biểu đồ và số liệu tổng hợp. Với equal_split, mỗi dòng đóng góp một lượt vào từng thể loại riêng biệt và chia đều giá trị cộng giữa các thể loại trong dòng. Dòng thiếu thể loại bị loại khỏi phép nhóm đó. Tổng lượt theo thể loại có thể lớn hơn số dòng phim.
+
+Bảng CSV thể loại tùy chọn chứa source_rid, element_index (đếm từ 0) và genre lấy từ cột nguồn của lần chạy verified. Mỗi phần tử có giá trị chuỗi hợp lệ giữ vị trí riêng, kể cả phần tử trùng tên. Bảng này dùng để truy vết và không lặp lại doanh thu.
+
+Khi đếm phim theo thể loại, mỗi movie_id hoặc film_id có giá trị chỉ được tính một lần trong từng nhóm. Dòng thiếu mã phim được đếm theo dòng.

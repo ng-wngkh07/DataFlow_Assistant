@@ -173,7 +173,7 @@ export function allocateDerivedColumnId(
 	existingColumns: readonly ColumnDescriptor[],
 	existingSteps: readonly PlanStep[] = [],
 	extraReservedIds?: ReadonlySet<string>,
-	prefix: "d_calc" | "d_code" = "d_calc",
+	prefix: "d_calc" | "d_code" | "d_genres" = "d_calc",
 ): string {
 	const used = new Set<string>();
 	for (const c of existingColumns) {

@@ -75,3 +75,7 @@ Mẫu danh mục tùy chọn dùng token đại diện trong danh mục công kh
 ### Lịch sử tệp đã xuất trên thiết bị
 
 Khi người dùng mở tài khoản cục bộ, mỗi lần xuất CSV hoặc XLSX đã kiểm chứng lưu một bản có thể tải lại trong cùng trình duyệt và origin. Tên nguồn, tên tệp kết quả, thời điểm và nội dung được mã hóa trước khi ghi IndexedDB. Tài khoản có salt riêng và khóa phiên dẫn xuất từ mật khẩu bằng PBKDF2-SHA-256, 600.000 vòng. AES-GCM dùng IV ngẫu nhiên và xác thực loại bản ghi cùng định danh. Khóa chỉ nằm trong bộ nhớ. Khóa phiên đóng không gian dữ liệu đang mở. Người dùng ở chế độ khách vẫn có thể xử lý và tải tệp. Xóa dữ liệu trang, đổi trình duyệt hoặc quên mật khẩu ảnh hưởng khả năng tìm lại tệp. Tệp đã được người dùng tải ra thư mục Downloads chịu quyền truy cập của hệ điều hành.
+
+## Làm sạch thể loại và tạo dashboard khi xuất
+
+Bước extract_code_pattern với chiến lược json_dict_array đọc trường name và sinh cột dẫn xuất. Mỗi dòng phim giữ nguyên cột nguồn và doanh thu. Người dùng duyệt yêu cầu AI trước khi gửi. Tại bước xuất, đề xuất biểu đồ gắn với lần chạy đã kiểm chứng. Worker tính các chuỗi số liệu trong máy và đưa biểu đồ vào báo cáo HTML mở được ngoại tuyến.

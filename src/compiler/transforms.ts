@@ -11,6 +11,7 @@ import {
 	canonicalCellKey,
 	canonicalCellToNumber,
 	type DiagnosticRecord,
+	extractDictArrayGenres,
 	type FilterPredicate,
 	type FormulaExprAst,
 	interpolateQuantile,
@@ -1109,10 +1110,24 @@ export function executePlanStep(
 			const text = canonicalCellDisplay(src);
 			const codePoints = Array.from(text);
 			let extracted: string | null = null;
+			let isUnmatched = false;
 
-			if (step.strategy.kind === "prefix") {
+			if (step.strategy.kind === "json_dict_array") {
+				const res = extractDictArrayGenres(text, {
+					key: step.strategy.key,
+					outputMode: step.strategy.outputMode,
+					delimiter: step.strategy.delimiter,
+				});
+				if (res.ok) {
+					extracted = res.value;
+				} else {
+					isUnmatched = true;
+				}
+			} else if (step.strategy.kind === "prefix") {
 				if (codePoints.length >= step.strategy.length) {
 					extracted = codePoints.slice(0, step.strategy.length).join("");
+				} else {
+					isUnmatched = true;
 				}
 			} else if (step.strategy.kind === "slice") {
 				if (
@@ -1122,18 +1137,23 @@ export function executePlanStep(
 					extracted = codePoints
 						.slice(step.strategy.start, step.strategy.end)
 						.join("");
+				} else {
+					isUnmatched = true;
 				}
 			} else if (step.strategy.kind === "split") {
 				const parts = text.split(step.strategy.delimiter);
 				if (step.strategy.index < parts.length && parts.length > 1) {
 					extracted = parts[step.strategy.index] ?? null;
+					if (extracted === null) isUnmatched = true;
+				} else {
+					isUnmatched = true;
 				}
 			}
 
 			if (extracted !== null) {
 				row.cells[step.targetColumnId] = { tag: "text", value: extracted };
 				modifiedCellCount += 1;
-			} else {
+			} else if (isUnmatched) {
 				row.cells[step.targetColumnId] = { tag: "null" };
 				flaggedCellCount += 1;
 				warnings.push({
@@ -1152,6 +1172,8 @@ export function executePlanStep(
 					messageKey: "diag.txt10.unmatched",
 					safeArgs: { columnId: step.sourceColumnId, rid: row.rid },
 				});
+			} else {
+				row.cells[step.targetColumnId] = { tag: "null" };
 			}
 		}
 

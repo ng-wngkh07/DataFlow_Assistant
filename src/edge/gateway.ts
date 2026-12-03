@@ -1,143 +1,31 @@
 import { z } from "zod";
 import {
+	type AiDashboardRequest,
+	AiDashboardRequestSchema,
+	AiDashboardResponseSchema,
+	type AiPlanRequest,
+	AiPlanRequestSchema,
 	AiPlanResponseSchema,
 	AiSuggestOutlierResponseSchema,
-	AliasIdSchema,
+	type AiSuggestRequest,
+	AiSuggestRequestSchema,
+	PlanChangeRecommendations,
 } from "../domain/ai-responses.ts";
-import {
-	BusinessOperationSchema,
-	ColumnRoleSchema,
-	canonicalDigestHex,
-	canonicalJsonStringify,
-} from "../domain/index.ts";
+import { canonicalDigestHex, canonicalJsonStringify } from "../domain/index.ts";
 
 export {
+	type AiDashboardRequest,
+	AiDashboardRequestSchema,
+	AiDashboardResponseSchema,
+	AiGoalEnumSchema,
+	type AiPlanRequest,
+	AiPlanRequestSchema,
 	AiPlanResponseSchema,
 	AiSuggestOutlierResponseSchema,
+	type AiSuggestRequest,
+	AiSuggestRequestSchema,
+	PlanChangeRecommendations,
 } from "../domain/ai-responses.ts";
-
-const MetricBandSchema = z.enum([
-	"[0,0]",
-	"(0,0.25]",
-	"(0.25,0.50]",
-	"(0.50,0.75]",
-	"(0.75,0.95)",
-	"[0.95,1)",
-	"[1,1]",
-]);
-
-const SampleSizeBandSchema = z.enum(["<20", "20-99", "100-999", ">=1000"]);
-
-const DistributionShapeSchema = z.enum([
-	"constant",
-	"skewed_low",
-	"skewed_high",
-	"balanced",
-	"unknown",
-]);
-
-export const AiGoalEnumSchema = z.enum([
-	"clean_duplicates",
-	"handle_missing",
-	"normalize_dates",
-	"normalize_currency",
-	"trim_text",
-	"filter_outliers",
-	"revenue_analysis",
-	"fraud_check",
-	"general_cleaning",
-]);
-
-export const AiPlanRequestSchema = z
-	.object({
-		version: z.literal(1),
-		language: z.enum(["vi", "en"]),
-		goals: z.array(AiGoalEnumSchema).min(1).max(8),
-		columns: z
-			.array(
-				z
-					.object({
-						id: AliasIdSchema,
-						role: ColumnRoleSchema,
-						type: z.string().min(1).max(32),
-						missingBand: MetricBandSchema,
-						categorySample: z
-							.object({
-								catalogId: z.string().min(1).max(64),
-								tokens: z.array(z.string().min(1).max(64)).max(25),
-								coverageBand: MetricBandSchema,
-							})
-							.strict()
-							.optional(),
-					})
-					.strict(),
-			)
-			.min(1)
-			.max(40),
-		bindings: z.record(z.string(), AliasIdSchema),
-	})
-	.strict();
-
-export type AiPlanRequest = z.infer<typeof AiPlanRequestSchema>;
-
-export const AiSuggestRequestSchema = z.discriminatedUnion("branch", [
-	z
-		.object({
-			version: z.literal(1),
-			language: z.enum(["vi", "en"]),
-			goal: AiGoalEnumSchema,
-			branch: z.literal("OUTLIER"),
-			outlier: z
-				.object({
-					columnId: AliasIdSchema,
-					sampleSizeBand: SampleSizeBandSchema,
-					missingBand: MetricBandSchema,
-					distributionShape: DistributionShapeSchema,
-					tukeyAvailable: z.boolean(),
-					p99Available: z.boolean(),
-					tukeyRemovalBand: MetricBandSchema,
-					p99RemovalBand: MetricBandSchema,
-				})
-				.strict(),
-		})
-		.strict(),
-	z
-		.object({
-			version: z.literal(1),
-			language: z.enum(["vi", "en"]),
-			goal: AiGoalEnumSchema,
-			branch: z.literal("PLAN_CHANGE"),
-			deltas: z
-				.array(
-					z
-						.object({
-							op: BusinessOperationSchema,
-							deltaKind: z.enum(["add", "remove", "reorder", "tune"]),
-							columnAlias: AliasIdSchema.optional(),
-						})
-						.strict(),
-				)
-				.min(1)
-				.max(8),
-		})
-		.strict(),
-]);
-
-export type AiSuggestRequest = z.infer<typeof AiSuggestRequestSchema>;
-
-export const PlanChangeRecommendations = z
-	.array(
-		z
-			.object({
-				action: z.enum(["keep", "reorder", "tune", "insert_after"]),
-				targetOp: BusinessOperationSchema,
-				columnAlias: AliasIdSchema.optional(),
-				reasonCode: z.string().min(1).max(64),
-			})
-			.strict(),
-	)
-	.min(1)
-	.max(8);
 
 const AiSuggestChangeResponseSchema = AiSuggestOutlierResponseSchema.omit({
 	recommendedMethod: true,
@@ -175,6 +63,10 @@ export interface EdgeProviderAdapter {
 	name: string;
 	callPlan(req: AiPlanRequest, signal: AbortSignal): Promise<unknown>;
 	callSuggest(req: AiSuggestRequest, signal: AbortSignal): Promise<unknown>;
+	callDashboard?(
+		req: AiDashboardRequest,
+		signal: AbortSignal,
+	): Promise<unknown>;
 }
 
 export const AI_GATEWAY_LIMITS = {
@@ -231,12 +123,87 @@ export const PLAN_STRUCTURED_JSON_SCHEMA = {
 					},
 					columnAlias: { type: "string", pattern: "^p([1-9]|[1-3]\\d|40)$" },
 					reasonCode: { type: "string", maxLength: 64 },
+					formulaSpec: {
+						type: "object",
+						additionalProperties: false,
+						required: ["leftAlias", "operator"],
+						properties: {
+							targetLabel: { type: "string", maxLength: 64 },
+							leftAlias: { type: "string", pattern: "^p([1-9]|[1-3]\\d|40)$" },
+							operator: { type: "string", enum: ["+", "-", "*", "/"] },
+							rightAlias: { type: "string", pattern: "^p([1-9]|[1-3]\\d|40)$" },
+							rightLiteral: { type: "number" },
+						},
+					},
+					extractSpec: {
+						type: "object",
+						additionalProperties: false,
+						required: ["strategyKind"],
+						properties: {
+							strategyKind: {
+								type: "string",
+								enum: ["json_dict_array", "prefix", "slice", "split"],
+							},
+							key: { type: "string", maxLength: 64 },
+							outputMode: {
+								type: "string",
+								enum: ["distinct_list", "primary", "json_array"],
+							},
+							delimiter: { type: "string", maxLength: 16 },
+							targetLabel: { type: "string", maxLength: 64 },
+						},
+					},
 				},
 			},
 		},
 		clarifications: {
 			type: "array",
 			items: { type: "string", maxLength: 128 },
+		},
+	},
+} as const;
+
+export const DASHBOARD_STRUCTURED_JSON_SCHEMA = {
+	type: "object",
+	additionalProperties: false,
+	required: ["charts"],
+	properties: {
+		charts: {
+			type: "array",
+			items: {
+				type: "object",
+				additionalProperties: false,
+				required: [
+					"family",
+					"xAlias",
+					"aggregation",
+					"genreAttribution",
+					"reasonCode",
+				],
+				properties: {
+					family: {
+						type: "string",
+						enum: [
+							"line_area",
+							"bar",
+							"donut",
+							"grouped_stacked",
+							"histogram",
+							"scatter",
+						],
+					},
+					xAlias: { type: "string", pattern: "^p([1-9]|[1-3]\\d|40)$" },
+					yAlias: { type: "string", pattern: "^p([1-9]|[1-3]\\d|40)$" },
+					seriesAlias: { type: "string", pattern: "^p([1-9]|[1-3]\\d|40)$" },
+					aggregation: { type: "string", enum: ["sum", "mean", "count"] },
+					genreAttribution: {
+						type: "string",
+						enum: ["none", "equal_split", "primary"],
+					},
+					topN: { type: "integer", minimum: 1, maximum: 25 },
+					reasonCode: { type: "string", maxLength: 64 },
+				},
+			},
 		},
 	},
 } as const;
@@ -313,6 +280,16 @@ export class AiGatewayService {
 		return canonicalDigestHex(
 			canonicalJsonStringify({
 				endpoint: "/api/plan",
+				providerVersion: this.providerVersion,
+				req,
+			}),
+		);
+	}
+
+	private getDashboardCacheKey(req: AiDashboardRequest): string {
+		return canonicalDigestHex(
+			canonicalJsonStringify({
+				endpoint: "/api/dashboard",
 				providerVersion: this.providerVersion,
 				req,
 			}),
@@ -407,8 +384,31 @@ export class AiGatewayService {
 		}
 	}
 
+	private unwrapProviderJson(raw: unknown): Record<string, unknown> | null {
+		if (typeof raw === "string") {
+			let text = raw.trim();
+			const fenceMatch = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(text);
+			if (fenceMatch && fenceMatch[1] !== undefined) {
+				text = fenceMatch[1].trim();
+			}
+			try {
+				const parsed = JSON.parse(text) as unknown;
+				return typeof parsed === "object" &&
+					parsed !== null &&
+					!Array.isArray(parsed)
+					? (parsed as Record<string, unknown>)
+					: null;
+			} catch {
+				return null;
+			}
+		}
+		return typeof raw === "object" && raw !== null && !Array.isArray(raw)
+			? (raw as Record<string, unknown>)
+			: null;
+	}
+
 	async handleHttpRequest(params: {
-		endpoint: "/api/plan" | "/api/suggest";
+		endpoint: "/api/plan" | "/api/suggest" | "/api/dashboard";
 		method: string;
 		contentType: string;
 		origin: string;
@@ -525,6 +525,49 @@ export class AiGatewayService {
 			);
 		}
 
+		if (params.endpoint === "/api/dashboard") {
+			const dto = AiDashboardRequestSchema.safeParse(parsedJson);
+			if (!dto.success) {
+				return {
+					status: 400,
+					body: { code: "AI_INVALID_REQUEST", retryable: false },
+					gatewayCalls: 1,
+					providerAttempts: 0,
+				};
+			}
+
+			const cacheKey = this.getDashboardCacheKey(dto.data);
+			const cached = this.readCache(cacheKey);
+			if (cached) {
+				return {
+					status: 200,
+					body: {
+						...cached,
+						requestId: params.requestId,
+						providerAttempts: 0,
+					},
+					gatewayCalls: 1,
+					providerAttempts: 0,
+				};
+			}
+
+			const rl = this.checkRateLimit(params.clientKey);
+			if (!rl.allowed) {
+				return {
+					status: 429,
+					body: {
+						code: "AI_RATE_LIMIT",
+						retryable: false,
+						retryAfter: rl.retryAfterSec,
+					},
+					gatewayCalls: 1,
+					providerAttempts: 0,
+				};
+			}
+
+			return this.dispatchDashboard(dto.data, params.requestId, cacheKey);
+		}
+
 		// /api/suggest
 		const dto = AiSuggestRequestSchema.safeParse(parsedJson);
 		if (!dto.success) {
@@ -582,19 +625,31 @@ export class AiGatewayService {
 					(sig) => provider.callPlan(req, sig),
 					Math.min(timeoutMs, remaining),
 				);
+				const unwrapped = this.unwrapProviderJson(raw);
+				if (!unwrapped) return null;
 				const validated = AiPlanResponseSchema.safeParse({
-					...(typeof raw === "object" && raw !== null ? raw : {}),
+					...unwrapped,
 					version: 1,
 					requestId,
-					proposalId: `prop-${canonicalDigestHex(canonicalJsonStringify(raw)).slice(0, 10)}`,
+					proposalId: `prop-${canonicalDigestHex(canonicalJsonStringify(unwrapped)).slice(0, 10)}`,
 					origin,
 					providerAttempts: attempts,
 				});
 				if (!validated.success) return null;
 				// Ensure provider never hallucinated an alias outside sent columns
-				const allAliasesValid = validated.data.suggestions.every((s) =>
-					allowedAliases.has(s.columnAlias),
-				);
+				const allAliasesValid = validated.data.suggestions.every((s) => {
+					if (!allowedAliases.has(s.columnAlias)) return false;
+					if (s.formulaSpec) {
+						if (!allowedAliases.has(s.formulaSpec.leftAlias)) return false;
+						if (
+							s.formulaSpec.rightAlias &&
+							!allowedAliases.has(s.formulaSpec.rightAlias)
+						) {
+							return false;
+						}
+					}
+					return true;
+				});
 				if (!allAliasesValid) return null;
 				this.writeCache(cacheKey, validated.data);
 				return {
@@ -664,15 +719,17 @@ export class AiGatewayService {
 					(sig) => provider.callSuggest(req, sig),
 					Math.min(timeoutMs, remaining),
 				);
+				const unwrapped = this.unwrapProviderJson(raw);
+				if (!unwrapped) return null;
 				const schema =
 					req.branch === "PLAN_CHANGE"
 						? AiSuggestChangeResponseSchema
 						: AiSuggestOutlierResponseSchema;
 				const validated = schema.safeParse({
-					...(typeof raw === "object" && raw !== null ? raw : {}),
+					...unwrapped,
 					version: 1,
 					requestId,
-					proposalId: `sug-${canonicalDigestHex(canonicalJsonStringify(raw)).slice(0, 10)}`,
+					proposalId: `sug-${canonicalDigestHex(canonicalJsonStringify(unwrapped)).slice(0, 10)}`,
 					origin,
 					providerAttempts: attempts,
 				});
@@ -696,6 +753,124 @@ export class AiGatewayService {
 			} catch (error) {
 				if (error instanceof ProviderRateLimitError)
 					return upstreamRateLimitResult(attempts);
+				return null;
+			}
+		};
+
+		const primaryRes = await tryProvider(
+			this.primary,
+			"primary",
+			this.primaryTimeoutMs,
+		);
+		if (primaryRes) return primaryRes;
+
+		const fallbackRes = await tryProvider(
+			this.fallback,
+			"fallback",
+			this.fallbackTimeoutMs,
+		);
+		if (fallbackRes) return fallbackRes;
+
+		const timedOut = this.now() - startMs >= this.totalDeadlineMs;
+		return {
+			status: timedOut ? 504 : 503,
+			body: {
+				code: timedOut ? "AI_TIMEOUT" : "AI_UNAVAILABLE",
+				retryable: true,
+				providerAttempts: attempts,
+			},
+			gatewayCalls: 1,
+			providerAttempts: attempts,
+		};
+	}
+
+	private async dispatchDashboard(
+		req: AiDashboardRequest,
+		requestId: string,
+		cacheKey: string,
+	): Promise<AiGatewayHttpResult> {
+		const startMs = this.now();
+		let attempts = 0;
+		const colMap = new Map(req.columns.map((c) => [c.id, c]));
+		const isNumeric = (id: string | undefined) => {
+			if (!id) return false;
+			const col = colMap.get(id);
+			return (
+				col !== undefined &&
+				(col.type === "integer" ||
+					col.type === "decimal" ||
+					col.role === "metric")
+			);
+		};
+
+		const tryProvider = async (
+			provider: EdgeProviderAdapter | undefined,
+			origin: "primary" | "fallback",
+			timeoutMs: number,
+		): Promise<AiGatewayHttpResult | null> => {
+			if (!provider?.callDashboard) return null;
+			const elapsed = this.now() - startMs;
+			const remaining = this.totalDeadlineMs - elapsed;
+			if (remaining <= 0) return null;
+			if (
+				origin === "fallback" &&
+				remaining < AI_GATEWAY_LIMITS.minFallbackRemainingMs
+			) {
+				return null;
+			}
+			attempts += 1;
+			try {
+				const callDashboard = provider.callDashboard;
+				const raw = await this.runWithTimeout(
+					(sig) => callDashboard(req, sig),
+					Math.min(timeoutMs, remaining),
+				);
+				const unwrapped = this.unwrapProviderJson(raw);
+				if (!unwrapped) return null;
+				const validated = AiDashboardResponseSchema.safeParse({
+					...unwrapped,
+					version: 1,
+					requestId,
+					proposalId: `dash-${canonicalDigestHex(canonicalJsonStringify(unwrapped)).slice(0, 10)}`,
+					origin,
+					providerAttempts: attempts,
+				});
+				if (!validated.success) return null;
+
+				for (const spec of validated.data.charts) {
+					if (!colMap.has(spec.xAlias)) return null;
+					if (spec.yAlias && !colMap.has(spec.yAlias)) return null;
+					if (spec.seriesAlias && !colMap.has(spec.seriesAlias)) return null;
+					if (spec.family === "histogram" && !isNumeric(spec.xAlias))
+						return null;
+					if (
+						spec.family === "scatter" &&
+						(!isNumeric(spec.xAlias) || !isNumeric(spec.yAlias))
+					) {
+						return null;
+					}
+					if (spec.family === "grouped_stacked" && !spec.seriesAlias) {
+						return null;
+					}
+					if (
+						(spec.aggregation === "sum" || spec.aggregation === "mean") &&
+						!isNumeric(spec.yAlias)
+					) {
+						return null;
+					}
+				}
+
+				this.writeCache(cacheKey, validated.data);
+				return {
+					status: 200,
+					body: validated.data,
+					gatewayCalls: 1,
+					providerAttempts: attempts,
+				};
+			} catch (error) {
+				if (error instanceof ProviderRateLimitError) {
+					return upstreamRateLimitResult(attempts);
+				}
 				return null;
 			}
 		};

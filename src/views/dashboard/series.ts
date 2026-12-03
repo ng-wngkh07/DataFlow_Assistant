@@ -1,14 +1,21 @@
 import {
 	type CanonicalRow,
+	type ColumnDescriptor,
 	canonicalCellDisplay,
 	canonicalCellToNumber,
 	canonicalDigestHex,
 	interpolateQuantile,
 	isNullishCell,
+	parseExtractedGenresCell,
 } from "../../domain/index.ts";
 
 export const COLUMNAR_CHART_ROW_LIMIT = 10_000;
 export const GROUPED_CHART_LIMITS = { categories: 80, series: 10 } as const;
+
+export function movieIdColumn(columns: readonly ColumnDescriptor[]) {
+	return columns.find((c) => /^(movie|film)[ _-]?id$/i.test(c.displayLabel))
+		?.columnId;
+}
 
 export type ChartFamily =
 	| "line_area"
@@ -63,6 +70,7 @@ export interface DashboardChartSeries {
 	excludedObservations: number;
 	unit?: string;
 	methodNote?: string;
+	genreAttribution?: "none" | "equal_split" | "primary";
 	groupedLimitExceeded?: boolean;
 	barOrLine?: BarOrLineDatum[];
 	donut?: DonutDatum[];
@@ -89,6 +97,23 @@ function filterViewRows(
 	);
 }
 
+function extractRowGroupKeys(
+	row: CanonicalRow,
+	xColumnId: string,
+	genreAttribution?: "none" | "equal_split" | "primary",
+	genreDelimiter?: string,
+): string[] {
+	const xCell = row.cells[xColumnId];
+	if (!xCell || isNullishCell(xCell)) return [];
+	const display = canonicalCellDisplay(xCell);
+	if (!genreAttribution || genreAttribution === "none") {
+		return [display];
+	}
+	const tokens = parseExtractedGenresCell(display, genreDelimiter);
+	if (tokens.length === 0) return [];
+	return genreAttribution === "primary" ? [tokens[0] ?? display] : tokens;
+}
+
 /**
  * Builds deterministic series for all 6 chart families per docs/product/dashboard.md (T08, T13, F09).
  * Read-only view projection: never modifies verified rows or export order.
@@ -101,6 +126,9 @@ export function buildDashboardSeries(
 		yColumnId?: string;
 		seriesColumnId?: string;
 		aggregation?: "sum" | "mean" | "count";
+		genreAttribution?: "none" | "equal_split" | "primary";
+		genreDelimiter?: string;
+		movieIdColumnId?: string;
 		topN?: number;
 		maxHistogramBins?: number;
 		maxScatterPoints?: number;
@@ -111,29 +139,53 @@ export function buildDashboardSeries(
 	const scoped = filterViewRows(rows, spec.viewFilter);
 	const totalRowsInView = scoped.length;
 	const agg = spec.aggregation ?? "sum";
+	const genreAttr = spec.genreAttribution ?? "none";
+	const seenMovieGroups = new Set<string>();
+	function alreadyCounted(row: CanonicalRow, group: string, series?: string) {
+		if (agg !== "count" || genreAttr === "none" || !spec.movieIdColumnId)
+			return false;
+		const cell = row.cells[spec.movieIdColumnId];
+		if (!cell || isNullishCell(cell)) return false;
+		const id = canonicalCellDisplay(cell);
+		if (!id.trim()) return false;
+		const key = JSON.stringify([id, group, series]);
+		if (seenMovieGroups.has(key)) return true;
+		seenMovieGroups.add(key);
+		return false;
+	}
 
 	if (spec.family === "line_area" || spec.family === "bar") {
 		const groups = new Map<string, { sum: number; count: number }>();
 		let validObservations = 0;
 
 		for (const row of scoped) {
-			const xCell = row.cells[spec.xColumnId];
-			if (!xCell || isNullishCell(xCell)) continue;
-			const key = canonicalCellDisplay(xCell);
+			const keys = extractRowGroupKeys(
+				row,
+				spec.xColumnId,
+				genreAttr,
+				spec.genreDelimiter,
+			);
+			if (keys.length === 0) continue;
 			if (agg === "count") {
-				const g = groups.get(key) ?? { sum: 0, count: 0 };
-				g.sum += 1;
-				g.count += 1;
-				groups.set(key, g);
 				validObservations += 1;
+				for (const key of keys) {
+					if (alreadyCounted(row, key)) continue;
+					const g = groups.get(key) ?? { sum: 0, count: 0 };
+					g.sum += 1;
+					g.count += 1;
+					groups.set(key, g);
+				}
 			} else if (spec.yColumnId) {
 				const yNum = canonicalCellToNumber(row.cells[spec.yColumnId]);
 				if (yNum === null) continue;
-				const g = groups.get(key) ?? { sum: 0, count: 0 };
-				g.sum += yNum;
-				g.count += 1;
-				groups.set(key, g);
 				validObservations += 1;
+				const share = genreAttr === "equal_split" ? yNum / keys.length : yNum;
+				for (const key of keys) {
+					const g = groups.get(key) ?? { sum: 0, count: 0 };
+					g.sum += share;
+					g.count += 1;
+					groups.set(key, g);
+				}
 			}
 		}
 
@@ -152,6 +204,7 @@ export function buildDashboardSeries(
 				validObservations,
 				excludedObservations: totalRowsInView - validObservations,
 				unit: spec.unit,
+				genreAttribution: genreAttr,
 				barOrLine: entries.map(({ key, value, count }) => ({
 					key,
 					value,
@@ -190,6 +243,7 @@ export function buildDashboardSeries(
 			validObservations,
 			excludedObservations: totalRowsInView - validObservations,
 			unit: spec.unit,
+			genreAttribution: genreAttr,
 			barOrLine: result,
 		};
 	}
@@ -199,19 +253,32 @@ export function buildDashboardSeries(
 		let validObservations = 0;
 
 		for (const row of scoped) {
-			const xCell = row.cells[spec.xColumnId];
-			if (!xCell || isNullishCell(xCell)) continue;
-			const key = canonicalCellDisplay(xCell);
-			const val =
+			const keys = extractRowGroupKeys(
+				row,
+				spec.xColumnId,
+				genreAttr,
+				spec.genreDelimiter,
+			);
+			if (keys.length === 0) continue;
+			const rawVal =
 				agg === "count" || !spec.yColumnId
 					? 1
 					: canonicalCellToNumber(row.cells[spec.yColumnId]);
-			if (val === null || val < 0) continue; // Donut requires non-negative values
-			const g = groups.get(key) ?? { sum: 0, count: 0 };
-			g.sum += val;
-			g.count += 1;
-			groups.set(key, g);
+			if (rawVal === null || rawVal < 0) continue; // Donut requires non-negative values
 			validObservations += 1;
+			const share =
+				agg === "count" || !spec.yColumnId
+					? 1
+					: genreAttr === "equal_split"
+						? rawVal / keys.length
+						: rawVal;
+			for (const key of keys) {
+				if (alreadyCounted(row, key)) continue;
+				const g = groups.get(key) ?? { sum: 0, count: 0 };
+				g.sum += share;
+				g.count += 1;
+				groups.set(key, g);
+			}
 		}
 
 		const entries = [...groups.entries()]
@@ -229,6 +296,7 @@ export function buildDashboardSeries(
 				validObservations,
 				excludedObservations: totalRowsInView - validObservations,
 				unit: spec.unit,
+				genreAttribution: genreAttr,
 				donut: [],
 			};
 		}
@@ -270,6 +338,7 @@ export function buildDashboardSeries(
 			validObservations,
 			excludedObservations: totalRowsInView - validObservations,
 			unit: spec.unit,
+			genreAttribution: genreAttr,
 			donut: slices,
 		};
 	}
@@ -281,34 +350,47 @@ export function buildDashboardSeries(
 		let groupedLimitExceeded = false;
 
 		for (const row of scoped) {
-			const xCell = row.cells[spec.xColumnId];
+			const xKeys = extractRowGroupKeys(
+				row,
+				spec.xColumnId,
+				genreAttr,
+				spec.genreDelimiter,
+			);
 			const sCell = spec.seriesColumnId
 				? row.cells[spec.seriesColumnId]
 				: undefined;
-			if (!xCell || isNullishCell(xCell) || !sCell || isNullishCell(sCell))
-				continue;
-			const xKey = canonicalCellDisplay(xCell);
+			if (xKeys.length === 0 || !sCell || isNullishCell(sCell)) continue;
 			const sKey = canonicalCellDisplay(sCell);
-			const yVal =
+			const rawY =
 				agg === "count" || !spec.yColumnId
 					? 1
 					: canonicalCellToNumber(row.cells[spec.yColumnId]);
-			if (yVal === null) continue;
+			if (rawY === null) continue;
 
 			validObservations += 1;
 			if (groupedLimitExceeded) continue;
 
-			groupedLimitExceeded =
-				(!matrix.has(xKey) &&
-					matrix.size === GROUPED_CHART_LIMITS.categories) ||
-				(!seriesKeySet.has(sKey) &&
-					seriesKeySet.size === GROUPED_CHART_LIMITS.series);
-			if (groupedLimitExceeded) continue;
+			const share =
+				agg === "count" || !spec.yColumnId
+					? 1
+					: genreAttr === "equal_split"
+						? rawY / xKeys.length
+						: rawY;
 
-			seriesKeySet.add(sKey);
-			const bucket = matrix.get(xKey) ?? new Map<string, number>();
-			bucket.set(sKey, (bucket.get(sKey) ?? 0) + yVal);
-			matrix.set(xKey, bucket);
+			for (const xKey of xKeys) {
+				if (alreadyCounted(row, xKey, sKey)) continue;
+				groupedLimitExceeded =
+					(!matrix.has(xKey) &&
+						matrix.size === GROUPED_CHART_LIMITS.categories) ||
+					(!seriesKeySet.has(sKey) &&
+						seriesKeySet.size === GROUPED_CHART_LIMITS.series);
+				if (groupedLimitExceeded) break;
+
+				seriesKeySet.add(sKey);
+				const bucket = matrix.get(xKey) ?? new Map<string, number>();
+				bucket.set(sKey, (bucket.get(sKey) ?? 0) + share);
+				matrix.set(xKey, bucket);
+			}
 		}
 
 		const summary = {
@@ -317,6 +399,7 @@ export function buildDashboardSeries(
 			validObservations,
 			excludedObservations: totalRowsInView - validObservations,
 			unit: spec.unit,
+			genreAttribution: genreAttr,
 		} as const;
 		if (groupedLimitExceeded) return { ...summary, groupedLimitExceeded };
 
