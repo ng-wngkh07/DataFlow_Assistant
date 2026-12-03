@@ -147,7 +147,14 @@ export function FormulaStudio({
 					})}
 				</ol>
 			) : (
-				<p role="status">{parsed.messageVi}</p>
+				<p role="status">
+					{parsed.code === "UNSUPPORTED_FUNCTION"
+						? "[FX04] "
+						: parsed.code === "SYNTAX_ERROR"
+							? "[FX03] "
+							: ""}
+					{parsed.messageVi}
+				</p>
 			)}
 			<button
 				type="button"
