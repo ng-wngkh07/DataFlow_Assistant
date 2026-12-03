@@ -6,6 +6,7 @@ import { PlanStage } from "./components/PlanStage.tsx";
 import { ResultsStage } from "./components/ResultsStage.tsx";
 import { WorkspaceShell } from "./components/WorkspaceShell.tsx";
 import { useDataFlowWorkspace } from "./controller/useDataFlowWorkspace.ts";
+import { RoamGhostCompanion } from "./vfx/RoamGhostCompanion.tsx";
 import { ThemeTransitionOverlay } from "./vfx/ThemeTransitionOverlay.tsx";
 import {
 	VfxOverlayCanvas,
@@ -77,6 +78,7 @@ export function App() {
 			</WorkspaceShell>
 
 			<AiConsentModal ws={ws} />
+			<RoamGhostCompanion reducedMotion={ws.reducedMotion} />
 			<ThemeTransitionOverlay
 				transition={ws.transition}
 				reducedMotion={ws.reducedMotion}

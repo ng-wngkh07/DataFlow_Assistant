@@ -60,7 +60,7 @@ export function ImportStage({ ws }: ImportStageProps) {
 				<div
 					ref={dropZoneRef}
 					data-testid="import-dropzone"
-					className="xl:col-span-5 rounded-2xl border-2 border-dashed p-5 flex flex-col justify-between gap-4 transition-all"
+					className="xl:col-span-5 rounded-2xl border-2 border-dashed p-5 flex flex-col justify-center gap-5 transition-all"
 					style={{
 						background: dragOver
 							? "var(--color-accent-soft)"
@@ -92,23 +92,13 @@ export function ImportStage({ ws }: ImportStageProps) {
 									{tr(
 										ws.locale,
 										"Cổng Nạp Dữ Liệu Cục Bộ",
-										"Local Arcane Data Portal",
+										"Local Data Portal",
 									)}
 								</h1>
 								<span className="kn-pill kn-pill-mint">
 									.XLSX · .CSV · .JSON
 								</span>
 							</div>
-							<p
-								className="text-[12.5px] mt-1 mb-0"
-								style={{ color: "var(--color-text-secondary)" }}
-							>
-								{tr(
-									ws.locale,
-									"Kéo thả bảng tính, CSV lớn (DuckDB-WASM) hoặc JSON có cấu trúc. Mọi phân tích & chuẩn hóa chạy 100% trong trình duyệt.",
-									"Drop spreadsheets, large CSVs (DuckDB-WASM), or nested JSON. Everything runs locally in your browser.",
-								)}
-							</p>
 						</div>
 					</div>
 
@@ -153,19 +143,9 @@ export function ImportStage({ ws }: ImportStageProps) {
 						<div className="flex items-center gap-2">
 							<ArcaneIcon name="sparkles" size={18} />
 							<h2 className="text-[13.5px] font-bold m-0">
-								{tr(
-									ws.locale,
-									"Kho Dữ Liệu Mẫu Offline (Nhấn 1 lần để kiểm chứng)",
-									"Offline Demo Vault (1-Click Verification)",
-								)}
+								{tr(ws.locale, "Dữ liệu mẫu", "Sample Datasets")}
 							</h2>
 						</div>
-						<span
-							className="text-[11px] font-semibold"
-							style={{ color: "var(--color-text-secondary)" }}
-						>
-							{tr(ws.locale, "Không tải mạng", "Zero network")}
-						</span>
 					</div>
 
 					<div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -187,7 +167,7 @@ export function ImportStage({ ws }: ImportStageProps) {
 											}
 										});
 									}}
-									className="text-left p-3 rounded-xl border transition-all flex flex-col gap-1.5"
+									className="text-left p-3 rounded-xl border transition-all flex flex-wrap items-center justify-between gap-2 min-w-0"
 									style={{
 										background: active
 											? "var(--color-accent-soft)"
@@ -197,20 +177,12 @@ export function ImportStage({ ws }: ImportStageProps) {
 											: "var(--color-border)",
 									}}
 								>
-									<div className="flex items-start justify-between gap-2 flex-wrap">
-										<span className="font-bold text-[12.5px] leading-snug">
-											{ws.locale === "vi" ? sample.titleVi : sample.titleEn}
-										</span>
-										<span className="kn-pill kn-pill-accent font-mono-code shrink-0 text-[10.5px]">
-											{sample.badge}
-										</span>
-									</div>
-									<p
-										className="text-[11.5px] m-0 line-clamp-2"
-										style={{ color: "var(--color-text-secondary)" }}
-									>
-										{ws.locale === "vi" ? sample.descVi : sample.descEn}
-									</p>
+									<span className="font-bold text-[12.5px] leading-snug min-w-0">
+										{ws.locale === "vi" ? sample.titleVi : sample.titleEn}
+									</span>
+									<span className="kn-pill kn-pill-accent font-mono-code max-w-full whitespace-normal text-[10.5px]">
+										{sample.badge}
+									</span>
 								</button>
 							);
 						})}
@@ -568,16 +540,6 @@ export function ImportStage({ ws }: ImportStageProps) {
 									)}
 								</span>
 							</div>
-							<span
-								className="text-[11.5px]"
-								style={{ color: "var(--color-text-secondary)" }}
-							>
-								{tr(
-									ws.locale,
-									"Nhấn vào Ma Chibi cạnh ô lỗi để xem chẩn đoán & thêm bước sửa",
-									"Click any Chibi Ghost next to an error cell for details & quick fix",
-								)}
-							</span>
 						</div>
 
 						<DataGrid
@@ -651,22 +613,8 @@ export function ImportStage({ ws }: ImportStageProps) {
 						reducedMotion={ws.reducedMotion}
 					/>
 					<h2 className="text-[16px] font-bold m-0">
-						{tr(
-							ws.locale,
-							"Chưa có tập dữ liệu nào được triệu hồi",
-							"No dataset summoned yet",
-						)}
+						{tr(ws.locale, "Chưa có tập dữ liệu", "No dataset loaded")}
 					</h2>
-					<p
-						className="text-[12.5px] max-w-[480px] m-0"
-						style={{ color: "var(--color-text-secondary)" }}
-					>
-						{tr(
-							ws.locale,
-							"Chọn một tệp .xlsx, .csv, .json từ máy hoặc bấm ngay bộ mẫu 1,250 dòng ở trên để khám phá quy trình làm sạch, Ma Chibi bắt lỗi và biểu đồ kết quả.",
-							"Choose a local .xlsx, .csv, or .json file or click the 1,250-row sample above to inspect cleaning steps, Chibi Ghost anomaly beacons, and charts.",
-						)}
-					</p>
 				</section>
 			)}
 		</div>

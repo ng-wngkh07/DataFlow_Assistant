@@ -3,7 +3,7 @@ import { loadLocalLottie, loadLocalModelUrl } from "../assets/index.ts";
 import type { Locale, ThemeMode } from "../i18n.ts";
 import { ArcaneIcon } from "./ArcaneIcon.tsx";
 
-export type DragonActivityState = "idle" | "typing" | "thinking";
+export type DragonActivityState = "idle" | "typing" | "thinking" | "speaking";
 
 export interface ZombieDragonPromptStageProps {
 	state: DragonActivityState;
@@ -11,6 +11,7 @@ export interface ZombieDragonPromptStageProps {
 	theme: ThemeMode;
 	locale: Locale;
 	reducedMotion: boolean;
+	onReplayRoar?: () => void;
 }
 
 type RendererKind = "webgl" | "lottie-fallback" | "svg-fallback";
@@ -36,11 +37,11 @@ function supportsWebGL(): boolean {
 }
 
 /**
- * Interactive Zombie Dragon guardian mounted inside Trợ lý Mô tả:
- * - Primary: Three.js WebGL glTF loader (`zombie-dragon.glb`) with ectoplasm shaders,
- *   jaw/head animation while typing, and smooth Z-depth step-back when idle.
- * - Fallback: Bundled Lottie `dragon-jaw.json` / `dragon-face.svg` when WebGL
- *   is disabled, lost, or under reducedMotion.
+ * Interactive Zombie Dragon guardian placed on the left of Trợ lý Mô tả:
+ * - Faces right (3/4 profile) toward the luminous right-hand Speech Breath stream.
+ * - Lunges forward, tilts head up & articulates snout jaw open (`uJawOpen` vertex wave + light flare)
+ *   when user enters Quy trình, types, analyzes intent, or receives AI/chip suggestions,
+ *   then slowly recedes back into mist when idle.
  */
 export function ZombieDragonPromptStage({
 	state,
@@ -48,6 +49,7 @@ export function ZombieDragonPromptStage({
 	theme,
 	locale,
 	reducedMotion,
+	onReplayRoar,
 }: ZombieDragonPromptStageProps) {
 	const webglHostRef = useRef<HTMLDivElement | null>(null);
 	const lottieHostRef = useRef<HTMLDivElement | null>(null);
@@ -63,10 +65,9 @@ export function ZombieDragonPromptStage({
 		reducedMotion || !supportsWebGL() ? "lottie-fallback" : "webgl",
 	);
 	const [depthLabel, setDepthLabel] = useState<string>(
-		state === "typing" ? "0.65" : "-1.35",
+		state === "idle" ? "-0.85" : "0.52",
 	);
 
-	// Keep WebGL vs fallback synced with reducedMotion & explicit WebGL support
 	useEffect(() => {
 		if (reducedMotion || !supportsWebGL()) {
 			setRendererKind((prev) => (prev === "webgl" ? "lottie-fallback" : prev));
@@ -89,18 +90,19 @@ export function ZombieDragonPromptStage({
 				]);
 				if (disposed || !webglHostRef.current) return;
 
-				const width = Math.max(220, webglHostRef.current.clientWidth || 280);
-				const height = 108;
+				const width = Math.max(240, webglHostRef.current.clientWidth || 300);
+				const height = 144;
 
 				const renderer = new THREE.WebGLRenderer({
 					alpha: true,
 					antialias: true,
+					preserveDrawingBuffer: true,
 					powerPreference: "high-performance",
 				});
 				renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 				renderer.setSize(width, height);
 				renderer.toneMapping = THREE.ACESFilmicToneMapping;
-				renderer.toneMappingExposure = 1.15;
+				renderer.toneMappingExposure = 1.25;
 
 				const canvasEl = renderer.domElement;
 				canvasEl.style.width = "100%";
@@ -119,42 +121,42 @@ export function ZombieDragonPromptStage({
 
 				const scene = new THREE.Scene();
 				const camera = new THREE.PerspectiveCamera(34, width / height, 0.1, 40);
-				camera.position.set(0, 0.32, 2.55);
-				camera.lookAt(0, 0.08, 0);
+				camera.position.set(0.06, 0.12, 3.05);
+				camera.lookAt(0.06, 0.02, 0);
 
-				const hemi = new THREE.HemisphereLight(0xe9d5ff, 0x0b0a14, 1.55);
+				const hemi = new THREE.HemisphereLight(0xe9d5ff, 0x16122c, 1.15);
 				scene.add(hemi);
 
-				const keyLight = new THREE.DirectionalLight(0xf4f3ff, 1.9);
-				keyLight.position.set(2.2, 3.0, 2.8);
+				const keyLight = new THREE.DirectionalLight(0xf4f3ff, 1.45);
+				keyLight.position.set(1.8, 2.6, 3.0);
 				scene.add(keyLight);
 
-				const mintRim = new THREE.PointLight(0x2dd4bf, 3.8, 9);
-				mintRim.position.set(-1.6, 0.8, 1.5);
-				scene.add(mintRim);
+				const mintMuzzleGlow = new THREE.PointLight(0x2dd4bf, 2.0, 5.5);
+				mintMuzzleGlow.position.set(-0.34, 0.1, 0.95);
+				scene.add(mintMuzzleGlow);
 
-				const amethystRim = new THREE.PointLight(0x9d4edd, 4.0, 9);
-				amethystRim.position.set(1.6, 0.6, 1.6);
+				const amethystRim = new THREE.PointLight(0x9d4edd, 2.2, 6);
+				amethystRim.position.set(-1.7, 0.9, 1.3);
 				scene.add(amethystRim);
 
-				// Undead spectral text particles bursting from dragon muzzle while typing
-				const orbGeo = new THREE.OctahedronGeometry(0.052, 0);
+				// Spectral breath orbs erupting rightward from dragon mouth toward speech chips
+				const orbGeo = new THREE.OctahedronGeometry(0.056, 0);
 				const orbMatMint = new THREE.MeshBasicMaterial({
 					color: 0x2dd4bf,
 					transparent: true,
-					opacity: 0.85,
+					opacity: 0.92,
 				});
 				const orbMatPink = new THREE.MeshBasicMaterial({
 					color: 0xf472b6,
 					transparent: true,
-					opacity: 0.85,
+					opacity: 0.9,
 				});
 				const orbs: Array<{
 					mesh: InstanceType<typeof THREE.Mesh>;
 					phase: number;
-					lane: number;
+					spreadY: number;
 				}> = [];
-				for (let i = 0; i < 8; i += 1) {
+				for (let i = 0; i < 10; i += 1) {
 					const mesh = new THREE.Mesh(
 						orbGeo,
 						i % 2 === 0 ? orbMatMint : orbMatPink,
@@ -163,8 +165,8 @@ export function ZombieDragonPromptStage({
 					scene.add(mesh);
 					orbs.push({
 						mesh,
-						phase: i / 8,
-						lane: ((i % 5) - 2) * 0.16,
+						phase: i / 10,
+						spreadY: ((i % 5) - 2) * 0.1,
 					});
 				}
 
@@ -175,6 +177,7 @@ export function ZombieDragonPromptStage({
 					return;
 				}
 
+				const jawUniform = { value: 0 };
 				const root = gltf.scene;
 				const box = new THREE.Box3().setFromObject(root);
 				const size = new THREE.Vector3();
@@ -182,20 +185,16 @@ export function ZombieDragonPromptStage({
 				box.getSize(size);
 				box.getCenter(center);
 				const maxAxis = Math.max(size.x, size.y, size.z, 0.001);
-				const normScale = 2.75 / maxAxis;
+				const normScale = 1.44 / maxAxis;
 				root.scale.setScalar(normScale);
 				root.position.set(
 					-center.x * normScale,
-					-center.y * normScale + 0.02,
+					-center.y * normScale,
 					-center.z * normScale,
 				);
 
-				let headPart: InstanceType<typeof THREE.Object3D> | null = null;
 				root.traverse((obj) => {
 					const mesh = obj as InstanceType<typeof THREE.Mesh>;
-					if (/head/i.test(obj.name)) {
-						headPart = obj;
-					}
 					if (mesh.isMesh && mesh.material) {
 						const mats = Array.isArray(mesh.material)
 							? mesh.material
@@ -204,13 +203,32 @@ export function ZombieDragonPromptStage({
 							const emissiveMat = mat as unknown as {
 								emissive?: { setHex: (hex: number) => void };
 								emissiveIntensity?: number;
+								onBeforeCompile?: (shader: {
+									uniforms: Record<string, { value: number }>;
+									vertexShader: string;
+								}) => void;
+								customProgramCacheKey?: () => string;
 							};
 							if (emissiveMat.emissive) {
-								emissiveMat.emissive.setHex(
-									/head/i.test(obj.name) ? 0x2dd4bf : 0x4c1d95,
-								);
-								emissiveMat.emissiveIntensity = 0.32;
+								emissiveMat.emissive.setHex(0x2dd4bf);
+								emissiveMat.emissiveIntensity = 0.1;
 							}
+							// Procedural snout jaw opening & breath pulse deformation on static Dragon mesh
+							emissiveMat.onBeforeCompile = (shader) => {
+								shader.uniforms.uJawOpen = jawUniform;
+								shader.vertexShader =
+									`uniform float uJawOpen;\n${shader.vertexShader}`.replace(
+										"#include <begin_vertex>",
+										`#include <begin_vertex>
+										float frontMask = smoothstep(-2.0, 7.5, position.y);
+										float lowerHalf = smoothstep(-4.0, -7.2, position.z);
+										float upperHalf = smoothstep(-7.5, -11.8, position.z);
+										transformed.z += uJawOpen * frontMask * lowerHalf * 2.2;
+										transformed.z -= uJawOpen * frontMask * upperHalf * 1.45;
+										transformed.y += uJawOpen * frontMask * 0.85;`,
+									);
+							};
+							emissiveMat.customProgramCacheKey = () => "kn-dragon-jaw-v1";
 						}
 					}
 				});
@@ -221,8 +239,9 @@ export function ZombieDragonPromptStage({
 
 				setRendererKind("webgl");
 
-				let curZ = -0.9;
-				let curScale = 0.88;
+				let curX = -0.96;
+				let curZ = -0.8;
+				let curScale = 0.78;
 				let curHeadPitch = 0;
 				let curJawOpen = 0;
 				let lastTime = performance.now();
@@ -239,74 +258,69 @@ export function ZombieDragonPromptStage({
 					lastTime = now;
 					const elapsed = now * 0.001;
 					const curState = stateRef.current;
+					const active = curState !== "idle";
 
+					const targetX = active ? -0.82 : -1.04;
 					const targetZ =
-						curState === "typing"
-							? 0.58
+						curState === "speaking" || curState === "typing"
+							? 0.36
 							: curState === "thinking"
 								? 0.14
-								: -1.35;
-					const targetScale =
-						curState === "typing"
-							? 1.09
-							: curState === "thinking"
-								? 0.98
-								: 0.82;
-					const targetHeadPitch =
-						curState === "typing"
-							? -0.22 + Math.sin(elapsed * 9.5) * 0.08
-							: curState === "thinking"
-								? -0.1 + Math.sin(elapsed * 4) * 0.05
-								: 0.04;
+								: -0.8;
+					const targetScale = active ? 1.05 : 0.78;
+					const targetHeadPitch = active
+						? -0.18 + Math.sin(elapsed * 8.5) * 0.08
+						: 0.04;
 					const targetJawOpen =
-						curState === "typing"
-							? 0.28 + Math.abs(Math.sin(elapsed * 10)) * 0.16
-							: 0.04;
+						curState === "speaking" || curState === "typing"
+							? 0.58 + Math.abs(Math.sin(elapsed * 9.0)) * 0.44
+							: curState === "thinking"
+								? 0.3 + Math.abs(Math.sin(elapsed * 5.0)) * 0.25
+								: 0.04;
 
-					const damp = Math.min(1, dt * (curState === "idle" ? 2.4 : 6.2));
+					const damp = Math.min(1, dt * (active ? 6.4 : 2.1));
+					curX += (targetX - curX) * damp;
 					curZ += (targetZ - curZ) * damp;
 					curScale += (targetScale - curScale) * damp;
 					curHeadPitch += (targetHeadPitch - curHeadPitch) * damp;
 					curJawOpen += (targetJawOpen - curJawOpen) * damp;
+					jawUniform.value = curJawOpen;
 
+					pivot.position.x = curX;
 					pivot.position.z = curZ;
-					pivot.position.y = Math.sin(elapsed * 2.1) * 0.045;
+					pivot.position.y =
+						(active ? 0.04 : -0.02) + Math.sin(elapsed * 2.4) * 0.035;
 					pivot.rotation.y =
-						curState === "typing"
-							? Math.sin(elapsed * 2.5) * 0.14
-							: Math.sin(elapsed * 0.9) * 0.22;
+						(active ? 0.86 : 0.54) + Math.sin(elapsed * 1.4) * 0.1;
 					pivot.rotation.x = curHeadPitch * 0.45;
+					pivot.rotation.z = active ? Math.sin(elapsed * 6.0) * 0.04 : 0;
 					pivot.scale.setScalar(curScale);
 
-					if (headPart) {
-						headPart.rotation.x = curHeadPitch;
-						headPart.position.y = curJawOpen * 0.12;
-					}
+					mintMuzzleGlow.position.set(curX + 0.48, 0.08, curZ + 0.45);
+					mintMuzzleGlow.intensity = active
+						? 2.6 + Math.sin(elapsed * 10) * 0.7
+						: themeRef.current === "exorcist"
+							? 1.0
+							: 0.8;
 
-					mintRim.intensity =
-						curState === "typing"
-							? 4.6 + Math.sin(elapsed * 10) * 1.1
-							: themeRef.current === "exorcist"
-								? 2.8
-								: 2.1;
-
-					// Stream rune particles out of dragon muzzle toward prompt when typing/thinking
-					const showOrbs = curState === "typing" || curState === "thinking";
+					// Spray luminescent breath orbs from dragon mouth (left) outward to speech area (right)
 					for (const orb of orbs) {
-						orb.mesh.visible = showOrbs;
-						if (!showOrbs) continue;
+						orb.mesh.visible = active;
+						if (!active) continue;
 						orb.phase =
-							(orb.phase + dt * (curState === "typing" ? 1.4 : 0.7)) % 1;
+							(orb.phase + dt * (curState === "thinking" ? 0.9 : 1.5)) % 1;
 						const t = orb.phase;
 						orb.mesh.position.set(
-							orb.lane * (0.4 + t * 1.4),
-							0.08 - t * 0.52 + Math.sin(t * Math.PI) * 0.18,
-							curZ + 0.52 + t * 0.65,
+							curX + 0.44 + t * 1.45,
+							0.06 +
+								orb.spreadY * (0.35 + t * 1.2) +
+								Math.sin(t * Math.PI) * 0.12,
+							curZ + 0.25 + t * 0.18,
 						);
-						const s = (1 - t * 0.6) * (0.7 + Math.sin(t * Math.PI) * 0.5);
+						const s = (1 - t * 0.48) * (0.75 + Math.sin(t * Math.PI) * 0.55);
 						orb.mesh.scale.setScalar(s);
-						orb.mesh.rotation.x += dt * 4;
-						orb.mesh.rotation.y += dt * 3;
+						orb.mesh.rotation.x += dt * 5;
+						orb.mesh.rotation.y += dt * 4;
 					}
 
 					const formattedDepth = curZ.toFixed(2);
@@ -321,7 +335,7 @@ export function ZombieDragonPromptStage({
 
 				const onResize = () => {
 					if (disposed || !webglHostRef.current) return;
-					const nextW = Math.max(200, webglHostRef.current.clientWidth || 280);
+					const nextW = Math.max(240, webglHostRef.current.clientWidth || 300);
 					camera.aspect = nextW / height;
 					camera.updateProjectionMatrix();
 					renderer.setSize(nextW, height);
@@ -363,7 +377,6 @@ export function ZombieDragonPromptStage({
 		};
 	}, [reducedMotion]);
 
-	// Lottie fallback setup when rendererKind === "lottie-fallback"
 	useEffect(() => {
 		if (rendererKind !== "lottie-fallback" || reducedMotion) {
 			if (reducedMotion) setRendererKind("svg-fallback");
@@ -398,7 +411,7 @@ export function ZombieDragonPromptStage({
 					autoplay: true,
 					animationData,
 				});
-				instance.setSpeed(stateRef.current === "typing" ? 1.5 : 0.45);
+				instance.setSpeed(stateRef.current === "idle" ? 0.5 : 1.7);
 				anim = instance;
 			} catch {
 				if (!cancelled) {
@@ -424,17 +437,15 @@ export function ZombieDragonPromptStage({
 		return uniq.slice(-4);
 	}, [emittedRunes]);
 
+	const isSpeaking = state !== "idle";
+
 	return (
 		<div
 			data-testid="zombie-dragon-stage"
 			data-dragon-state={state}
 			data-dragon-renderer={rendererKind}
 			data-dragon-depth={
-				rendererKind === "webgl"
-					? depthLabel
-					: state === "typing"
-						? "0.65"
-						: "-1.35"
+				rendererKind === "webgl" ? depthLabel : isSpeaking ? "0.52" : "-0.85"
 			}
 			className={`arcane-dragon-stage is-${state} renderer-${rendererKind}`}
 		>
@@ -457,47 +468,71 @@ export function ZombieDragonPromptStage({
 					className={`arcane-dragon-svg-fallback is-${state}`}
 					aria-hidden="true"
 				>
-					<ArcaneIcon name="dragon-face" size={58} />
+					<ArcaneIcon name="dragon-face" size={62} />
 					<span className="arcane-dragon-jaw-badge">
-						{state === "typing" ? "OPEN" : "CALM"}
+						{isSpeaking ? "ROAR" : "CALM"}
 					</span>
 				</div>
 			) : null}
 
-			{state === "typing" || state === "thinking" ? (
+			{/* Right-side Mouth Speech Stream */}
+			{isSpeaking ? (
 				<div
-					className="arcane-dragon-breath-stream"
+					className="arcane-dragon-speech-zone"
 					data-testid="dragon-breath-runes"
 					aria-hidden="true"
 				>
-					{(visibleRunes.length > 0
-						? visibleRunes
-						: locale === "vi"
-							? ["✦", "tách", "lọc"]
-							: ["✦", "clean", "plan"]
-					).map((rune) => (
-						<span key={rune} className="arcane-dragon-rune-chip">
-							{rune}
-						</span>
-					))}
+					<div className="arcane-dragon-mist" />
+					<div className="arcane-dragon-breath-stream">
+						{(visibleRunes.length > 0
+							? visibleRunes
+							: locale === "vi"
+								? ["Xóa trùng", "Cắt trắng", "Chuẩn ngày"]
+								: ["Dedupe", "Trim text", "Format date"]
+						).map((rune, idx) => (
+							<span
+								key={rune}
+								className="arcane-dragon-rune-chip"
+								style={{ animationDelay: `${idx * 110}ms` }}
+							>
+								{rune}
+							</span>
+						))}
+					</div>
 				</div>
 			) : null}
 
 			<div className="arcane-dragon-caption">
 				<span className="arcane-dragon-status-dot" aria-hidden="true" />
-				<span>
-					{state === "typing"
+				<span className="flex-1 truncate">
+					{state === "typing" || state === "speaking"
 						? locale === "vi"
-							? "Rồng Zombie đang nhả cú pháp gợi ý..."
-							: "Zombie Dragon channeling syntax..."
+							? "Rồng Zombie đang mở miệng nhả gợi ý..."
+							: "Zombie Dragon speaking runes..."
 						: state === "thinking"
 							? locale === "vi"
-								? "Đang biên dịch luồng đề xuất..."
-								: "Synthesizing clean plan..."
+								? "Đang biên dịch luồng..."
+								: "Synthesizing pipeline..."
 							: locale === "vi"
 								? "Rồng gác cổng · Lùi chờ lệnh"
-								: "Dragon guardian · Resting in mist"}
+								: "Dragon guardian · Resting"}
 				</span>
+				{onReplayRoar ? (
+					<button
+						type="button"
+						onClick={onReplayRoar}
+						data-testid="dragon-replay-btn"
+						className="text-[10.5px] font-bold px-2 py-0.5 rounded-full border shrink-0"
+						style={{
+							background: "var(--color-secondary-soft)",
+							color: "var(--color-secondary-ink)",
+							borderColor:
+								"color-mix(in srgb, var(--color-secondary) 45%, transparent)",
+						}}
+					>
+						{locale === "vi" ? "Nhả chữ" : "Roar"}
+					</button>
+				) : null}
 			</div>
 		</div>
 	);

@@ -1,11 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { loadLocalLottie } from "../assets/index.ts";
 import type { Locale, ThemeMode } from "../i18n.ts";
 import { ArcaneIcon } from "./ArcaneIcon.tsx";
+import {
+	applySnapshotScrollOffsets,
+	type CapturedUiSnapshot,
+} from "./captureDomSnapshot.ts";
 
 export interface ThemeTransitionState {
 	id: number;
 	direction: "to-dark" | "to-light";
+	capturedSnapshot?: CapturedUiSnapshot | null;
 }
 
 export interface ThemeTransitionOverlayProps {
@@ -17,19 +22,45 @@ export interface ThemeTransitionOverlayProps {
 
 /**
  * Dual non-blocking VFX transition overlay:
- * - Light -> Dark: Chibi Ghost zooms out and sticks out tongue playfully.
- * - Dark -> Light: Diagonal katana slash splits and drops dark halves cleanly.
+ * - Light -> Dark: Chibi Ghost appears and pulls dark curtains inward from left & right sides before Dark Mode appears.
+ * - Dark -> Light: Real frozen capture of the live Dark UI is sliced cleanly along one diagonal cut and splits to reveal Light Mode behind it.
  */
 export function ThemeTransitionOverlay({
 	transition,
 	reducedMotion,
-	locale,
 	onDone,
 }: ThemeTransitionOverlayProps) {
-	const lottieHostRef = useRef<HTMLDivElement | null>(null);
-	const [phase, setPhase] = useState<"enter" | "split" | "fade">("enter");
+	const topLeftHostRef = useRef<HTMLDivElement | null>(null);
+	const bottomRightHostRef = useRef<HTMLDivElement | null>(null);
+	const ghostLottieRef = useRef<HTMLDivElement | null>(null);
+	const [phase, setPhase] = useState<"enter" | "close" | "split" | "fade">(
+		"enter",
+	);
 	const [targetThemeHint, setTargetThemeHint] = useState<ThemeMode>("exorcist");
 	const [lottieReady, setLottieReady] = useState(false);
+
+	useLayoutEffect(() => {
+		if (transition?.direction !== "to-light" || reducedMotion) {
+			return;
+		}
+		const snap = transition.capturedSnapshot;
+		const topLeftEl = topLeftHostRef.current;
+		const bottomRightEl = bottomRightHostRef.current;
+		if (topLeftEl) {
+			topLeftEl.innerHTML = "";
+			if (snap?.topLeftNode) {
+				topLeftEl.appendChild(snap.topLeftNode);
+				applySnapshotScrollOffsets(snap.topLeftNode, snap.scrollOffsets);
+			}
+		}
+		if (bottomRightEl) {
+			bottomRightEl.innerHTML = "";
+			if (snap?.bottomRightNode) {
+				bottomRightEl.appendChild(snap.bottomRightNode);
+				applySnapshotScrollOffsets(snap.bottomRightNode, snap.scrollOffsets);
+			}
+		}
+	}, [transition, reducedMotion]);
 
 	useEffect(() => {
 		if (!transition) return;
@@ -46,22 +77,25 @@ export function ThemeTransitionOverlay({
 			return () => window.clearTimeout(quickTimer);
 		}
 
-		const t1 = window.setTimeout(
-			() => setPhase("split"),
-			transition.direction === "to-light" ? 90 : 280,
-		);
-		const t2 = window.setTimeout(
-			() => setPhase("fade"),
-			transition.direction === "to-light" ? 640 : 620,
-		);
-		const tDone = window.setTimeout(
-			() => onDone(transition.id),
-			transition.direction === "to-light" ? 860 : 820,
-		);
+		if (transition.direction === "to-light") {
+			const tSplit = window.setTimeout(() => setPhase("split"), 75);
+			const tFade = window.setTimeout(() => setPhase("fade"), 620);
+			const tDone = window.setTimeout(() => onDone(transition.id), 860);
+			return () => {
+				window.clearTimeout(tSplit);
+				window.clearTimeout(tFade);
+				window.clearTimeout(tDone);
+			};
+		}
+
+		// Light -> Dark: ghost appears ("enter"), pulls curtains shut ("close" @ 130ms -> sealed ~520ms), fades out ("fade" @ 620ms)
+		const tClose = window.setTimeout(() => setPhase("close"), 130);
+		const tFade = window.setTimeout(() => setPhase("fade"), 620);
+		const tDone = window.setTimeout(() => onDone(transition.id), 940);
 
 		let cancelled = false;
 		let anim: { destroy: () => void } | null = null;
-		const host = lottieHostRef.current;
+		const host = ghostLottieRef.current;
 
 		if (
 			host &&
@@ -70,33 +104,31 @@ export function ThemeTransitionOverlay({
 		) {
 			void (async () => {
 				try {
-					const assetId =
-						transition.direction === "to-dark" ? "ghost-boo" : "sword-slash";
 					const [lottieMod, animationData] = await Promise.all([
 						import("lottie-web/build/player/lottie_light"),
-						loadLocalLottie(assetId),
+						loadLocalLottie("ghost-floating"),
 					]);
-					if (cancelled || !lottieHostRef.current) return;
+					if (cancelled || !ghostLottieRef.current) return;
 					const lottie = lottieMod.default ?? lottieMod;
-					lottieHostRef.current.innerHTML = "";
+					ghostLottieRef.current.innerHTML = "";
 					anim = lottie.loadAnimation({
-						container: lottieHostRef.current,
+						container: ghostLottieRef.current,
 						renderer: "svg",
-						loop: false,
+						loop: true,
 						autoplay: true,
 						animationData,
 					});
 					setLottieReady(true);
 				} catch {
-					// Fallback SVG elements remain visible automatically
+					// Static SVG ghost stays visible cleanly
 				}
 			})();
 		}
 
 		return () => {
 			cancelled = true;
-			window.clearTimeout(t1);
-			window.clearTimeout(t2);
+			window.clearTimeout(tClose);
+			window.clearTimeout(tFade);
 			window.clearTimeout(tDone);
 			if (anim) {
 				anim.destroy();
@@ -130,27 +162,26 @@ export function ThemeTransitionOverlay({
 				aria-hidden="true"
 				className={`arcane-theme-overlay is-to-dark phase-${phase}`}
 			>
-				<div className="arcane-boo-backdrop" />
-				<div className="arcane-boo-stage">
-					<div className="arcane-boo-ring" />
+				<div className="arcane-dark-curtain is-left">
+					<span className="arcane-curtain-paw is-left" />
+				</div>
+				<div className="arcane-dark-curtain is-right">
+					<span className="arcane-curtain-paw is-right" />
+				</div>
+
+				<div className="arcane-curtain-ghost">
+					<div className="arcane-curtain-arm is-left" />
+					<div className="arcane-curtain-arm is-right" />
 					<div
-						ref={lottieHostRef}
-						className="arcane-boo-lottie"
+						ref={ghostLottieRef}
+						className="arcane-curtain-ghost-lottie"
 						aria-hidden="true"
 					/>
 					{!lottieReady ? (
-						<div className="arcane-boo-chibi-core">
-							<ArcaneIcon name="ghost-tongue" size={140} />
-							<span className="arcane-boo-blep" aria-hidden="true">
-								BLEP!
-							</span>
+						<div className="arcane-curtain-ghost-core">
+							<ArcaneIcon name="roam-ghost" size={112} />
 						</div>
 					) : null}
-					<p className="arcane-boo-caption">
-						{locale === "vi"
-							? "Hóa Midnight Ectoplasm!"
-							: "Midnight Ectoplasm!"}
-					</p>
 				</div>
 			</div>
 		);
@@ -161,17 +192,22 @@ export function ThemeTransitionOverlay({
 			data-testid="theme-transition-overlay"
 			data-transition-direction="to-light"
 			data-transition-phase={phase}
+			data-transition-capture={
+				transition.capturedSnapshot ? "live-dom" : "fallback"
+			}
 			data-target-theme="daylight"
 			aria-hidden="true"
 			className={`arcane-theme-overlay is-to-light phase-${phase}`}
 		>
-			<div className="arcane-slash-shard shard-top-left" />
-			<div className="arcane-slash-shard shard-bottom-right" />
-			<div className="arcane-slash-beam" />
 			<div
-				ref={lottieHostRef}
-				className="arcane-slash-lottie"
-				aria-hidden="true"
+				ref={topLeftHostRef}
+				className="arcane-slash-capture shard-top-left"
+				data-testid="slash-shard-top-left"
+			/>
+			<div
+				ref={bottomRightHostRef}
+				className="arcane-slash-capture shard-bottom-right"
+				data-testid="slash-shard-bottom-right"
 			/>
 		</div>
 	);

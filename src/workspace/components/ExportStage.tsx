@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import type { ExportFormatId } from "../controller/types.ts";
 import type { WorkspaceController } from "../controller/useDataFlowWorkspace.ts";
 import { tr } from "../i18n.ts";
@@ -14,57 +15,58 @@ const FORMAT_CARDS: Array<{
 	ext: string;
 	titleVi: string;
 	titleEn: string;
-	descVi: string;
-	descEn: string;
 	badge: string;
 }> = [
 	{
 		format: "xlsx",
 		ext: ".XLSX",
-		titleVi: "Bảng tính Excel Kiểm Chứng",
-		titleEn: "Verified Excel Workbook",
-		descVi:
-			"Bảo toàn kiểu số thập phân/nguyên chuẩn, tự tách nhiều sheet nếu vượt giới hạn dòng Excel.",
-		descEn: "Preserves typed numeric/boolean cells cleanly across worksheets.",
-		badge: "100% Verified Rows",
+		titleVi: "Bảng tính Excel",
+		titleEn: "Verified Excel",
+		badge: "Verified",
 	},
 	{
 		format: "csv",
 		ext: ".CSV",
-		titleVi: "CSV Chuẩn UTF-8 & Khử Công Thức",
-		titleEn: "Formula-Safe UTF-8 CSV",
-		descVi:
-			"Kèm BOM UTF-8 cho tiếng Việt chuẩn và tự động vô hiệu hóa tiền tố (=, +, @) chống CSV injection.",
-		descEn:
-			"Includes UTF-8 BOM and spreadsheet formula neutralization for (=, +, @) cells.",
+		titleVi: "CSV UTF-8",
+		titleEn: "Formula-Safe CSV",
 		badge: "Formula-Safe",
 	},
 	{
 		format: "json",
 		ext: ".JSON",
-		titleVi: "JSON Canonical Mảng Đối Tượng",
-		titleEn: "Canonical JSON Array",
-		descVi:
-			"Giữ nguyên chuỗi mã số 0 đứng đầu ('0001') và số nguyên lớn chính xác theo bảng kiểm chứng.",
-		descEn:
-			"Preserves leading-zero IDs and exact numeric lexemes matching verified manifest.",
+		titleVi: "JSON Canonical",
+		titleEn: "Canonical JSON",
 		badge: "Schema Fidelity",
 	},
 	{
 		format: "html",
 		ext: ".HTML",
-		titleVi: "Báo Cáo Tĩnh Offline Độc Lập",
-		titleEn: "Standalone Offline HTML Report",
-		descVi:
-			"Tài liệu xem độc lập không cần kết nối mạng, nhúng tóm tắt kiểm toán và mẫu dữ liệu sạch.",
-		descEn:
-			"Zero-network standalone HTML report with health audit and clean preview rows.",
+		titleVi: "Báo cáo Offline",
+		titleEn: "Offline Report",
 		badge: "Zero CDN",
 	},
 ];
 
 export function ExportStage({ ws }: ExportStageProps) {
 	const manifest = ws.manifest;
+	const sourceFormat: ExportFormatId = ws.descriptor?.format ?? "csv";
+
+	const [showExtras, setShowExtras] = useState<boolean>(
+		() => !ws.exportEntranceFromResults || ws.reducedMotion,
+	);
+
+	useEffect(() => {
+		if (!manifest) return;
+		if (!ws.exportEntranceFromResults || ws.reducedMotion) {
+			setShowExtras(true);
+			return;
+		}
+		setShowExtras(false);
+		const timer = window.setTimeout(() => {
+			setShowExtras(true);
+		}, 480);
+		return () => window.clearTimeout(timer);
+	}, [manifest, ws.exportEntranceFromResults, ws.reducedMotion]);
 
 	if (!manifest) {
 		return (
@@ -77,8 +79,8 @@ export function ExportStage({ ws }: ExportStageProps) {
 				<h2 className="text-[16px] font-bold m-0">
 					{tr(
 						ws.locale,
-						"Cần hoàn tất bước Duyệt & Chạy kiểm chứng trước khi xuất",
-						"Approve & Run Verified Pipeline before exporting",
+						"Hoàn tất Duyệt & Chạy kiểm chứng trước khi xuất",
+						"Run Approve & Run before exporting",
 					)}
 				</h2>
 				<button
@@ -92,12 +94,22 @@ export function ExportStage({ ws }: ExportStageProps) {
 		);
 	}
 
+	const primaryCard =
+		FORMAT_CARDS.find((c) => c.format === sourceFormat) ?? FORMAT_CARDS[0];
+	const extraCards = FORMAT_CARDS.filter(
+		(c) => c.format !== primaryCard?.format,
+	);
+
 	const rejectedSteps = manifest.stepEffects.filter(
 		(e) => e.removedRowCount > 0,
 	);
 
 	return (
-		<div className="flex-1 min-h-0 overflow-y-auto p-5 flex flex-col gap-5">
+		<div
+			className="flex-1 min-h-0 overflow-y-auto p-5 flex flex-col gap-5"
+			data-export-delivery={showExtras ? "all" : "primary"}
+			data-export-source-format={primaryCard?.format}
+		>
 			<section className="kn-card p-4 flex items-center justify-between gap-4 flex-wrap">
 				<div className="flex items-center gap-3">
 					<span
@@ -112,22 +124,14 @@ export function ExportStage({ ws }: ExportStageProps) {
 					</span>
 					<div>
 						<h1 className="text-[16px] font-extrabold m-0">
-							{tr(
-								ws.locale,
-								"Xuất Dữ Liệu Đã Kiểm Chứng Độc Lập",
-								"Export Independently Verified Artifacts",
-							)}
+							{tr(ws.locale, "Xuất Dữ Liệu Sạch", "Verified Export")}
 						</h1>
-						<p
-							className="text-[12.5px] m-0 mt-0.5"
+						<span
+							className="text-[12px] font-mono-code"
 							style={{ color: "var(--color-text-secondary)" }}
 						>
-							{tr(
-								ws.locale,
-								`Sẵn sàng xuất toàn bộ ${manifest.verifiedRowCount.toLocaleString()} dòng sạch (mã chạy ${manifest.runId}).`,
-								`Ready to export all ${manifest.verifiedRowCount.toLocaleString()} clean rows (run ${manifest.runId}).`,
-							)}
-						</p>
+							{manifest.runId}
+						</span>
 					</div>
 				</div>
 
@@ -150,47 +154,127 @@ export function ExportStage({ ws }: ExportStageProps) {
 				</div>
 			</section>
 
-			<section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5">
-				{FORMAT_CARDS.map((card) => {
-					const allowed = manifest.availableFormats.includes(card.format);
-					return (
+			{/* Phase 1: Ghost Courier Brings Primary Input-Matching Format First */}
+			{primaryCard ? (
+				<section
+					data-testid={`export-card-${primaryCard.format}`}
+					data-export-role="primary"
+					className="kn-card p-4 border-2 flex flex-col md:flex-row md:items-center justify-between gap-4 kn-export-courier-hero"
+					style={{
+						borderColor: "var(--color-secondary)",
+						background:
+							"linear-gradient(135deg, var(--color-card), var(--color-secondary-soft))",
+					}}
+				>
+					<div className="flex items-center gap-3.5 min-w-0">
 						<div
-							key={card.format}
-							data-testid={`export-card-${card.format}`}
-							className="kn-card p-4 flex flex-col justify-between gap-3"
+							className="w-12 h-12 rounded-2xl flex items-center justify-center shrink-0"
+							style={{
+								background: "var(--color-surface)",
+								border: "1px solid var(--color-border-hover)",
+							}}
 						>
-							<div className="flex flex-col gap-2">
-								<div className="flex items-center justify-between gap-2">
-									<span className="text-[15px] font-extrabold font-mono-code">
-										{card.ext}
-									</span>
-									<span className="kn-pill kn-pill-mint">{card.badge}</span>
-								</div>
-								<div className="font-bold text-[13px]">
-									{ws.locale === "vi" ? card.titleVi : card.titleEn}
-								</div>
-								<p
-									className="text-[12px] m-0"
-									style={{ color: "var(--color-text-secondary)" }}
-								>
-									{ws.locale === "vi" ? card.descVi : card.descEn}
-								</p>
-							</div>
-
-							<button
-								type="button"
-								disabled={!allowed || Boolean(ws.busyLabel)}
-								data-testid={`export-btn-${card.format}`}
-								onClick={() => void ws.exportVerified(card.format)}
-								className="kn-btn kn-btn-primary w-full"
-							>
-								<ArcaneIcon name="magic-potion" size={14} />
-								{tr(ws.locale, `Tải tệp ${card.ext}`, `Download ${card.ext}`)}
-							</button>
+							<ChibiGhostAvatar
+								variant="floating"
+								size={38}
+								reducedMotion={ws.reducedMotion}
+							/>
 						</div>
-					);
-				})}
-			</section>
+						<div className="flex flex-col gap-1 min-w-0">
+							<div className="flex items-center gap-2 flex-wrap">
+								<span className="kn-pill kn-pill-mint">
+									{tr(ws.locale, "Khớp định dạng đầu vào", "Input Format")}
+								</span>
+								<span className="text-[17px] font-extrabold font-mono-code">
+									{primaryCard.ext}
+								</span>
+								<span className="kn-pill kn-pill-accent">
+									{primaryCard.badge}
+								</span>
+							</div>
+							<div className="font-bold text-[13.5px]">
+								{ws.locale === "vi" ? primaryCard.titleVi : primaryCard.titleEn}
+							</div>
+						</div>
+					</div>
+
+					<button
+						type="button"
+						disabled={
+							!manifest.availableFormats.includes(primaryCard.format) ||
+							Boolean(ws.busyLabel)
+						}
+						data-testid={`export-btn-${primaryCard.format}`}
+						onClick={() => void ws.exportVerified(primaryCard.format)}
+						className="kn-btn kn-btn-primary shrink-0 px-5 py-2.5"
+					>
+						<ArcaneIcon name="magic-potion" size={15} />
+						{tr(
+							ws.locale,
+							`Tải tệp ${primaryCard.ext}`,
+							`Download ${primaryCard.ext}`,
+						)}
+					</button>
+				</section>
+			) : null}
+
+			{/* Phase 2: Supplementary Export Formats */}
+			{showExtras ? (
+				<section
+					data-testid="export-supplementary-formats"
+					className="flex flex-col gap-2.5"
+				>
+					<div className="flex items-center gap-2">
+						<span
+							className="text-[12px] font-bold uppercase tracking-wider"
+							style={{ color: "var(--color-text-secondary)" }}
+						>
+							{tr(ws.locale, "Định dạng xuất bổ sung", "Additional Formats")}
+						</span>
+					</div>
+					<div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+						{extraCards.map((card, idx) => {
+							const allowed = manifest.availableFormats.includes(card.format);
+							return (
+								<div
+									key={card.format}
+									data-testid={`export-card-${card.format}`}
+									data-export-role="supplementary"
+									className="kn-card p-4 flex flex-col justify-between gap-3 kn-export-extra-card"
+									style={{ animationDelay: `${idx * 75}ms` }}
+								>
+									<div className="flex flex-col gap-1.5">
+										<div className="flex items-center justify-between gap-2">
+											<span className="text-[15px] font-extrabold font-mono-code">
+												{card.ext}
+											</span>
+											<span className="kn-pill kn-pill-mint">{card.badge}</span>
+										</div>
+										<div className="font-bold text-[13px]">
+											{ws.locale === "vi" ? card.titleVi : card.titleEn}
+										</div>
+									</div>
+
+									<button
+										type="button"
+										disabled={!allowed || Boolean(ws.busyLabel)}
+										data-testid={`export-btn-${card.format}`}
+										onClick={() => void ws.exportVerified(card.format)}
+										className="kn-btn kn-btn-primary w-full"
+									>
+										<ArcaneIcon name="magic-potion" size={14} />
+										{tr(
+											ws.locale,
+											`Tải tệp ${card.ext}`,
+											`Download ${card.ext}`,
+										)}
+									</button>
+								</div>
+							);
+						})}
+					</div>
+				</section>
+			) : null}
 
 			{rejectedSteps.length > 0 ? (
 				<section className="kn-surface p-4 flex flex-col gap-2.5">

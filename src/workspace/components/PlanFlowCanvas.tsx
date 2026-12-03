@@ -6,6 +6,7 @@ import { computePlanLineage, describeStepHuman } from "../../domain/index.ts";
 import type { WorkspaceController } from "../controller/useDataFlowWorkspace.ts";
 import { tr } from "../i18n.ts";
 import { ArcaneIcon } from "../vfx/ArcaneIcon.tsx";
+import { NightSkyBackdrop } from "../vfx/NightSkyBackdrop.tsx";
 import {
 	DataFlowNode,
 	type DataFlowNodeData,
@@ -258,9 +259,10 @@ export function PlanFlowCanvas({ ws, onQuickAddStep }: PlanFlowCanvasProps) {
 
 	return (
 		<div className="flex-1 min-w-0 min-h-0 flex flex-col kn-dot-canvas rounded-2xl border overflow-hidden">
+			<NightSkyBackdrop theme={ws.theme} reducedMotion={ws.reducedMotion} />
 			{/* Canvas Top Toolbar */}
 			<div
-				className="px-3 py-2 border-b flex items-center justify-between gap-2 flex-wrap z-10"
+				className="px-3 py-2 border-b flex items-center justify-between gap-2 flex-wrap z-10 relative"
 				style={{
 					background:
 						"color-mix(in srgb, var(--color-surface) 92%, transparent)",
@@ -339,7 +341,7 @@ export function PlanFlowCanvas({ ws, onQuickAddStep }: PlanFlowCanvasProps) {
 			{/* Graph OR Accessible List View */}
 			{viewMode === "graph" ? (
 				<div
-					className="flex-1 min-h-0 relative"
+					className="flex-1 min-h-0 relative z-[1]"
 					data-testid="plan-flow-reactflow"
 				>
 					<ReactFlow
@@ -371,7 +373,7 @@ export function PlanFlowCanvas({ ws, onQuickAddStep }: PlanFlowCanvasProps) {
 				</div>
 			) : (
 				<div
-					className="flex-1 min-h-0 overflow-y-auto p-4 flex flex-col gap-2.5"
+					className="flex-1 min-h-0 overflow-y-auto p-4 flex flex-col gap-2.5 relative z-[1]"
 					data-testid="plan-list-view"
 				>
 					{steps.length === 0 ? (
