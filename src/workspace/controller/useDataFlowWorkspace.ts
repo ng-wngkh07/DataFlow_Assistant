@@ -36,6 +36,7 @@ import {
 import { DataFlowWorkerClient } from "../../worker/client.ts";
 import { formatFaultMessage, type Locale, type ThemeMode } from "../i18n.ts";
 import { buildOfflineSampleFile, type OfflineSampleId } from "../samples.ts";
+import { captureDarkUiSnapshot } from "../vfx/captureDomSnapshot.ts";
 import type { ThemeTransitionState } from "../vfx/ThemeTransitionOverlay.tsx";
 import type {
 	AdvisorTabId,
@@ -260,8 +261,17 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 	const transitionCounterRef = useRef(0);
 	const commitTimerRef = useRef<number | null>(null);
 
-	const [stage, setStage] = useState<StageId>("import");
+	const [stage, setStageState] = useState<StageId>("import");
+	const [exportEntranceFromResults, setExportEntranceFromResults] =
+		useState(false);
 	const [advisorTab, setAdvisorTab] = useState<AdvisorTabId>("suggestions");
+
+	const setStage = useCallback((next: StageId) => {
+		setStageState((prev) => {
+			setExportEntranceFromResults(prev === "results" && next === "export");
+			return next;
+		});
+	}, []);
 
 	// Core Worker Snapshot / Policy / Plan / Reports
 	const [descriptor, setDescriptor] = useState<SnapshotDescriptor | null>(null);
@@ -414,21 +424,24 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 			}
 			const direction = nextTheme === "exorcist" ? "to-dark" : "to-light";
 			const id = ++transitionCounterRef.current;
-			setTransition({ id, direction });
 
 			if (reducedMotion) {
+				setTransition({ id, direction, capturedSnapshot: null });
 				setThemeState(nextTheme);
 				return;
 			}
 
 			if (direction === "to-light") {
+				const capturedSnapshot = captureDarkUiSnapshot();
+				setTransition({ id, direction, capturedSnapshot });
 				setThemeState(nextTheme);
 				onSlashVisual?.();
 			} else {
+				setTransition({ id, direction });
 				commitTimerRef.current = window.setTimeout(() => {
 					setThemeState(nextTheme);
 					commitTimerRef.current = null;
-				}, 320);
+				}, 520);
 			}
 		},
 		[theme, reducedMotion, onSlashVisual],
@@ -701,7 +714,7 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 			const seq = await invalidateDraftFence();
 			await runPreview(nextPlan, policy, seq);
 		},
-		[invalidateDraftFence, policy, runPreview],
+		[invalidateDraftFence, policy, runPreview, setStage],
 	);
 
 	const appendSteps = useCallback(
@@ -1278,6 +1291,7 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 			loadVerifiedRowsWindow,
 			refreshDefaultDashboardCharts,
 			profileReport,
+			setStage,
 		],
 	);
 
@@ -1436,7 +1450,7 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 		setIntentResult(null);
 		setAiResult(null);
 		setStage("import");
-	}, []);
+	}, [setStage]);
 
 	return {
 		client: clientRef.current,
@@ -1450,6 +1464,7 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 		setReducedMotion,
 		stage,
 		setStage,
+		exportEntranceFromResults,
 		advisorTab,
 		setAdvisorTab,
 		descriptor,

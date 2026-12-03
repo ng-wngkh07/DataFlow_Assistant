@@ -10,6 +10,7 @@ import ghostTongueUrl from "./icons/ghost-tongue.svg?url";
 import magicPotionUrl from "./icons/magic-potion.svg?url";
 import magicShieldUrl from "./icons/magic-shield.svg?url";
 import powerLightningUrl from "./icons/power-lightning.svg?url";
+import roamGhostUrl from "./icons/roam-ghost.svg?url";
 import scrollUnfurledUrl from "./icons/scroll-unfurled.svg?url";
 import solarCopyUrl from "./icons/solar-copy.svg?url";
 import solarMoonUrl from "./icons/solar-moon.svg?url";
@@ -19,7 +20,13 @@ import solarWandUrl from "./icons/solar-wand.svg?url";
 import sparklesUrl from "./icons/sparkles.svg?url";
 import swordSliceUrl from "./icons/sword-slice.svg?url";
 import trashCanUrl from "./icons/trash-can.svg?url";
+import zombieArcaneGirlUrl from "./icons/zombie-arcane-girl.svg?url";
 import zombieChibiUrl from "./icons/zombie-chibi.svg?url";
+import zombieClassicUrl from "./icons/zombie-classic.svg?url";
+import zombieMummyUrl from "./icons/zombie-mummy.svg?url";
+import zombieRockerUrl from "./icons/zombie-rocker.svg?url";
+import zombieShamblerUrl from "./icons/zombie-shambler.svg?url";
+import zombieSuitUrl from "./icons/zombie-suit.svg?url";
 
 export type ArcaneIconId =
 	| "all-seeing-eye"
@@ -34,6 +41,7 @@ export type ArcaneIconId =
 	| "magic-potion"
 	| "magic-shield"
 	| "power-lightning"
+	| "roam-ghost"
 	| "scroll-unfurled"
 	| "solar-copy"
 	| "solar-moon"
@@ -43,7 +51,13 @@ export type ArcaneIconId =
 	| "sparkles"
 	| "sword-slice"
 	| "trash-can"
-	| "zombie-chibi";
+	| "zombie-arcane-girl"
+	| "zombie-chibi"
+	| "zombie-classic"
+	| "zombie-mummy"
+	| "zombie-rocker"
+	| "zombie-shambler"
+	| "zombie-suit";
 
 export interface ArcaneIconMeta {
 	url: string;
@@ -63,6 +77,7 @@ export const ARCANE_ICONS: Record<ArcaneIconId, ArcaneIconMeta> = {
 	"magic-potion": { url: magicPotionUrl, multicolor: false },
 	"magic-shield": { url: magicShieldUrl, multicolor: false },
 	"power-lightning": { url: powerLightningUrl, multicolor: false },
+	"roam-ghost": { url: roamGhostUrl, multicolor: true },
 	"scroll-unfurled": { url: scrollUnfurledUrl, multicolor: false },
 	"solar-copy": { url: solarCopyUrl, multicolor: false },
 	"solar-moon": { url: solarMoonUrl, multicolor: false },
@@ -72,7 +87,13 @@ export const ARCANE_ICONS: Record<ArcaneIconId, ArcaneIconMeta> = {
 	sparkles: { url: sparklesUrl, multicolor: true },
 	"sword-slice": { url: swordSliceUrl, multicolor: false },
 	"trash-can": { url: trashCanUrl, multicolor: false },
+	"zombie-arcane-girl": { url: zombieArcaneGirlUrl, multicolor: true },
 	"zombie-chibi": { url: zombieChibiUrl, multicolor: true },
+	"zombie-classic": { url: zombieClassicUrl, multicolor: true },
+	"zombie-mummy": { url: zombieMummyUrl, multicolor: false },
+	"zombie-rocker": { url: zombieRockerUrl, multicolor: true },
+	"zombie-shambler": { url: zombieShamblerUrl, multicolor: false },
+	"zombie-suit": { url: zombieSuitUrl, multicolor: true },
 };
 
 export type LottieAssetId =

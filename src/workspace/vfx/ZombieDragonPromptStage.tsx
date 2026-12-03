@@ -95,6 +95,7 @@ export function ZombieDragonPromptStage({
 				const renderer = new THREE.WebGLRenderer({
 					alpha: true,
 					antialias: true,
+					preserveDrawingBuffer: true,
 					powerPreference: "high-performance",
 				});
 				renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
