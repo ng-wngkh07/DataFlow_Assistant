@@ -6,7 +6,7 @@ import { computePlanLineage, describeStepHuman } from "../../domain/index.ts";
 import type { WorkspaceController } from "../controller/useDataFlowWorkspace.ts";
 import { tr } from "../i18n.ts";
 import { ArcaneIcon } from "../vfx/ArcaneIcon.tsx";
-import { NightSkyBackdrop } from "../vfx/NightSkyBackdrop.tsx";
+import { PipelineDataVizBackdrop } from "../vfx/PipelineDataVizBackdrop.tsx";
 import {
 	DataFlowNode,
 	type DataFlowNodeData,
@@ -302,7 +302,7 @@ export function PlanFlowCanvas({
 			style={flexStyle ? { flex: flexStyle } : undefined}
 			data-testid="plan-flow-canvas-panel"
 		>
-			<NightSkyBackdrop theme={ws.theme} reducedMotion={ws.reducedMotion} />
+			<PipelineDataVizBackdrop theme={ws.theme} />
 			{/* Canvas Top Toolbar */}
 			<div
 				className="px-3 py-2 border-b flex items-center justify-between gap-2 flex-wrap z-10 relative"

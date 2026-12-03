@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { loadLocalLottie, loadLocalModelUrl } from "../assets/index.ts";
 import type { Locale, ThemeMode } from "../i18n.ts";
 import { ArcaneIcon } from "./ArcaneIcon.tsx";
+import { NightSkyBackdrop } from "./NightSkyBackdrop.tsx";
 
 export type DragonActivityState = "idle" | "typing" | "thinking" | "speaking";
 
@@ -178,6 +179,9 @@ export function ZombieDragonPromptStage({
 				}
 
 				const jawUniform = { value: 0 };
+				const wavePhaseUniform = { value: 0 };
+				const tailAmpUniform = { value: 0.95 };
+				const turnLagUniform = { value: 0 };
 				const root = gltf.scene;
 				const box = new THREE.Box3().setFromObject(root);
 				const size = new THREE.Vector3();
@@ -211,24 +215,43 @@ export function ZombieDragonPromptStage({
 							};
 							if (emissiveMat.emissive) {
 								emissiveMat.emissive.setHex(0x2dd4bf);
-								emissiveMat.emissiveIntensity = 0.1;
+								emissiveMat.emissiveIntensity = 0.12;
 							}
-							// Procedural snout jaw opening & breath pulse deformation on static Dragon mesh
+							// Full-body serpentine undulation (neck -> torso -> whippy tail), limb flutter, and snout jaw articulation
 							emissiveMat.onBeforeCompile = (shader) => {
 								shader.uniforms.uJawOpen = jawUniform;
+								shader.uniforms.uWavePhase = wavePhaseUniform;
+								shader.uniforms.uTailAmp = tailAmpUniform;
+								shader.uniforms.uTurnLag = turnLagUniform;
 								shader.vertexShader =
-									`uniform float uJawOpen;\n${shader.vertexShader}`.replace(
+									`uniform float uJawOpen;\nuniform float uWavePhase;\nuniform float uTailAmp;\nuniform float uTurnLag;\n${shader.vertexShader}`.replace(
 										"#include <begin_vertex>",
 										`#include <begin_vertex>
+										float spineT = clamp((7.0 - position.y) / 21.8, 0.0, 1.0);
+										float waveCoord = uWavePhase - spineT * 6.8;
+										float bodyWeight = smoothstep(0.05, 0.98, spineT);
+										float ampWeight = pow(max(bodyWeight, 0.0001), 1.28) * uTailAmp;
+
+										// Traveling S-wave from head/neck through body to tail tip
+										float lateralS = sin(waveCoord) * ampWeight * 2.55;
+										float dorsalWave = cos(uWavePhase - spineT * 6.2) * ampWeight * 1.45;
+										float lateralExtent = smoothstep(2.0, 7.6, abs(position.x));
+										float limbFlutter = sin(uWavePhase * 1.15 - abs(position.x) * 0.42 - spineT * 2.4) * lateralExtent * uTailAmp * 1.15;
+
+										transformed.x += lateralS + uTurnLag * pow(max(spineT, 0.0001), 1.45) * 2.8;
+										transformed.z += dorsalWave + limbFlutter;
+
+										// Snout jaw opening & neck flare when breathing runes
 										float frontMask = smoothstep(-2.0, 7.5, position.y);
 										float lowerHalf = smoothstep(-4.0, -7.2, position.z);
 										float upperHalf = smoothstep(-7.5, -11.8, position.z);
-										transformed.z += uJawOpen * frontMask * lowerHalf * 2.2;
+										transformed.z += uJawOpen * frontMask * lowerHalf * 2.25;
 										transformed.z -= uJawOpen * frontMask * upperHalf * 1.45;
 										transformed.y += uJawOpen * frontMask * 0.85;`,
 									);
 							};
-							emissiveMat.customProgramCacheKey = () => "kn-dragon-jaw-v1";
+							emissiveMat.customProgramCacheKey = () =>
+								"kn-dragon-serpentine-v2";
 						}
 					}
 				});
@@ -241,12 +264,15 @@ export function ZombieDragonPromptStage({
 
 				let curX = 0;
 				let curY = 0.05;
-				let curZ = -0.45;
-				let curScale = 0.84;
-				let curYaw = 0.85;
+				let curZ = -0.35;
+				let curScale = 0.86;
+				let curYaw = 0.88;
 				let curRoll = 0;
 				let curHeadPitch = 0;
 				let curJawOpen = 0;
+				let curTailAmp = 0.95;
+				let curTurnLag = 0;
+				let wavePhase = 0;
 				let lastTime = performance.now();
 				let lastDepthReport = "";
 
@@ -263,7 +289,7 @@ export function ZombieDragonPromptStage({
 					const curState = stateRef.current;
 					const active = curState !== "idle";
 
-					// Idle patrol: Zombie Dragon flies continuously in a wide figure-8 patrol loop.
+					// Idle patrol: Zombie Dragon swims continuously along a wide figure-8 path with spine-to-tail undulation.
 					// Active (typing / speaking / thinking): swoops straight forward to foreground-left and breathes words.
 					const halfVisibleW =
 						Math.tan((34 * Math.PI) / 360) * 3.05 * camera.aspect;
@@ -275,45 +301,59 @@ export function ZombieDragonPromptStage({
 						1.55,
 						Math.max(0.78, halfVisibleW * 0.22),
 					);
-					const patrolVx = Math.cos(elapsed * 0.92);
+					const patrolVx = Math.cos(elapsed * 0.78);
+					const patrolVy = Math.cos(elapsed * 1.56);
 					const targetX = active
 						? activeHoldX
-						: Math.sin(elapsed * 0.92) * patrolSpanX;
+						: Math.sin(elapsed * 0.78) * patrolSpanX;
 					const targetY = active
-						? 0.04 + Math.sin(elapsed * 2.6) * 0.03
-						: Math.sin(elapsed * 1.84) * 0.22 + 0.04;
+						? 0.04 + Math.sin(elapsed * 2.4) * 0.03
+						: Math.sin(elapsed * 1.56) * 0.22 + 0.03;
 					const targetZ =
 						curState === "speaking" || curState === "typing"
-							? 0.72
+							? 0.74
 							: curState === "thinking"
-								? 0.36
-								: -0.45 + Math.cos(elapsed * 0.92) * 0.24;
-					const targetScale = active ? 1.16 : 0.84;
-					const targetYaw = active ? 0.86 : patrolVx >= 0 ? 0.95 : -0.95;
+								? 0.38
+								: -0.35 + Math.cos(elapsed * 0.78) * 0.26;
+					const targetScale = active ? 1.16 : 0.86;
+					const targetYaw = active ? 0.86 : patrolVx >= 0 ? 0.92 : -0.92;
 					const targetRoll = active
-						? Math.sin(elapsed * 6.0) * 0.04
-						: -patrolVx * 0.16;
+						? Math.sin(elapsed * 5.0) * 0.035
+						: -patrolVx * 0.14;
 					const targetHeadPitch = active
-						? -0.2 + Math.sin(elapsed * 8.5) * 0.08
-						: Math.sin(elapsed * 4.4) * 0.12;
+						? -0.2 + Math.sin(elapsed * 8.0) * 0.08
+						: patrolVy * 0.18;
 					const targetJawOpen =
 						curState === "speaking" || curState === "typing"
 							? 0.62 + Math.abs(Math.sin(elapsed * 9.0)) * 0.44
 							: curState === "thinking"
 								? 0.32 + Math.abs(Math.sin(elapsed * 5.0)) * 0.25
 								: 0.04;
+					const targetTailAmp = active
+						? 0.44
+						: 0.92 + Math.abs(patrolVx) * 0.36;
+					const targetTurnLag = active
+						? Math.sin(elapsed * 2.2) * 0.12
+						: -patrolVx * 0.7;
 
-					const damp = Math.min(1, dt * (active ? 6.8 : 2.8));
+					const damp = Math.min(1, dt * (active ? 6.4 : 3.2));
 					curX += (targetX - curX) * damp;
 					curY += (targetY - curY) * damp;
 					curZ += (targetZ - curZ) * damp;
 					curScale += (targetScale - curScale) * damp;
 					curYaw +=
-						(targetYaw - curYaw) * Math.min(1, dt * (active ? 7.0 : 3.2));
+						(targetYaw - curYaw) * Math.min(1, dt * (active ? 7.0 : 3.6));
 					curRoll += (targetRoll - curRoll) * damp;
 					curHeadPitch += (targetHeadPitch - curHeadPitch) * damp;
 					curJawOpen += (targetJawOpen - curJawOpen) * damp;
+					curTailAmp += (targetTailAmp - curTailAmp) * damp;
+					curTurnLag += (targetTurnLag - curTurnLag) * damp;
+					wavePhase += dt * (active ? 5.6 : 4.2 + Math.abs(patrolVx) * 3.4);
+
 					jawUniform.value = curJawOpen;
+					wavePhaseUniform.value = wavePhase;
+					tailAmpUniform.value = curTailAmp;
+					turnLagUniform.value = curTurnLag;
 
 					pivot.position.x = curX;
 					pivot.position.z = curZ;
@@ -482,6 +522,7 @@ export function ZombieDragonPromptStage({
 			}
 			className={`arcane-dragon-stage is-${state} renderer-${rendererKind}`}
 		>
+			<NightSkyBackdrop reducedMotion={reducedMotion} />
 			<div className="arcane-dragon-aura" aria-hidden="true" />
 			<div
 				ref={webglHostRef}
