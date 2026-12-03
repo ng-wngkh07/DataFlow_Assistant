@@ -186,8 +186,15 @@ html[data-theme="daylight"] {
 }
 
 .kn-sidebar.is-collapsed {
-	width: 74px;
-	padding: 14px 10px;
+	width: 68px;
+	padding: 12px 8px;
+}
+
+.kn-sidebar.is-collapsed .kn-logo-btn,
+.kn-sidebar.is-collapsed .kn-nav-pill {
+	justify-content: center;
+	padding-left: 6px;
+	padding-right: 6px;
 }
 
 .kn-logo-btn {
@@ -438,13 +445,13 @@ html[data-theme="daylight"] {
 	background-size: cover;
 	background-position: center;
 	background-repeat: no-repeat;
-	opacity: 0.44;
-	filter: saturate(0.88) contrast(1.06);
+	opacity: 0.66;
+	filter: saturate(0.96) contrast(1.12) brightness(1.06);
 }
 
 .kn-night-sky-backdrop.is-daylight .kn-night-sky-photo {
-	opacity: 0.32;
-	filter: saturate(0.86) contrast(1.06);
+	opacity: 0.42;
+	filter: saturate(0.92) contrast(1.1);
 }
 
 .kn-night-sky-scrim {
@@ -454,8 +461,8 @@ html[data-theme="daylight"] {
 		radial-gradient(rgba(163, 158, 194, 0.14) 1.2px, transparent 1.2px),
 		linear-gradient(
 			180deg,
-			rgba(11, 10, 20, 0.48) 0%,
-			rgba(14, 12, 26, 0.68) 100%
+			rgba(9, 8, 18, 0.24) 0%,
+			rgba(12, 10, 24, 0.44) 100%
 		);
 	background-size:
 		24px 24px,
@@ -467,8 +474,8 @@ html[data-theme="daylight"] {
 		radial-gradient(rgba(124, 58, 237, 0.12) 1.2px, transparent 1.2px),
 		linear-gradient(
 			180deg,
-			rgba(222, 218, 246, 0.56) 0%,
-			rgba(238, 235, 252, 0.68) 100%
+			rgba(220, 216, 246, 0.46) 0%,
+			rgba(236, 233, 252, 0.58) 100%
 		);
 	background-size:
 		24px 24px,
@@ -484,15 +491,15 @@ html[data-theme="daylight"] {
 
 .kn-shooting-star {
 	position: absolute;
-	height: 2px;
+	height: 2.5px;
 	border-radius: 999px;
 	background: linear-gradient(
 		90deg,
 		rgba(45, 212, 191, 0),
-		rgba(168, 85, 247, 0.55) 55%,
-		rgba(244, 243, 255, 0.92) 100%
+		rgba(168, 85, 247, 0.72) 52%,
+		rgba(248, 250, 255, 0.98) 100%
 	);
-	box-shadow: 0 0 8px rgba(45, 212, 191, 0.45);
+	box-shadow: 0 0 10px rgba(45, 212, 191, 0.6);
 	opacity: 0;
 	transform-origin: right center;
 	will-change: transform, opacity;
@@ -505,53 +512,59 @@ html[data-theme="daylight"] {
 	content: "";
 	position: absolute;
 	right: -1px;
-	top: -1.5px;
-	width: 5px;
-	height: 5px;
+	top: -2px;
+	width: 6px;
+	height: 6px;
 	border-radius: 999px;
-	background: #f4f3ff;
+	background: #ffffff;
 	box-shadow:
-		0 0 8px #2dd4bf,
-		0 0 12px #a855f7;
+		0 0 10px #2dd4bf,
+		0 0 16px #a855f7;
 }
 
 .kn-night-sky-backdrop.is-daylight .kn-shooting-star {
 	background: linear-gradient(
 		90deg,
 		rgba(124, 58, 237, 0),
-		rgba(13, 148, 136, 0.32) 60%,
-		rgba(124, 58, 237, 0.62) 100%
+		rgba(13, 148, 136, 0.48) 55%,
+		rgba(91, 33, 182, 0.85) 100%
 	);
-	box-shadow: none;
+	box-shadow: 0 0 6px rgba(124, 58, 237, 0.35);
 }
 
 .kn-night-sky-backdrop.is-daylight .kn-shooting-star::after {
-	background: #7c3aed;
-	box-shadow: 0 0 6px rgba(13, 148, 136, 0.45);
+	background: #5b21b6;
+	box-shadow: 0 0 8px rgba(13, 148, 136, 0.65);
 }
 
 @keyframes kn-meteor-fall {
 	0% {
 		opacity: 0;
-		transform: translate3d(-120px, -90px, 0) rotate(28deg) scaleX(0.4);
+		transform: translate3d(-140px, -100px, 0) rotate(28deg) scaleX(0.45);
 	}
-	8% {
-		opacity: 0.78;
+	12% {
+		opacity: 0.95;
 	}
-	22% {
-		opacity: 0.82;
-		transform: translate3d(240px, 135px, 0) rotate(28deg) scaleX(1.05);
+	38% {
+		opacity: 0.92;
+		transform: translate3d(280px, 165px, 0) rotate(28deg) scaleX(1.1);
 	}
-	30%,
+	48%,
 	100% {
 		opacity: 0;
-		transform: translate3d(340px, 195px, 0) rotate(28deg) scaleX(0.2);
+		transform: translate3d(380px, 220px, 0) rotate(28deg) scaleX(0.2);
 	}
 }
 
 /* React Flow Overrides & Node Hierarchy */
+.kn-dot-canvas .react-flow,
+.kn-dot-canvas .react-flow__renderer,
+.kn-dot-canvas .react-flow__pane,
 .kn-dot-canvas .react-flow__background {
+	--xy-background-color: transparent;
+	--xy-background-color-default: transparent;
 	background: transparent;
+	background-color: transparent;
 }
 
 .kn-dot-canvas .react-flow__controls {
@@ -653,8 +666,8 @@ html[data-theme="daylight"] {
 	align-items: center;
 	justify-content: center;
 	position: relative;
-	transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
-	animation: kn-ghost-float 2.8s ease-in-out infinite;
+	transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+	animation: kn-ghost-float 5.4s ease-in-out infinite;
 	will-change: transform;
 }
 
@@ -665,10 +678,10 @@ html[data-theme="daylight"] {
 @keyframes kn-ghost-float {
 	0%,
 	100% {
-		transform: translate3d(0, 0, 0) rotate(-1.5deg);
+		transform: translate3d(0, 0, 0) rotate(-1deg);
 	}
 	50% {
-		transform: translate3d(0, -4px, 0) rotate(2deg);
+		transform: translate3d(0, -2.5px, 0) rotate(1.2deg);
 	}
 }
 
@@ -781,8 +794,18 @@ html[data-theme="daylight"] {
 
 .arcane-dragon-lottie.is-idle,
 .arcane-dragon-svg-fallback.is-idle {
-	transform: translate3d(0, -6px, 0) scale(0.84);
-	opacity: 0.88;
+	opacity: 0.9;
+	animation: kn-dragon-patrol-flight 5.6s ease-in-out infinite;
+}
+
+@keyframes kn-dragon-patrol-flight {
+	0%,
+	100% {
+		transform: translate3d(0, 0, 0) scale(0.86);
+	}
+	50% {
+		transform: translate3d(42%, -8px, 0) scale(0.86);
+	}
 }
 
 .arcane-dragon-jaw-badge {
@@ -1134,14 +1157,15 @@ html[data-theme="daylight"] {
 	position: fixed;
 	left: 0;
 	top: 0;
-	width: 40px;
-	height: 40px;
+	width: 34px;
+	height: 34px;
 	display: flex;
 	align-items: center;
 	justify-content: center;
 	pointer-events: none;
 	will-change: transform;
-	filter: drop-shadow(0 0 10px var(--color-glow));
+	opacity: 0.85;
+	filter: drop-shadow(0 0 8px var(--color-glow));
 }
 
 /* Bookmark-Edge Zombie Parade (Left -> Right Continuous Loop) */
@@ -1262,6 +1286,8 @@ dialog.kn-dialog::backdrop {
 	.kn-edge-energy,
 	.arcane-dragon-rune-chip,
 	.arcane-dragon-mist,
+	.arcane-dragon-lottie.is-idle,
+	.arcane-dragon-svg-fallback.is-idle,
 	.kn-shooting-star,
 	.kn-zombie-track,
 	.kn-zombie-walker,
@@ -1275,6 +1301,8 @@ dialog.kn-dialog::backdrop {
 [data-reduced-motion="true"] .kn-edge-energy,
 [data-reduced-motion="true"] .arcane-dragon-rune-chip,
 [data-reduced-motion="true"] .arcane-dragon-mist,
+[data-reduced-motion="true"] .arcane-dragon-lottie.is-idle,
+[data-reduced-motion="true"] .arcane-dragon-svg-fallback.is-idle,
 [data-reduced-motion="true"] .kn-shooting-star,
 [data-reduced-motion="true"] .kn-zombie-track,
 [data-reduced-motion="true"] .kn-zombie-walker,

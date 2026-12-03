@@ -1,7 +1,7 @@
 import "@xyflow/react/dist/style.css";
-import { Controls, MiniMap, ReactFlow } from "@xyflow/react";
+import { Controls, MiniMap, ReactFlow, useReactFlow } from "@xyflow/react";
 import dagre from "dagre";
-import { useMemo, useState } from "react";
+import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { computePlanLineage, describeStepHuman } from "../../domain/index.ts";
 import type { WorkspaceController } from "../controller/useDataFlowWorkspace.ts";
 import { tr } from "../i18n.ts";
@@ -17,16 +17,55 @@ import { type ArcaneFlowEdgeType, FlowEdge } from "./flow/FlowEdge.tsx";
 const nodeTypes = { dataFlowNode: DataFlowNode };
 const edgeTypes = { arcaneEdge: FlowEdge };
 
+function AutoFitFlowViewport({
+	hostRef,
+	nodeCount,
+	isHorizontal,
+}: {
+	hostRef: RefObject<HTMLDivElement | null>;
+	nodeCount: number;
+	isHorizontal: boolean;
+}) {
+	const { fitView } = useReactFlow();
+
+	useEffect(() => {
+		const trigger = () => {
+			window.requestAnimationFrame(() => {
+				void fitView({
+					padding: nodeCount > 4 ? 0.16 : 0.2,
+					duration: isHorizontal ? 160 : 180,
+				});
+			});
+		};
+		trigger();
+		const hostEl = hostRef.current;
+		if (!hostEl || typeof ResizeObserver === "undefined") return;
+		const ro = new ResizeObserver(trigger);
+		ro.observe(hostEl);
+		return () => ro.disconnect();
+	}, [fitView, hostRef, nodeCount, isHorizontal]);
+
+	return null;
+}
+
 export interface PlanFlowCanvasProps {
 	ws: WorkspaceController;
 	onQuickAddStep: () => void;
+	onClose?: () => void;
+	flexStyle?: string;
 }
 
-export function PlanFlowCanvas({ ws, onQuickAddStep }: PlanFlowCanvasProps) {
+export function PlanFlowCanvas({
+	ws,
+	onQuickAddStep,
+	onClose,
+	flexStyle,
+}: PlanFlowCanvasProps) {
 	const [isHorizontal, setIsHorizontal] = useState(true);
 	const [showMiniMap, setShowMiniMap] = useState(true);
 	const [viewMode, setViewMode] = useState<"graph" | "list">("graph");
 	const [lineageColumnId, setLineageColumnId] = useState<string>("");
+	const reactFlowHostRef = useRef<HTMLDivElement | null>(null);
 
 	const columns = ws.descriptor?.columns ?? [];
 	const steps = ws.plan.steps;
@@ -258,7 +297,11 @@ export function PlanFlowCanvas({ ws, onQuickAddStep }: PlanFlowCanvasProps) {
 	]);
 
 	return (
-		<div className="flex-1 min-w-0 min-h-0 flex flex-col kn-dot-canvas rounded-2xl border overflow-hidden">
+		<div
+			className="flex-1 min-w-0 min-h-0 flex flex-col kn-dot-canvas rounded-2xl border overflow-hidden"
+			style={flexStyle ? { flex: flexStyle } : undefined}
+			data-testid="plan-flow-canvas-panel"
+		>
 			<NightSkyBackdrop theme={ws.theme} reducedMotion={ws.reducedMotion} />
 			{/* Canvas Top Toolbar */}
 			<div
@@ -335,12 +378,24 @@ export function PlanFlowCanvas({ ws, onQuickAddStep }: PlanFlowCanvasProps) {
 					>
 						+ {tr(ws.locale, "Thêm bước", "Add Step")}
 					</button>
+					{onClose ? (
+						<button
+							type="button"
+							className="kn-btn kn-btn-sm"
+							onClick={onClose}
+							data-testid="close-flow-canvas-btn"
+							title={tr(ws.locale, "Ẩn sơ đồ quy trình", "Hide Pipeline Graph")}
+						>
+							{tr(ws.locale, "Ẩn", "Hide")}
+						</button>
+					) : null}
 				</div>
 			</div>
 
 			{/* Graph OR Accessible List View */}
 			{viewMode === "graph" ? (
 				<div
+					ref={reactFlowHostRef}
 					className="flex-1 min-h-0 relative z-[1]"
 					data-testid="plan-flow-reactflow"
 				>
@@ -354,7 +409,18 @@ export function PlanFlowCanvas({ ws, onQuickAddStep }: PlanFlowCanvasProps) {
 						minZoom={0.35}
 						maxZoom={1.7}
 						proOptions={{ hideAttribution: true }}
+						style={{
+							position: "relative",
+							zIndex: 1,
+							background: "transparent",
+							backgroundColor: "transparent",
+						}}
 					>
+						<AutoFitFlowViewport
+							hostRef={reactFlowHostRef}
+							nodeCount={nodes.length}
+							isHorizontal={isHorizontal}
+						/>
 						<Controls showInteractive={false} />
 						{showMiniMap ? (
 							<MiniMap

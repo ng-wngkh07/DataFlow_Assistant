@@ -239,9 +239,12 @@ export function ZombieDragonPromptStage({
 
 				setRendererKind("webgl");
 
-				let curX = -0.96;
-				let curZ = -0.8;
-				let curScale = 0.78;
+				let curX = 0;
+				let curY = 0.05;
+				let curZ = -0.45;
+				let curScale = 0.84;
+				let curYaw = 0.85;
+				let curRoll = 0;
 				let curHeadPitch = 0;
 				let curJawOpen = 0;
 				let lastTime = performance.now();
@@ -260,48 +263,72 @@ export function ZombieDragonPromptStage({
 					const curState = stateRef.current;
 					const active = curState !== "idle";
 
-					const targetX = active ? -0.82 : -1.04;
+					// Idle patrol: Zombie Dragon flies continuously in a wide figure-8 patrol loop.
+					// Active (typing / speaking / thinking): swoops straight forward to foreground-left and breathes words.
+					const halfVisibleW =
+						Math.tan((34 * Math.PI) / 360) * 3.05 * camera.aspect;
+					const patrolSpanX = Math.max(
+						1.05,
+						Math.min(2.6, halfVisibleW * 0.56),
+					);
+					const activeHoldX = -Math.min(
+						1.55,
+						Math.max(0.78, halfVisibleW * 0.22),
+					);
+					const patrolVx = Math.cos(elapsed * 0.92);
+					const targetX = active
+						? activeHoldX
+						: Math.sin(elapsed * 0.92) * patrolSpanX;
+					const targetY = active
+						? 0.04 + Math.sin(elapsed * 2.6) * 0.03
+						: Math.sin(elapsed * 1.84) * 0.22 + 0.04;
 					const targetZ =
 						curState === "speaking" || curState === "typing"
-							? 0.36
+							? 0.72
 							: curState === "thinking"
-								? 0.14
-								: -0.8;
-					const targetScale = active ? 1.05 : 0.78;
+								? 0.36
+								: -0.45 + Math.cos(elapsed * 0.92) * 0.24;
+					const targetScale = active ? 1.16 : 0.84;
+					const targetYaw = active ? 0.86 : patrolVx >= 0 ? 0.95 : -0.95;
+					const targetRoll = active
+						? Math.sin(elapsed * 6.0) * 0.04
+						: -patrolVx * 0.16;
 					const targetHeadPitch = active
-						? -0.18 + Math.sin(elapsed * 8.5) * 0.08
-						: 0.04;
+						? -0.2 + Math.sin(elapsed * 8.5) * 0.08
+						: Math.sin(elapsed * 4.4) * 0.12;
 					const targetJawOpen =
 						curState === "speaking" || curState === "typing"
-							? 0.58 + Math.abs(Math.sin(elapsed * 9.0)) * 0.44
+							? 0.62 + Math.abs(Math.sin(elapsed * 9.0)) * 0.44
 							: curState === "thinking"
-								? 0.3 + Math.abs(Math.sin(elapsed * 5.0)) * 0.25
+								? 0.32 + Math.abs(Math.sin(elapsed * 5.0)) * 0.25
 								: 0.04;
 
-					const damp = Math.min(1, dt * (active ? 6.4 : 2.1));
+					const damp = Math.min(1, dt * (active ? 6.8 : 2.8));
 					curX += (targetX - curX) * damp;
+					curY += (targetY - curY) * damp;
 					curZ += (targetZ - curZ) * damp;
 					curScale += (targetScale - curScale) * damp;
+					curYaw +=
+						(targetYaw - curYaw) * Math.min(1, dt * (active ? 7.0 : 3.2));
+					curRoll += (targetRoll - curRoll) * damp;
 					curHeadPitch += (targetHeadPitch - curHeadPitch) * damp;
 					curJawOpen += (targetJawOpen - curJawOpen) * damp;
 					jawUniform.value = curJawOpen;
 
 					pivot.position.x = curX;
 					pivot.position.z = curZ;
-					pivot.position.y =
-						(active ? 0.04 : -0.02) + Math.sin(elapsed * 2.4) * 0.035;
-					pivot.rotation.y =
-						(active ? 0.86 : 0.54) + Math.sin(elapsed * 1.4) * 0.1;
+					pivot.position.y = curY;
+					pivot.rotation.y = curYaw + Math.sin(elapsed * 1.4) * 0.08;
 					pivot.rotation.x = curHeadPitch * 0.45;
-					pivot.rotation.z = active ? Math.sin(elapsed * 6.0) * 0.04 : 0;
+					pivot.rotation.z = curRoll;
 					pivot.scale.setScalar(curScale);
 
-					mintMuzzleGlow.position.set(curX + 0.48, 0.08, curZ + 0.45);
+					mintMuzzleGlow.position.set(curX + 0.48, curY + 0.08, curZ + 0.45);
 					mintMuzzleGlow.intensity = active
-						? 2.6 + Math.sin(elapsed * 10) * 0.7
+						? 2.8 + Math.sin(elapsed * 10) * 0.75
 						: themeRef.current === "exorcist"
-							? 1.0
-							: 0.8;
+							? 1.1
+							: 0.85;
 
 					// Spray luminescent breath orbs from dragon mouth (left) outward to speech area (right)
 					for (const orb of orbs) {
@@ -341,9 +368,15 @@ export function ZombieDragonPromptStage({
 					renderer.setSize(nextW, height);
 				};
 				window.addEventListener("resize", onResize);
+				const ro =
+					typeof ResizeObserver !== "undefined"
+						? new ResizeObserver(onResize)
+						: null;
+				ro?.observe(webglHostRef.current);
 
 				cleanupThree = () => {
 					window.removeEventListener("resize", onResize);
+					ro?.disconnect();
 					canvasEl.removeEventListener("webglcontextlost", handleContextLost);
 					if (rafId !== null) cancelAnimationFrame(rafId);
 					scene.traverse((obj) => {
@@ -514,8 +547,8 @@ export function ZombieDragonPromptStage({
 								? "Đang biên dịch luồng..."
 								: "Synthesizing pipeline..."
 							: locale === "vi"
-								? "Rồng gác cổng · Lùi chờ lệnh"
-								: "Dragon guardian · Resting"}
+								? "Rồng gác cổng đang bay tuần tra chờ lệnh"
+								: "Dragon guardian · Patrolling"}
 				</span>
 				{onReplayRoar ? (
 					<button

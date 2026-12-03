@@ -53,7 +53,8 @@ export interface SuggestionHubProps {
 	ws: WorkspaceController;
 	collapsed: boolean;
 	onToggleCollapse: () => void;
-	width: number;
+	width?: number;
+	flexStyle?: string;
 }
 
 const TABS: Array<{
@@ -93,6 +94,7 @@ export function SuggestionHub({
 	collapsed,
 	onToggleCollapse,
 	width,
+	flexStyle,
 }: SuggestionHubProps) {
 	const columns = ws.descriptor?.columns ?? [];
 	const [isTyping, setIsTyping] = useState(false);
@@ -547,8 +549,12 @@ export function SuggestionHub({
 
 	return (
 		<aside
-			className="shrink-0 kn-surface flex flex-col min-h-0 overflow-hidden"
-			style={{ width }}
+			className="shrink-0 kn-surface flex flex-col min-w-0 min-h-0 overflow-hidden"
+			style={
+				flexStyle
+					? { flex: flexStyle, minWidth: 320 }
+					: { width: width ?? 440, minWidth: 300 }
+			}
 			data-testid="suggestion-hub"
 		>
 			{/* Header + Collapse Button */}
