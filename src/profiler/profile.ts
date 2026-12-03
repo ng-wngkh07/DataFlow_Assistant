@@ -1,9 +1,11 @@
+import { createBoundScan } from "../domain/bound-rules.ts";
 import {
 	type CanonicalCell,
 	type CanonicalRow,
 	type ColumnDescriptor,
 	type ColumnProfileStats,
 	canonicalCellDisplay,
+	canonicalCellEquals,
 	canonicalCellKey,
 	canonicalCellToNumber,
 	canonicalDigestHex,
@@ -18,6 +20,7 @@ import {
 	type SnapshotTable,
 	summarizeOutliers,
 } from "../domain/index.ts";
+import { profileDecision } from "../domain/normalization-warning.ts";
 import { auditSheetFormulas } from "./formula.ts";
 
 export function isCellMissingByPolicy(
@@ -34,6 +37,17 @@ export function isCellMissingByPolicy(
 		}
 	}
 	return false;
+}
+
+function matchesTarget(
+	cell: CanonicalCell,
+	target: PolicySnapshot["columnTargetTypes"][string],
+) {
+	if (target === "decimal")
+		return cell.tag === "integer" || cell.tag === "decimal";
+	if (target === "date" && cell.tag === "text")
+		return classifyDateString(cell.value) === "iso_valid";
+	return cell.tag === target;
 }
 
 function hasInvisibleOrControlChar(input: string): boolean {
@@ -213,24 +227,7 @@ export function computeHealthScore(
 			const cell = row.cells[col.columnId];
 			if (isCellMissingByPolicy(cell, col.columnId, policy) || !cell) continue;
 			checkedValidityCells += 1;
-			let isValid = false;
-			if (targetType === "text") {
-				isValid = cell.tag === "text";
-			} else if (targetType === "integer") {
-				isValid = cell.tag === "integer";
-			} else if (targetType === "decimal") {
-				isValid = cell.tag === "integer" || cell.tag === "decimal";
-			} else if (targetType === "boolean") {
-				isValid = cell.tag === "boolean";
-			} else if (targetType === "date") {
-				isValid =
-					cell.tag === "date" ||
-					(cell.tag === "text" &&
-						classifyDateString(cell.value) === "iso_valid");
-			} else if (targetType === "timestamp") {
-				isValid = cell.tag === "timestamp";
-			}
-			if (isValid) validCells += 1;
+			if (matchesTarget(cell, targetType)) validCells += 1;
 		}
 	}
 	const validity = buildHealthComponent(
@@ -271,7 +268,7 @@ export function computeHealthScore(
 	};
 }
 
-function buildXlsxAddressCellMap(
+export function buildXlsxAddressCellMap(
 	snapshot: SnapshotTable,
 ): Map<string, CanonicalCell> {
 	const map = new Map<string, CanonicalCell>();
@@ -291,10 +288,19 @@ function buildXlsxAddressCellMap(
 			row.locator.kind === "xlsx"
 				? Number(row.locator.address.replace(/^[A-Z]+/i, ""))
 				: row.rid + 1;
+		const letters =
+			row.locator.kind === "xlsx"
+				? row.locator.address.match(/^[A-Z]+/i)?.[0].toUpperCase()
+				: "A";
+		const offset =
+			Array.from(letters ?? "A").reduce(
+				(n, c) => 26 * n + c.charCodeAt(0) - 64,
+				0,
+			) - 1;
 		for (const col of snapshot.descriptor.columns) {
 			const cell = row.cells[col.columnId];
 			if (cell) {
-				map.set(`${colLetters(col.ordinal)}${rowNum}`, cell);
+				map.set(`${colLetters(offset + col.ordinal)}${rowNum}`, cell);
 			}
 		}
 	}
@@ -322,7 +328,9 @@ export function profileSnapshot(
 	const formulaAudits: FormulaAuditSummary[] = [];
 	if (snapshot.formulas.length > 0) {
 		const rawMap = buildXlsxAddressCellMap(snapshot);
-		const audits = auditSheetFormulas(snapshot.formulas, rawMap);
+		const audits = auditSheetFormulas(snapshot.formulas, rawMap, {
+			hasComparisonPolicy: policy.formulaComparison !== "undecided",
+		});
 		for (const a of audits) {
 			formulaAudits.push({
 				sheetId: a.sheetId,
@@ -396,7 +404,8 @@ export function profileSnapshot(
 		const dmyOnlyRids: number[] = [];
 		const mdyOnlyRids: number[] = [];
 		const ambiguousDateRids: number[] = [];
-		const invalidNumericRids: number[] = [];
+		const mismatchedRids: number[] = [];
+		const targetType = policy.columnTargetTypes[col.columnId];
 		const negativeMetricRids: number[] = [];
 		const badContactRids: number[] = [];
 		const distinctSet = new Set<string>();
@@ -426,6 +435,8 @@ export function profileSnapshot(
 				continue;
 			}
 
+			if (targetType && cell && !matchesTarget(cell, targetType))
+				mismatchedRids.push(row.rid);
 			const display = canonicalCellDisplay(cell);
 			distinctSet.add(canonicalCellKey(cell));
 			if (
@@ -449,12 +460,6 @@ export function profileSnapshot(
 				if (display.length > 0) {
 					if (minStr === null || display < minStr) minStr = display;
 					if (maxStr === null || display > maxStr) maxStr = display;
-				}
-				if (
-					policy.columnTargetTypes[col.columnId] === "integer" ||
-					policy.columnTargetTypes[col.columnId] === "decimal"
-				) {
-					invalidNumericRids.push(row.rid);
 				}
 			}
 
@@ -489,6 +494,32 @@ export function profileSnapshot(
 			}
 		}
 
+		if (
+			(policy.columnRoles[col.columnId] ?? col.inferredRole) === "id" &&
+			leadingZeroCount > 0
+		)
+			diagnostics.push({
+				...profileDecision(
+					"TXT05",
+					`column:${col.columnId}`,
+					"identifier_leading_zero",
+					leadingZeroCount,
+				),
+				columnId: col.columnId,
+			});
+		if (
+			!policy.columnRoles[col.columnId] &&
+			/^(?:field|value|column|cột)(?:[ _-]*\d+)?$/i.test(col.sourceLabel)
+		)
+			diagnostics.push({
+				...profileDecision(
+					"SCH02",
+					`column:${col.columnId}`,
+					"generic_column_label",
+					1,
+				),
+				columnId: col.columnId,
+			});
 		columnProfiles.push({
 			columnId: col.columnId,
 			sourceLabel: col.sourceLabel,
@@ -498,16 +529,35 @@ export function profileSnapshot(
 			totalRows: rows.length,
 			missingCount: missingRids.length,
 			distinctCount: distinctSet.size,
-			invalidCount:
-				invalidDateRids.length +
-				invalidNumericRids.length +
-				badContactRids.length,
+			invalidCount: new Set([
+				...invalidDateRids,
+				...mismatchedRids,
+				...badContactRids,
+			]).size,
 			leadingZeroCount,
 			minValue: minNum !== null ? String(minNum) : minStr,
 			maxValue: maxNum !== null ? String(maxNum) : maxStr,
 			sampleValues: samples,
 		});
 
+		if (mismatchedRids.length) {
+			diagnostics.push({
+				id: "prof-sch06-" + col.columnId,
+				family: "SCH06",
+				reason: "confirmed_target_type_mismatch",
+				ruleVersion: 1,
+				status: "VIOLATION",
+				severity: "warning",
+				scope: "column:" + col.columnId,
+				columnId: col.columnId,
+				rid: mismatchedRids[0],
+				affectedRids: mismatchedRids.slice(0, 500),
+				count: mismatchedRids.length,
+				denominator: rows.length - missingRids.length,
+				messageKey: "diag.sch06.type",
+				safeArgs: { columnId: col.columnId, count: mismatchedRids.length },
+			});
+		}
 		if (missingRids.length > 0) {
 			const isRequired = policy.requiredColumns.includes(col.columnId);
 			diagnostics.push({
@@ -776,6 +826,16 @@ export function profileSnapshot(
 		}
 	}
 
+	if (policy.boundRules?.length) {
+		const scan = createBoundScan(policy, snapshot.descriptor.format);
+		for (const row of rows)
+			scan.visit(row.rid, (id) =>
+				isCellMissingByPolicy(row.cells[id], id, policy)
+					? undefined
+					: canonicalCellDisplay(row.cells[id]),
+			);
+		diagnostics.push(...scan.diagnostics());
+	}
 	const health = computeHealthScore(columns, rows, policy, "raw_full", {
 		consistencyPassed,
 		consistencyDenominator,
@@ -793,4 +853,29 @@ export function profileSnapshot(
 		uncheckedCount: 0,
 		excludedCount: 0,
 	};
+}
+
+export function staleFormulaWarnings(
+	snapshot: SnapshotTable,
+	rows: SnapshotTable["rows"],
+): DiagnosticRecord[] {
+	if (!snapshot.formulas.length) return [];
+	const raw = buildXlsxAddressCellMap(snapshot),
+		cleaned = buildXlsxAddressCellMap({ ...snapshot, rows });
+	const mutated = new Set<string>(),
+		removed = new Set<string>();
+	for (const [addr, cell] of raw) {
+		if (!cleaned.has(addr)) removed.add(addr);
+		else if (!canonicalCellEquals(cell, cleaned.get(addr))) mutated.add(addr);
+	}
+	if (!mutated.size && !removed.size) return [];
+	return auditSheetFormulas(snapshot.formulas, raw, {
+		cleanedCellMap: cleaned,
+		mutatedAddresses: mutated,
+		removedAddresses: removed,
+	}).flatMap((a) =>
+		removed.has(a.address)
+			? []
+			: a.diagnostics.filter((d) => d.family === "FX08"),
+	);
 }

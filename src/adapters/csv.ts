@@ -493,6 +493,23 @@ function classifyCsvCell(raw: string): CanonicalCell {
 /**
  * 4-gate CSV importer per docs/algorithms/input-and-profiling.md.
  */
+export function suggestedHeader(
+	rows: readonly (readonly string[])[],
+): number | undefined {
+	if (!rows.length) return;
+	for (let i = 0; i < rows.length - 1; i++) {
+		const fields = rows[i] ?? [];
+		if (fields.filter((s) => s.trim()).length <= 1) continue;
+		if (
+			i > 0 &&
+			fields.every((s) => s.trim() && /\p{L}/u.test(s)) &&
+			rows[i + 1]?.length === fields.length
+		)
+			return i;
+		return;
+	}
+}
+
 export function importCsvBytes(
 	bytes: Uint8Array,
 	options: CsvImportOptions = {},
@@ -682,6 +699,28 @@ export function importCsvBytes(
 		};
 	}
 
+	if (
+		options.headerRowIndex === undefined &&
+		options.hasHeader === undefined &&
+		suggestedHeader(effectiveRecords.slice(0, 14).map((r) => r.fields)) !==
+			undefined
+	) {
+		return {
+			kind: "needs_input",
+			fault: createFault({
+				code: "AMBIGUOUS_LAYOUT",
+				family: "IMP07",
+				reason: "possible_title_before_header",
+				phase: "IMPORT",
+				retryKind: "after_input",
+			}),
+			candidates: {
+				delimiters: [delimiter],
+				singleColumn: false,
+				sampleLines: text.split(/\r?\n/).slice(0, 5),
+			},
+		};
+	}
 	const expectedWidth = headerRec.fields.length;
 	if (expectedWidth > maxColumns) {
 		return {

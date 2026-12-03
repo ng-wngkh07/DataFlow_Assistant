@@ -13,7 +13,7 @@ import {
 	buildPreviewReport,
 	validateAndNormalizePlan,
 } from "../planner/planner.ts";
-import { profileSnapshot } from "../profiler/profile.ts";
+import { profileSnapshot, staleFormulaWarnings } from "../profiler/profile.ts";
 import { verifyStageReadback } from "../verifier/verifier.ts";
 import {
 	buildDashboardSeries,
@@ -70,7 +70,11 @@ export function createDataFlowScheduler(options?: {
 					if (res.kind === "needs_input") {
 						return {
 							kind: "needs_input",
-							data: { fault: res.fault, availableSheets: res.availableSheets },
+							data: {
+								fault: res.fault,
+								availableSheets: res.availableSheets,
+								headerChoice: res.headerChoice,
+							},
 						};
 					}
 					return { kind: "error", fault: res.fault };
@@ -172,6 +176,15 @@ export function createDataFlowScheduler(options?: {
 					stepEffects.push(res.effect);
 				}
 
+				const lastEffect = stepEffects.at(-1);
+				if (
+					lastEffect &&
+					snapshot.formulas.length &&
+					stepEffects.some((e) => e.removedRowCount || e.modifiedCellCount)
+				)
+					lastEffect.warnings.push(
+						...staleFormulaWarnings(snapshot, state.rows),
+					);
 				runSeq += 1;
 				const runId = `run-${token.generation}-${token.epoch}-${runSeq}`;
 				const verified = verifyStageReadback(

@@ -1,12 +1,22 @@
 import * as duckdb from "@duckdb/duckdb-wasm";
 import { inferColumnRoleAndType, inferTableContext } from "../adapters/csv.ts";
-import { evaluateRoundedDecimal } from "../domain/decimal-formula.ts";
+import {
+	parseCurrencyText,
+	parseDateWithFormat,
+	roundDecimal,
+} from "../compiler/transforms.ts";
+import { createBoundScan } from "../domain/bound-rules.ts";
+import {
+	compareConfirmedFormula,
+	evaluateRoundedDecimal,
+} from "../domain/decimal-formula.ts";
 import {
 	BUDGET_LIMITS,
 	type CanonicalCell,
 	type CanonicalRow,
 	type ColumnDescriptor,
 	type ColumnProfileStats,
+	canonicalCellToNumber,
 	canonicalDigestHex,
 	canonicalJsonStringify,
 	createFault,
@@ -23,7 +33,12 @@ import {
 	type SnapshotDescriptor,
 	type StepEffectSummary,
 } from "../domain/index.ts";
-import { normalizationCollisionWarning } from "../domain/normalization-warning.ts";
+import {
+	dimensionWarning,
+	normalizationCollisionWarning,
+	profileDecision,
+	textRuleWarning,
+} from "../domain/normalization-warning.ts";
 import { classifyDateString } from "../profiler/profile.ts";
 import {
 	type ColumnarReadback,
@@ -129,7 +144,11 @@ export class DuckDbColumnarSession {
 
 	async importCsvFile(
 		file: File,
-		options: { delimiter?: "," | ";" | "\t"; hasHeader?: boolean } = {},
+		options: {
+			delimiter?: "," | ";" | "\t";
+			hasHeader?: boolean;
+			headerRowIndex?: number;
+		} = {},
 		workspace: { generation: number; epoch: number },
 	): Promise<
 		| {
@@ -217,12 +236,20 @@ export class DuckDbColumnarSession {
 			const delimClause = options.delimiter
 				? `, delim=${quoteLiteral(options.delimiter)}`
 				: "";
+			const offset = options.headerRowIndex ?? 0;
+			if (
+				!Number.isSafeInteger(offset) ||
+				offset < 0 ||
+				offset > BUDGET_LIMITS.maxRows
+			)
+				throw new Error("invalid_header_offset");
+			const skipClause = offset ? `, skip=${offset}` : "";
 			const headerClause =
 				options.hasHeader === false ? ", header=false" : ", header=true";
 
 			await rt.conn.query(`
         CREATE OR REPLACE TABLE raw_stage AS
-        SELECT * FROM read_csv_auto(${quoteLiteral(vfile)}, all_varchar=true, ignore_errors=false${delimClause}${headerClause});
+        SELECT * FROM read_csv_auto(${quoteLiteral(vfile)}, all_varchar=true, ignore_errors=false${delimClause}${headerClause}${skipClause});
       `);
 
 			const schemaRes = await rt.conn.query("DESCRIBE raw_stage;");
@@ -321,7 +348,7 @@ export class DuckDbColumnarSession {
 					? null
 					: (
 							await rt.conn.query(
-								`SELECT * FROM read_csv_auto(${quoteLiteral(vfile)}, all_varchar=true, header=false${delimClause}) LIMIT 1;`,
+								`SELECT * FROM read_csv_auto(${quoteLiteral(vfile)}, all_varchar=true, header=false${delimClause}${skipClause}) LIMIT 1;`,
 							)
 						).toArray()[0];
 			const sourceLabels = header
@@ -465,6 +492,32 @@ export class DuckDbColumnarSession {
 		);
 		const totalRows = Number(cntRes.toArray()[0]?.toJSON().c ?? 0);
 		const diagnostics: DiagnosticRecord[] = [...this.importDiagnostics];
+		if (policy.boundRules?.length) {
+			const scan = createBoundScan(policy, desc.format);
+			const ids = [
+				...new Set(
+					policy.boundRules.flatMap((r) =>
+						r.other ? [r.column, r.other] : [r.column],
+					),
+				),
+			].filter((id) => columns.some((c) => c.columnId === id));
+			if (ids.length) {
+				let last = 0;
+				while (true) {
+					const batch = await rt.conn.query(
+						`SELECT _rid,${ids.map((id) => `CASE WHEN ${this.missingSql(id, policy)} THEN NULL ELSE ${quoteIdent(id)} END AS ${quoteIdent(id)}`).join(",")} FROM ${tableName} WHERE _rid > ${last} ORDER BY _rid LIMIT 4096`,
+					);
+					if (!batch.numRows) break;
+					for (const row of batch) {
+						last = Number(row._rid);
+						scan.visit(last, (id) =>
+							row[id] == null ? undefined : String(row[id]),
+						);
+					}
+				}
+				diagnostics.push(...scan.diagnostics());
+			}
+		}
 		const columnProfiles: ColumnProfileStats[] = [];
 
 		let totalNonMissing = 0;
@@ -640,8 +693,11 @@ export class DuckDbColumnarSession {
 
 			let invalidCount = 0;
 
-			if (numeric) {
-				invalidCount = Number(stats.bad_cnt ?? 0);
+			if (
+				policy.columnTargetTypes[col.columnId] ||
+				(numeric && !Object.keys(policy.columnTargetTypes).length)
+			) {
+				invalidCount = Number(stats.SCH06 ?? stats.bad_cnt ?? 0);
 				const nonMissing = totalRows - missingCount;
 				totalValidityChecked += nonMissing;
 				totalValidityPassed += Math.max(0, nonMissing - invalidCount);
@@ -692,6 +748,32 @@ export class DuckDbColumnarSession {
 				.toArray()
 				.map((r) => String(r.toJSON().v ?? "").slice(0, 100));
 
+			if (
+				(policy.columnRoles[col.columnId] ?? col.inferredRole) === "id" &&
+				leadingZeroCount > 0
+			)
+				diagnostics.push({
+					...profileDecision(
+						"TXT05",
+						`column:${col.columnId}`,
+						"identifier_leading_zero",
+						leadingZeroCount,
+					),
+					columnId: col.columnId,
+				});
+			if (
+				!policy.columnRoles[col.columnId] &&
+				/^(?:field|value|column|cột)(?:[ _-]*\d+)?$/i.test(col.sourceLabel)
+			)
+				diagnostics.push({
+					...profileDecision(
+						"SCH02",
+						`column:${col.columnId}`,
+						"generic_column_label",
+						1,
+					),
+					columnId: col.columnId,
+				});
 			columnProfiles.push({
 				columnId: col.columnId,
 				sourceLabel: col.sourceLabel,
@@ -1205,6 +1287,7 @@ export class DuckDbColumnarSession {
 				if (step.trim) expr = trimSql(expr);
 				if (step.collapseSpaces)
 					expr = `regexp_replace(${expr}, '${jsSpace}+', ' ', 'g')`;
+				const beforeCase = expr;
 				if (step.casing === "lower") expr = `LOWER(${expr})`;
 				else if (step.casing === "upper") expr = `UPPER(${expr})`;
 				else if (step.casing === "title") {
@@ -1214,12 +1297,21 @@ export class DuckDbColumnarSession {
 				const changed = `NOT regexp_full_match(${cid}, '${jsSpace}*') AND ${cid} <> (${expr})`;
 				const diffRes = await rt.conn.query(
 					`SELECT COUNT(*) FILTER (WHERE changed) AS modified,
-						COUNT(DISTINCT original) - COUNT(DISTINCT normalized) AS merged
-					 FROM (SELECT ${cid} AS original, ${changed} AS changed,
+						COUNT(*) FILTER (WHERE case_changed) AS recased, COUNT(DISTINCT original) - COUNT(DISTINCT normalized) AS merged
+					 FROM (SELECT ${cid} AS original, ${changed} AS changed, (${beforeCase}) <> (${expr}) AS case_changed,
 						CASE WHEN ${changed} THEN ${expr} ELSE ${cid} END AS normalized FROM working_table);`,
 				);
 				const counts = diffRes.toArray()[0].toJSON();
 				modifiedCellCount = Number(counts.modified);
+				if (step.casing && step.casing !== "none" && Number(counts.recased) > 0)
+					warnings.push(
+						textRuleWarning(
+							"TXT03",
+							step.id,
+							Number(counts.recased),
+							inputRowCount,
+						),
+					);
 				const mergedGroups = Number(counts.merged);
 				if (mergedGroups > 0) {
 					warnings.push(
@@ -1232,49 +1324,121 @@ export class DuckDbColumnarSession {
 					);
 				}
 				writtenColumns = [step.columnId];
-			} else if (step.op === "normalize_date") {
+			} else if (step.op === "normalize_date" || step.op === "parse_currency") {
+				const column = columns.find((c) => c.columnId === step.columnId);
+				if (!column) throw new Error("unknown_transform_column");
 				const cid = quoteIdent(step.columnId);
-				const formats =
-					step.inputFormat === "DMY"
-						? ["'%Y-%m-%d'", "'%d/%m/%Y'", "'%d-%m-%Y'", "'%d/%m/%y'"]
-						: step.inputFormat === "MDY"
-							? ["'%Y-%m-%d'", "'%m/%d/%Y'", "'%m-%d-%Y'", "'%m/%d/%y'"]
-							: ["'%Y-%m-%d'", "'%Y/%m/%d'"];
-				const parsedExpr = `COALESCE(${formats.map((f) => `try_strptime(TRIM(${cid}), ${f})`).join(", ")})`;
-				const formattedExpr = `strftime(${parsedExpr}, '%Y-%m-%d')`;
-				const diffRes = await rt.conn.query(
-					`SELECT COUNT(*)::BIGINT AS m FROM working_table WHERE ${parsedExpr} IS NOT NULL AND ${cid} <> ${formattedExpr};`,
-				);
-				modifiedCellCount = Number(diffRes.toArray()[0]?.toJSON().m ?? 0);
-				await rt.conn.query(
-					`UPDATE working_table SET ${cid} = ${formattedExpr} WHERE ${parsedExpr} IS NOT NULL;`,
-				);
-				writtenColumns = [step.columnId];
-			} else if (step.op === "parse_currency") {
-				const cid = quoteIdent(step.columnId);
-				const stripped = `TRIM(regexp_replace(COALESCE(${cid}, ''), '[^0-9.,-]', '', 'g'))`;
-				const normExpr =
-					step.locale === "vi-VN"
-						? `replace(replace(${stripped}, '.', ''), ',', '.')`
-						: `replace(${stripped}, ',', '')`;
-				const roundedExpr = `CAST(ROUND(TRY_CAST(${normExpr} AS DOUBLE), ${step.scale}) AS VARCHAR)`;
-				const diffRes = await rt.conn.query(
-					`SELECT COUNT(*)::BIGINT AS m FROM working_table WHERE TRY_CAST(${normExpr} AS DOUBLE) IS NOT NULL AND ${cid} <> ${roundedExpr};`,
-				);
-				modifiedCellCount = Number(diffRes.toArray()[0]?.toJSON().m ?? 0);
-				await rt.conn.query(
-					`UPDATE working_table SET ${cid} = ${roundedExpr} WHERE TRY_CAST(${normExpr} AS DOUBLE) IS NOT NULL;`,
-				);
+				const invalid = new Map<
+					DiagnosticRecord["family"],
+					{ count: number; rid: number }
+				>();
+				let cursor = 0;
+				while (true) {
+					checkCancelled();
+					const batch = await rt.conn.query(
+						`SELECT _rid, ${cid} AS raw FROM working_table WHERE _rid > ${cursor} AND NOT ${this.missingSql(step.columnId, policy)} ORDER BY _rid LIMIT 4096`,
+					);
+					if (!batch.numRows) break;
+					const ids: number[] = [],
+						values: string[] = [];
+					for (const row of batch) {
+						cursor = Number(row._rid);
+						const raw = String(row.raw),
+							cell = decodeColumnarCell(raw, column);
+						let value: string | undefined,
+							family: DiagnosticRecord["family"] | undefined;
+						if (step.op === "normalize_date") {
+							const parsed = parseDateWithFormat(cell, step.inputFormat);
+							if (parsed.ok) value = parsed.iso;
+							else family = parsed.family;
+						} else {
+							const parsed =
+								cell.tag === "text"
+									? parseCurrencyText(cell.value, step.locale, step.currency)
+									: undefined;
+							const amount = parsed?.ok
+								? parsed.value
+								: canonicalCellToNumber(cell);
+							if (amount === null) family = "NUM02";
+							else value = roundDecimal(amount, step.scale, step.rounding);
+						}
+						if (family) {
+							const stat = invalid.get(family) ?? { count: 0, rid: cursor };
+							stat.count++;
+							invalid.set(family, stat);
+							flaggedCellCount++;
+						} else if (value !== undefined && raw !== value) {
+							ids.push(cursor);
+							values.push(quoteLiteral(value));
+						}
+					}
+					if (ids.length) {
+						await rt.conn.query(
+							`UPDATE working_table SET ${cid}=patch.value FROM (SELECT unnest([${ids}]) AS rid,unnest([${values}]) AS value) patch WHERE working_table._rid=patch.rid`,
+						);
+						modifiedCellCount += ids.length;
+					}
+				}
+				for (const [family, stat] of invalid) {
+					warnings.push({
+						id: `step-${step.id}-${family}`,
+						family,
+						reason:
+							family === "NUM02"
+								? "invalid_currency_kept"
+								: "invalid_date_kept",
+						ruleVersion: 1,
+						status: "VIOLATION",
+						severity: "warning",
+						scope: `column:${step.columnId}`,
+						columnId: step.columnId,
+						...stat,
+						messageKey:
+							family === "NUM02"
+								? "diag.num02.currency"
+								: `diag.${family.toLowerCase()}.invalid_date`,
+						safeArgs: { columnId: step.columnId, rid: stat.rid },
+					});
+				}
 				writtenColumns = [step.columnId];
 			} else if (step.op === "deduplicate") {
 				const keyCols =
 					step.mode === "key" && step.columnIds?.length
 						? step.columnIds.map(quoteIdent).join(", ")
 						: columns.map((c) => quoteIdent(c.columnId)).join(", ");
+				const missingKey =
+					step.mode === "key"
+						? (step.columnIds ?? [])
+								.map((id) => this.missingSql(id, policy))
+								.join(" OR ")
+						: "";
+				if (missingKey) {
+					const missing = await rt.conn.query(
+						`SELECT count(*) AS n FROM working_table WHERE ${missingKey}`,
+					);
+					unknownCount = Number(missing.toArray()[0].toJSON().n);
+					if (unknownCount)
+						warnings.push({
+							id: `step-${step.id}-txt06`,
+							family: "TXT06",
+							reason: "incomplete_key_kept",
+							ruleVersion: 1,
+							status: "VIOLATION",
+							severity: "info",
+							scope: `step:${step.id}`,
+							count: unknownCount,
+							denominator: inputRowCount,
+							messageKey: "diag.txt06.incomplete_key",
+							safeArgs: { count: unknownCount },
+						});
+				}
+				const partition = missingKey
+					? `${keyCols}, CASE WHEN ${missingKey} THEN _rid END`
+					: keyCols;
 				await rt.conn.query(`
           CREATE OR REPLACE TABLE working_next AS
           SELECT * EXCLUDE (_rn) FROM (
-            SELECT *, row_number() OVER (PARTITION BY ${keyCols} ORDER BY _rid) AS _rn
+            SELECT *, row_number() OVER (PARTITION BY ${partition} ORDER BY _rid) AS _rn
             FROM working_table
           ) WHERE _rn = 1
           ORDER BY _rid;
@@ -1297,6 +1461,20 @@ export class DuckDbColumnarSession {
 					);
 					const s = statRes.toArray()[0]?.toJSON().s;
 					if (s != null) fillLiteral = Number(s).toFixed(step.source.scale);
+					else
+						warnings.push({
+							id: `step-${step.id}-sch07`,
+							family: "SCH07",
+							reason: "no_valid_numeric_values_for_statistic",
+							ruleVersion: 1,
+							status: "VIOLATION",
+							severity: "error",
+							scope: `column:${step.columnId}`,
+							columnId: step.columnId,
+							count: 0,
+							messageKey: "diag.sch07.no_stat",
+							safeArgs: { columnId: step.columnId },
+						});
 				}
 				if (fillLiteral !== null) {
 					const diffRes = await rt.conn.query(
@@ -1373,16 +1551,67 @@ export class DuckDbColumnarSession {
 					}
 					modifiedCellCount = inputRowCount - flaggedCellCount;
 					writtenColumns = [step.targetColumnId];
+				} else if (step.businessRule) {
+					let cursor = 0;
+					while (true) {
+						checkCancelled();
+						const batch = await rt.conn.query(
+							`SELECT * FROM working_table WHERE _rid > ${cursor} ORDER BY _rid LIMIT 4096`,
+						);
+						if (!batch.numRows) break;
+						for (const row of batch) {
+							cursor = Number(row._rid);
+							const warning = compareConfirmedFormula(
+								step,
+								(id) => (row[id] == null ? undefined : String(row[id])),
+								cursor,
+							);
+							if (warning) {
+								warnings.push(warning);
+								flaggedCellCount++;
+							}
+						}
+					}
 				} else {
 					const exprSql = this.compileFormulaExprSql(step.expression);
 					const t = `TRY_CAST(${quoteIdent(step.targetColumnId)} AS DOUBLE)`;
-					const flagged = await rt.conn.query(`
-            SELECT COUNT(*)::BIGINT AS c
-            FROM working_table
-            WHERE NOT COALESCE(isfinite(${exprSql}) AND isfinite(${t})
-              AND ABS(${t} - (${exprSql})) <= ${Number(step.tolerance)}, FALSE);
-          `);
-					flaggedCellCount = Number(flagged.toArray()[0]?.toJSON().c ?? 0);
+					const result = await rt.conn.query(`
+						WITH comparison AS (
+							SELECT _rid, ${exprSql} AS expected, ${t} AS observed FROM working_table
+						), checked AS (
+							SELECT *, COALESCE(isfinite(expected) AND isfinite(observed), false) AS comparable,
+								abs(expected - observed) > ${Number(step.tolerance)} AS differs
+							FROM comparison
+						)
+						SELECT count(*) FILTER (WHERE NOT comparable OR differs) AS flagged,
+							count(*) FILTER (WHERE comparable AND differs) AS mismatches,
+							min(_rid) FILTER (WHERE comparable AND differs) AS rid,
+							arg_min(expected, _rid) FILTER (WHERE comparable AND differs) AS expected,
+							arg_min(observed, _rid) FILTER (WHERE comparable AND differs) AS observed
+						FROM checked`);
+					const facts = result.toArray()[0].toJSON();
+					flaggedCellCount = Number(facts.flagged);
+					if (Number(facts.mismatches) > 0) {
+						const rid = Number(facts.rid);
+						warnings.push({
+							id: `step-${step.id}-fx07`,
+							family: "FX07",
+							reason: "derived_formula_mismatch",
+							ruleVersion: 1,
+							status: "VIOLATION",
+							severity: "warning",
+							scope: `column:${step.targetColumnId}`,
+							columnId: step.targetColumnId,
+							rid,
+							count: Number(facts.mismatches),
+							messageKey: "diag.fx07.mismatch",
+							safeArgs: {
+								rid,
+								expected: Number(Number(facts.expected).toFixed(step.scale)),
+								observed: Number(facts.observed),
+							},
+						});
+					}
 				}
 			} else if (step.op === "extract_code_pattern") {
 				await ensureDerivedCol(
@@ -1422,28 +1651,59 @@ export class DuckDbColumnarSession {
 				`);
 				modifiedCellCount = Number(counters.toArray()[0]?.modified ?? 0);
 				flaggedCellCount = Number(counters.toArray()[0]?.flagged ?? 0);
+				if (flaggedCellCount)
+					warnings.push({
+						id: `step-${step.id}-txt10`,
+						family: "TXT10",
+						reason: "extract_pattern_unmatched",
+						ruleVersion: 1,
+						status: "VIOLATION",
+						severity: "warning",
+						scope: `column:${step.sourceColumnId}`,
+						columnId: step.sourceColumnId,
+						count: flaggedCellCount,
+						messageKey: "diag.txt10.unmatched",
+						safeArgs: {
+							columnId: step.sourceColumnId,
+							count: flaggedCellCount,
+						},
+					});
 				writtenColumns = [step.targetColumnId];
 			} else if (step.op === "aggregate_group") {
 				const grpCols = step.groupColumnIds.map(quoteIdent).join(", ");
 				const aggAlias = `${step.aggregation}${step.measureColumnId ? `_${step.measureColumnId}` : ""}`;
-				let aggExpr = `COUNT(*)::BIGINT AS ${quoteIdent(aggAlias)}`;
+				let aggExpr = `COUNT(*)::BIGINT`;
 				if (step.measureColumnId) {
 					const mCid = quoteIdent(step.measureColumnId);
 					if (step.aggregation === "count_valid") {
-						aggExpr = `COUNT(TRY_CAST(${mCid} AS DOUBLE))::BIGINT AS ${quoteIdent(aggAlias)}`;
+						aggExpr = `COUNT(TRY_CAST(${mCid} AS DOUBLE))::BIGINT`;
 					} else if (step.aggregation !== "count_rows") {
 						const sqlFn =
 							step.aggregation === "mean"
 								? "AVG"
 								: step.aggregation.toUpperCase();
-						aggExpr = `${sqlFn}(TRY_CAST(${mCid} AS DOUBLE)) AS ${quoteIdent(aggAlias)}`;
+						aggExpr = `${sqlFn}(TRY_CAST(${mCid} AS DOUBLE))`;
 					}
 				}
 				const whereMissing = step.includeMissingGroup
 					? ""
 					: `WHERE ${step.groupColumnIds.map((c) => `${quoteIdent(c)} IS NOT NULL AND TRIM(${quoteIdent(c)}) <> ''`).join(" AND ")}`;
+				if (step.dimension && !step.aggregation.startsWith("count")) {
+					const dimension = quoteIdent(step.dimension.columnId);
+					const invalid = `count(*) FILTER (WHERE ${this.missingSql(step.dimension.columnId, policy)}) > 0 OR count(DISTINCT ${dimension}) > 1`;
+					const blocked = await rt.conn.query(
+						`SELECT count(*) AS n FROM (SELECT 1 FROM working_table ${whereMissing} GROUP BY ${grpCols} HAVING ${invalid})`,
+					);
+					const count = Number(blocked.toArray()[0]?.toJSON().n ?? 0);
+					if (count)
+						warnings.push(
+							dimensionWarning(step.id, step.dimension.kind, count),
+						);
+
+					aggExpr = `CASE WHEN ${invalid} THEN NULL ELSE ${aggExpr} END`;
+				}
 				const aggRes = await rt.conn.query(`
-          SELECT ${grpCols}, ${aggExpr}
+          SELECT ${grpCols}, ${aggExpr} AS ${quoteIdent(aggAlias)}
           FROM working_table
           ${whereMissing}
           GROUP BY ${grpCols}
@@ -1477,6 +1737,27 @@ export class DuckDbColumnarSession {
 				"SELECT COUNT(*)::BIGINT AS c FROM working_table;",
 			);
 			const outputRowCount = Number(afterCntRes.toArray()[0]?.toJSON().c ?? 0);
+			if (
+				step.op === "filter_rows" &&
+				inputRowCount > 0 &&
+				outputRowCount === 0
+			)
+				warnings.push(
+					profileDecision("SCH08", "step:" + step.id, "no_retained_rows", 0),
+				);
+			if (
+				step.op === "deduplicate" &&
+				step.mode === "key" &&
+				outputRowCount < inputRowCount
+			)
+				warnings.push(
+					textRuleWarning(
+						"TXT08",
+						step.id,
+						inputRowCount - outputRowCount,
+						inputRowCount,
+					),
+				);
 			stepEffects.push({
 				stepId: step.id,
 				op: step.op,

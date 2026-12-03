@@ -71,3 +71,7 @@ Mẫu danh mục tùy chọn dùng token đại diện trong danh mục công kh
 ## 7. Phát hành
 
 [Kế hoạch](../delivery/implementation-plan.md) quy định ưu tiên, phụ thuộc và phạm vi từng đợt. [Hướng dẫn nghiệm thu](../quality/acceptance.md) là cổng phát hành theo môi trường thực. Đo theo trình duyệt, định dạng, kích thước và phần hỗ trợ đã công bố. Ghim version tài nguyên, registry, chính sách và gateway. Giữ danh sách lỗi tồn, bằng chứng và cách quay về bản asset/gateway tương thích.
+
+### Lịch sử tệp đã xuất trên thiết bị
+
+Khi người dùng mở tài khoản cục bộ, mỗi lần xuất CSV hoặc XLSX đã kiểm chứng lưu một bản có thể tải lại trong cùng trình duyệt và origin. Tên nguồn, tên tệp kết quả, thời điểm và nội dung được mã hóa trước khi ghi IndexedDB. Tài khoản có salt riêng và khóa phiên dẫn xuất từ mật khẩu bằng PBKDF2-SHA-256, 600.000 vòng. AES-GCM dùng IV ngẫu nhiên và xác thực loại bản ghi cùng định danh. Khóa chỉ nằm trong bộ nhớ. Khóa phiên đóng không gian dữ liệu đang mở. Người dùng ở chế độ khách vẫn có thể xử lý và tải tệp. Xóa dữ liệu trang, đổi trình duyệt hoặc quên mật khẩu ảnh hưởng khả năng tìm lại tệp. Tệp đã được người dùng tải ra thư mục Downloads chịu quyền truy cập của hệ điều hành.

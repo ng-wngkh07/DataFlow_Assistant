@@ -202,6 +202,10 @@ export function formatDiagnosticTitle(
 			`Có ${diag.count} ô chứa ký hiệu nghi rỗng (N/A, null, -)${col}`,
 			`${diag.count} candidate missing tokens (N/A, null, -)${col}`,
 		],
+		SCH06: [
+			`Có ${diag.count} ô sai kiểu đã xác nhận${col}`,
+			`${diag.count} cells differ from the confirmed type${col}`,
+		],
 		SCH05: [
 			`Cột bắt buộc thiếu ${diag.count} giá trị${col}`,
 			`Required column missing ${diag.count} values${col}`,
@@ -274,6 +278,10 @@ export function formatDiagnosticTitle(
 		FX08: [
 			`Công thức cũ (stale) sau khi dữ liệu phụ thuộc đổi`,
 			`Formula cache stale after dependent edit`,
+		],
+		DOM03: [
+			`Thành tiền lệch công thức bán hàng đã xác nhận`,
+			`Sales total differs from the confirmed formula`,
 		],
 		DOM02: [
 			`Có ${diag.count} giá trị số lượng/đơn giá âm${col}`,

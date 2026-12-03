@@ -1,4 +1,7 @@
-import { evaluateRoundedDecimal } from "../domain/decimal-formula.ts";
+import {
+	compareConfirmedFormula,
+	evaluateRoundedDecimal,
+} from "../domain/decimal-formula.ts";
 import {
 	type CanonicalCell,
 	type CanonicalRow,
@@ -17,7 +20,12 @@ import {
 	type StepEffectSummary,
 	type TypedLiteral,
 } from "../domain/index.ts";
-import { normalizationCollisionWarning } from "../domain/normalization-warning.ts";
+import {
+	dimensionWarning,
+	normalizationCollisionWarning,
+	profileDecision,
+	textRuleWarning,
+} from "../domain/normalization-warning.ts";
 import { isCellMissingByPolicy } from "../profiler/profile.ts";
 
 export interface AggregateViewData {
@@ -46,7 +54,7 @@ function cloneRow(row: CanonicalRow): CanonicalRow {
 	return { rid: row.rid, locator: row.locator, cells };
 }
 
-function roundDecimal(
+export function roundDecimal(
 	value: number,
 	scale: number,
 	mode: "half_up" | "half_even" = "half_up",
@@ -346,7 +354,7 @@ function excelSerialToIso(
 	};
 }
 
-function parseDateWithFormat(
+export function parseDateWithFormat(
 	cell: CanonicalCell,
 	inputFormat: "ISO" | "DMY" | "MDY" | "EXCEL_1900" | "EXCEL_1904",
 ):
@@ -402,7 +410,7 @@ function parseDateWithFormat(
 		: { ok: false, family: "DAT02" };
 }
 
-function parseCurrencyText(
+export function parseCurrencyText(
 	raw: string,
 	locale: "vi-VN" | "en-US",
 	currency: string,
@@ -540,6 +548,15 @@ export function executePlanStep(
 			keptRows.push(cloneRow(row));
 		}
 
+		if (step.mode === "key" && keptRows.length < inputRowCount)
+			warnings.push(
+				textRuleWarning(
+					"TXT08",
+					step.id,
+					inputRowCount - keptRows.length,
+					inputRowCount - incompleteKeyRows,
+				),
+			);
 		if (incompleteKeyRows > 0) {
 			warnings.push({
 				id: `step-${step.id}-txt06`,
@@ -578,6 +595,7 @@ export function executePlanStep(
 	}
 
 	if (step.op === "trim_and_case") {
+		let casingChanges = 0;
 		const nextRows = state.rows.map(cloneRow);
 		for (const row of nextRows) {
 			const cell = row.cells[step.columnId];
@@ -586,10 +604,12 @@ export function executePlanStep(
 			if (step.nfc) val = val.normalize("NFC");
 			if (step.trim) val = val.trim();
 			if (step.collapseSpaces) val = val.replace(/\s+/g, " ");
+			const beforeCase = val;
 			if (step.casing === "lower") val = val.toLocaleLowerCase(step.locale);
 			else if (step.casing === "upper")
 				val = val.toLocaleUpperCase(step.locale);
 			else if (step.casing === "title") val = toTitleCase(val, step.locale);
+			if (val !== beforeCase) casingChanges++;
 			if (step.nfc) val = val.normalize("NFC");
 
 			if (val !== cell.value) {
@@ -598,6 +618,10 @@ export function executePlanStep(
 			}
 		}
 
+		if (casingChanges)
+			warnings.push(
+				textRuleWarning("TXT03", step.id, casingChanges, inputRowCount),
+			);
 		// Detect TXT09 key collision created after normalization
 		const oldDistinct = new Set(
 			state.rows.map((r) => canonicalCellKey(r.cells[step.columnId])),
@@ -846,6 +870,10 @@ export function executePlanStep(
 			}
 		}
 
+		if (inputRowCount > 0 && keptRows.length === 0)
+			warnings.push(
+				profileDecision("SCH08", "step:" + step.id, "no_retained_rows", 0),
+			);
 		return {
 			nextState: {
 				columns: state.columns.map((c) => ({ ...c })),
@@ -944,6 +972,23 @@ export function executePlanStep(
 
 		// mode === 'check': read-only diagnostic check without mutating any column
 		for (const row of nextRows) {
+			if (step.businessRule) {
+				const warning = compareConfirmedFormula(
+					step,
+					(id) => {
+						const cell = row.cells[id];
+						return cell?.tag === "integer" || cell?.tag === "decimal"
+							? cell.value
+							: undefined;
+					},
+					row.rid,
+				);
+				if (warning) {
+					flaggedCellCount++;
+					warnings.push({ ...warning, locator: row.locator });
+				}
+				continue;
+			}
 			const expected = evaluateFormulaAstRow(step.expression, row);
 			const observed = canonicalCellToNumber(row.cells[step.targetColumnId]);
 			if (!expected.ok || observed === null) {
@@ -1126,9 +1171,24 @@ export function executePlanStep(
 	const metricColName = `${step.aggregation}${step.measureColumnId ? `_${step.measureColumnId}` : ""}`;
 	const viewRows: Record<string, string | number | null>[] = [];
 
+	const dimensionId = step.dimension?.columnId;
+	let blockedGroups = 0;
 	for (const [, grp] of sortedEntries) {
 		let metricValue: number | null = null;
-		if (step.aggregation === "count_rows") {
+		if (
+			dimensionId &&
+			!step.aggregation.startsWith("count") &&
+			grp.rows.some(
+				(r) =>
+					isCellMissingByPolicy(r.cells[dimensionId], dimensionId, policy) ||
+					!canonicalCellEquals(
+						r.cells[dimensionId],
+						grp.rows[0]?.cells[dimensionId],
+					),
+			)
+		) {
+			blockedGroups++;
+		} else if (step.aggregation === "count_rows") {
 			metricValue = grp.rows.length;
 		} else if (step.measureColumnId) {
 			const nums: number[] = [];
@@ -1156,6 +1216,11 @@ export function executePlanStep(
 			[metricColName]: metricValue,
 		});
 	}
+
+	if (blockedGroups && step.dimension)
+		warnings.push(
+			dimensionWarning(step.id, step.dimension.kind, blockedGroups),
+		);
 
 	return {
 		nextState: {

@@ -42,6 +42,29 @@ export function columnRules(
 			messageKey: "diag.txt04.control",
 		},
 	];
+	const target = policy.columnTargetTypes[col.columnId];
+	if (target) {
+		const integer = `regexp_full_match(${cid}, '-?(0|[1-9][0-9]*)')`;
+		const fixed = `regexp_full_match(${cid}, '-?(0|[1-9][0-9]*)[.][0-9]+')`;
+		const scientific = `(regexp_full_match(${cid}, '-?(0|[1-9][0-9]*)([.][0-9]+)?[eE][+-]?[0-9]+') AND coalesce(isfinite(try_cast(${cid} AS DOUBLE)),false))`;
+		const numeric = `(${integer} OR ${fixed} OR ${scientific})`;
+		const valid = {
+			integer,
+			decimal: numeric,
+			text: `NOT ${numeric}`,
+			date: `regexp_full_match(trim(${cid}), '[0-9]{4}-[0-9]{2}-[0-9]{2}') AND try_cast(trim(${cid}) AS DATE) IS NOT NULL`,
+			boolean: "false",
+			timestamp: "false",
+		}[target];
+		rules.push({
+			family: "SCH06",
+			reason: "confirmed_target_type_mismatch",
+			predicate: `NOT (${valid})`,
+			status: "VIOLATION",
+			severity: "warning",
+			messageKey: "diag.sch06.type",
+		});
+	}
 	const label = col.sourceLabel.toLowerCase();
 	if (/qty|quantity|số lượng|luong|price|đơn giá|gia|stock|tồn/.test(label)) {
 		rules.push({
