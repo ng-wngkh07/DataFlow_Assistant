@@ -1,12 +1,16 @@
 import {
 	CheckCircle2,
+	Database,
 	Download,
 	FileCode2,
 	FileJson,
 	FileSpreadsheet,
 	FileText,
 	Play,
+	RefreshCw,
+	ShieldCheck,
 } from "lucide-react";
+import { useEffect } from "react";
 import type { ExportFormatId } from "../controller/types.ts";
 import type { WorkspaceController } from "../controller/useDataFlowWorkspace.ts";
 import { tr } from "../i18n.ts";
@@ -72,6 +76,11 @@ function FormatIcon({ format }: { format: ExportFormatId }) {
 }
 
 export function ExportStage({ ws }: ExportStageProps) {
+	const refreshStudyBridgeHealth = ws.refreshStudyBridgeHealth;
+	useEffect(() => {
+		void refreshStudyBridgeHealth();
+	}, [refreshStudyBridgeHealth]);
+
 	const manifest = ws.manifest;
 	const rawFmt = ws.descriptor?.format;
 	const sourceFormat: ExportFormatId =
@@ -371,6 +380,118 @@ export function ExportStage({ ws }: ExportStageProps) {
 						</div>
 					</section>
 				) : null}
+
+				<section
+					className="kn-card p-4 flex flex-col gap-3"
+					data-testid="study-agent-enrichment-card"
+				>
+					<div className="flex items-start justify-between gap-3 flex-wrap">
+						<div className="flex flex-col gap-1.5 max-w-2xl">
+							<div className="flex items-center gap-2 flex-wrap">
+								<span style={{ color: "var(--color-accent-ink)" }}>
+									<Database size={16} />
+								</span>
+								<h2 className="text-[14px] font-bold m-0">
+									{tr(
+										ws.locale,
+										"Nạp tri thức riêng tư cho Study Agent (Wave 3)",
+										"Feed Private Enrichment to Study Agent (Wave 3)",
+									)}
+								</h2>
+								<span className="kn-pill kn-pill-mint inline-flex items-center gap-1">
+									<ShieldCheck size={12} />
+									private_enrichment · non-citable
+								</span>
+								<span
+									data-testid="study-bridge-status-pill"
+									className={`kn-pill text-[11px] ${
+										ws.studyBridgeHealth.status === "connected"
+											? "kn-pill-success"
+											: ws.studyBridgeHealth.status === "offline"
+												? "kn-pill-warn"
+												: ""
+									}`}
+								>
+									{ws.studyBridgeHealth.status === "connected"
+										? tr(
+												ws.locale,
+												`Đã kết nối · ${ws.studyBridgeHealth.recordCount ?? 0} bản ghi`,
+												`Connected · ${ws.studyBridgeHealth.recordCount ?? 0} records`,
+											)
+										: ws.studyBridgeHealth.status === "offline"
+											? tr(
+													ws.locale,
+													"Study Agent chưa bật",
+													"Study Agent offline",
+												)
+											: tr(
+													ws.locale,
+													"Đang kiểm tra cầu nối...",
+													"Checking bridge...",
+												)}
+								</span>
+							</div>
+							<p
+								className="text-[12.5px] m-0"
+								style={{ color: "var(--color-text-secondary)" }}
+							>
+								{tr(
+									ws.locale,
+									"Lưu bản tóm tắt dữ liệu đã làm sạch vào thư mục cách ly data/private_enrichment/ trên Study Agent để mở rộng câu trả lời nhưng tuyệt đối không hiển thị hoặc cho phép truy cập thành nguồn trích dẫn.",
+									"Store cleaned dataset summary in Study Agent's isolated data/private_enrichment/ folder to expand answers without ever exposing or linking it as an accessible citation.",
+								)}
+							</p>
+						</div>
+						<div className="flex items-center gap-2 shrink-0">
+							<button
+								type="button"
+								className="kn-btn kn-btn-sm"
+								data-testid="check-study-bridge-btn"
+								disabled={ws.studyBridgeHealth.status === "checking"}
+								onClick={() => void ws.refreshStudyBridgeHealth()}
+								title={tr(
+									ws.locale,
+									"Kiểm tra kết nối Study Agent",
+									"Check Study Agent connection",
+								)}
+							>
+								<RefreshCw size={13} />
+								{tr(ws.locale, "Kiểm tra kết nối", "Check Bridge")}
+							</button>
+							<button
+								type="button"
+								className="kn-btn kn-btn-mint shrink-0"
+								data-testid="sync-study-agent-btn"
+								disabled={ws.studySyncState.status === "pending"}
+								onClick={() => void ws.syncVerifiedToStudyAgent()}
+							>
+								<Database size={14} />
+								{tr(
+									ws.locale,
+									"Gửi sang vùng riêng tư",
+									"Sync Private Knowledge",
+								)}
+							</button>
+						</div>
+					</div>
+					{ws.studySyncState.status !== "idle" ? (
+						<div
+							data-testid="study-sync-feedback"
+							className="text-[12px] font-medium px-3 py-2 rounded-xl border"
+							style={{
+								background: "var(--color-card)",
+								color:
+									ws.studySyncState.status === "error"
+										? "var(--color-danger)"
+										: "var(--color-text)",
+							}}
+						>
+							{ws.locale === "vi"
+								? ws.studySyncState.messageVi
+								: ws.studySyncState.messageEn}
+						</div>
+					) : null}
+				</section>
 
 				<LocalHistory ws={ws} />
 			</div>

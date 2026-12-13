@@ -36,6 +36,7 @@ jobs:
             config/static-assets.mjs
             config/serve.mjs
             config/edge-api.mjs
+            config/study-bridge.mjs
             config/gemini.mjs
             config/groq.mjs
             src/domain/

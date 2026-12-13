@@ -49,6 +49,12 @@ import {
 	isConsentFenceValid,
 	type LiveWorkspaceFence,
 } from "./ai-consent-flow.ts";
+import {
+	checkStudyAgentBridgeHealth,
+	extractDocumentViaStudyAgent,
+	isPdfOrImageFile,
+	syncVerifiedKnowledgeToStudyAgent,
+} from "./study-agent-bridge.ts";
 import type {
 	AdvisorTabId,
 	AiGatewayResultState,
@@ -61,6 +67,8 @@ import type {
 	PagedGridState,
 	PendingAiConsentState,
 	StageId,
+	StudyBridgeHealthState,
+	StudySyncState,
 } from "./types.ts";
 
 const THEME_STORAGE_KEY = "kndataflow_theme_v2";
@@ -313,6 +321,13 @@ export function useDataFlowWorkspace() {
 		loadingColumnId: null,
 	});
 	const [recipes, setRecipes] = useState<Recipe[]>([]);
+	const [studySyncState, setStudySyncState] = useState<StudySyncState>({
+		status: "idle",
+	});
+	const [studyBridgeHealth, setStudyBridgeHealth] =
+		useState<StudyBridgeHealthState>({
+			status: "idle",
+		});
 	const [recipeWarning, setRecipeWarning] = useState<Fault | null>(null);
 	const [recipeDriftWarning, setRecipeDriftWarning] = useState<{
 		recipeName: string;
@@ -588,23 +603,51 @@ export function useDataFlowWorkspace() {
 		) => {
 			const client = clientRef.current;
 			if (!client) return false;
-			const format = detectFileFormat(file);
+			let targetFile = file;
+			let format = detectFileFormat(file);
+			let ocrNotice: string | null = null;
 			setBusyLabel(
-				locale === "vi"
-					? `Đang đọc ${file.name}...`
-					: `Importing ${file.name}...`,
+				isPdfOrImageFile(file)
+					? locale === "vi"
+						? `Đang trích xuất PDF/OCR qua Study Agent: ${file.name}...`
+						: `Extracting PDF/OCR via Study Agent: ${file.name}...`
+					: locale === "vi"
+						? `Đang đọc ${file.name}...`
+						: `Importing ${file.name}...`,
 			);
 			setStatusBanner(null);
 			setNeedsInput(null);
 			abortPendingAiRequests(true);
 			setIntentResult(null);
 			manifestRef.current = null;
+			setStudySyncState({ status: "idle" });
 
 			try {
-				const buf = new Uint8Array(await file.arrayBuffer());
+				if (isPdfOrImageFile(file)) {
+					const extracted = await extractDocumentViaStudyAgent(file);
+					if (!extracted.ok) {
+						setStatusBanner({
+							kind: "error",
+							text:
+								locale === "vi"
+									? `Không thể đọc PDF/OCR qua Study Agent (${extracted.code}): ${extracted.message}`
+									: `Study Agent PDF/OCR bridge error (${extracted.code}): ${extracted.message}`,
+						});
+						setBusyLabel(null);
+						return false;
+					}
+					targetFile = extracted.csvFile;
+					format = "csv";
+					ocrNotice =
+						locale === "vi"
+							? `Đã trích xuất PDF/OCR (${extracted.meta.totalPages} trang${extracted.meta.needsReview ? ", cần đối chiếu OCR" : ""}).`
+							: `Extracted PDF/OCR (${extracted.meta.totalPages} pages${extracted.meta.needsReview ? ", OCR review suggested" : ""}).`;
+				}
+
+				const buf = new Uint8Array(await targetFile.arrayBuffer());
 				const res = await client.send("IMPORT", {
-					file,
-					filename: file.name,
+					file: targetFile,
+					filename: targetFile.name,
 					format,
 					bytes: buf,
 					options,
@@ -716,9 +759,10 @@ export function useDataFlowWorkspace() {
 				setStatusBanner({
 					kind: "success",
 					text:
-						locale === "vi"
+						(ocrNotice ? `${ocrNotice} ` : "") +
+						(locale === "vi"
 							? `Đã nạp ${payload.descriptor.rowCount.toLocaleString()} dòng × ${payload.descriptor.columns.length} cột tại máy (${payload.engineMode ?? "canonical_memory"}).`
-							: `Imported ${payload.descriptor.rowCount.toLocaleString()} rows × ${payload.descriptor.columns.length} columns locally.`,
+							: `Imported ${payload.descriptor.rowCount.toLocaleString()} rows × ${payload.descriptor.columns.length} columns locally.`),
 				});
 				setBusyLabel(null);
 				return true;
@@ -1803,6 +1847,89 @@ export function useDataFlowWorkspace() {
 		[manifest, locale, activeFileName, exportDashboard, plan.steps],
 	);
 
+	const refreshStudyBridgeHealth = useCallback(async () => {
+		setStudyBridgeHealth((prev) => ({
+			...prev,
+			status: "checking",
+		}));
+		const res = await checkStudyAgentBridgeHealth();
+		if (!res.ok) {
+			setStudyBridgeHealth({
+				status: "offline",
+				messageVi: `Study Agent chưa bật hoặc ngoài vùng loopback (${res.code}).`,
+				messageEn: `Study Agent offline or unreachable (${res.code}).`,
+			});
+			return false;
+		}
+		setStudyBridgeHealth({
+			status: "connected",
+			service: res.service,
+			recordCount: res.recordCount,
+			chunkCount: res.chunkCount,
+			messageVi: `Đã kết nối Study Agent · ${res.recordCount} bản ghi riêng tư`,
+			messageEn: `Study Agent connected · ${res.recordCount} private records`,
+		});
+		return true;
+	}, []);
+
+	const syncVerifiedToStudyAgent = useCallback(async () => {
+		if (!manifest) return false;
+		setStudySyncState({
+			status: "pending",
+			messageVi: "Đang nạp tri thức sạch vào vùng riêng tư của Study Agent...",
+			messageEn: "Sending verified knowledge to Study Agent private store...",
+		});
+		const labelCols = manifest.columns.map((c) => c.displayLabel || c.columnId);
+		const sampleRows = verifiedGrid.rows.slice(0, 150).map((row) => {
+			const record: Record<string, string | number | null> = {};
+			for (const col of manifest.columns) {
+				record[col.displayLabel || col.columnId] =
+					row.values[col.columnId] ?? null;
+			}
+			return record;
+		});
+		const healthScore =
+			manifest.healthAfterRetained.score !== null
+				? Math.round(manifest.healthAfterRetained.score)
+				: "—";
+		const summaryText = `DataFlow dataset "${activeFileName || "workspace"}" (${manifest.verifiedRowCount} rows, ${manifest.columns.length} cols, health ${healthScore}).`;
+
+		const res = await syncVerifiedKnowledgeToStudyAgent({
+			title: activeFileName || "DataFlow Cleaned Knowledge",
+			columns: labelCols,
+			sampleRows,
+			summaryText,
+			datasetFingerprint: `${manifest.runId}:${manifest.planDigest}`,
+			rowCount: manifest.verifiedRowCount,
+		});
+		if (!res.ok) {
+			setStudySyncState({
+				status: "error",
+				messageVi: `Không nạp được vào Study Agent (${res.code}): ${res.message}`,
+				messageEn: `Study Agent sync failed (${res.code}): ${res.message}`,
+			});
+			return false;
+		}
+		const redactedNoteVi =
+			res.redactedThreatCount > 0
+				? ` (đã lọc ${res.redactedThreatCount} chuỗi nghi prompt injection)`
+				: "";
+		const redactedNoteEn =
+			res.redactedThreatCount > 0
+				? ` (redacted ${res.redactedThreatCount} prompt-injection strings)`
+				: "";
+		setStudySyncState({
+			status: "success",
+			recordId: res.recordId,
+			chunkCount: res.chunkCount,
+			redactedThreatCount: res.redactedThreatCount,
+			messageVi: `Đã nạp ${res.chunkCount} phân đoạn vào vùng riêng tư (không trích dẫn: ${res.recordId})${redactedNoteVi}.`,
+			messageEn: `Stored ${res.chunkCount} private chunks (non-citable: ${res.recordId})${redactedNoteEn}.`,
+		});
+		void refreshStudyBridgeHealth();
+		return true;
+	}, [manifest, verifiedGrid.rows, activeFileName, refreshStudyBridgeHealth]);
+
 	const saveCurrentPlanAsRecipe = useCallback(
 		async (name: string) => {
 			if (!descriptor || plan.steps.length === 0) return false;
@@ -2170,6 +2297,7 @@ export function useDataFlowWorkspace() {
 		setAiResult(null);
 		setExportDashboard(null);
 		setRecipeDriftWarning(null);
+		setStudySyncState({ status: "idle" });
 		setStage("import");
 	}, [abortPendingAiRequests, setStage]);
 
@@ -2373,6 +2501,8 @@ export function useDataFlowWorkspace() {
 		outliers,
 		recipes,
 		recipeWarning,
+		studySyncState,
+		studyBridgeHealth,
 		activeChartSeries,
 		lastExports,
 		latestExportBytes,
@@ -2408,6 +2538,8 @@ export function useDataFlowWorkspace() {
 		approveAndRun,
 		refreshDefaultDashboardCharts,
 		exportVerified,
+		refreshStudyBridgeHealth,
+		syncVerifiedToStudyAgent,
 		saveCurrentPlanAsRecipe,
 		applySavedRecipe,
 		deleteSavedRecipe,

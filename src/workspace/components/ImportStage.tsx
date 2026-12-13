@@ -15,6 +15,7 @@ import {
 	buildDiagnosticQuickFix,
 	UNIVERSAL_FILE_ACCEPT,
 } from "../../domain/index.ts";
+import { STUDY_BRIDGE_FILE_ACCEPT } from "../controller/study-agent-bridge.ts";
 import type { WorkspaceController } from "../controller/useDataFlowWorkspace.ts";
 import { formatDiagnosticTitle, tr } from "../i18n.ts";
 import { OFFLINE_SAMPLES } from "../samples.ts";
@@ -74,7 +75,7 @@ export function ImportStage({ ws }: ImportStageProps) {
 		<input
 			ref={fileInputRef}
 			type="file"
-			accept={UNIVERSAL_FILE_ACCEPT}
+			accept={`${UNIVERSAL_FILE_ACCEPT},${STUDY_BRIDGE_FILE_ACCEPT}`}
 			className="hidden"
 			data-testid="file-upload-input"
 			onChange={(e) => {
@@ -245,8 +246,8 @@ export function ImportStage({ ws }: ImportStageProps) {
 							>
 								{tr(
 									ws.locale,
-									"Kéo thả mọi định dạng (.CSV, .TSV, .XLSX, .ODS, .JSON, .NDJSON, .XML, .HTML, .MD, .YAML, .TXT/Log) — quét bảo mật & xử lý 100% tại máy.",
-									"Drag & drop any format (.CSV, .TSV, .XLSX, .ODS, .JSON, .NDJSON, .XML, .HTML, .MD, .YAML, .TXT/Log) — security-scanned & processed 100% locally.",
+									"Kéo thả mọi định dạng (.CSV, .TSV, .XLSX, .ODS, .JSON, .NDJSON, .XML, .HTML, .MD, .YAML, .TXT/Log, .PDF/OCR qua Study Agent) — quét bảo mật & xử lý 100% tại máy.",
+									"Drag & drop any format (.CSV, .TSV, .XLSX, .ODS, .JSON, .NDJSON, .XML, .HTML, .MD, .YAML, .TXT/Log, .PDF/OCR via Study Agent) — security-scanned & processed 100% locally.",
 								)}
 							</p>
 						</div>
