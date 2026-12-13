@@ -43,6 +43,46 @@ async function cachedModule(url: URL, variant: DuckDbRuntime["variant"]) {
 }
 
 /**
+ * Pre-warms only the local same-origin DuckDB-WASM module into Cache Storage during browser idle.
+ * No-op if Cache Storage is blocked/unavailable or if module is already cached.
+ */
+export async function warmDuckDbCache(): Promise<void> {
+	if (
+		typeof window === "undefined" ||
+		typeof caches === "undefined" ||
+		typeof WebAssembly === "undefined"
+	) {
+		return;
+	}
+	try {
+		const selected = await duckdb.selectBundle({
+			mvp: { mainModule: mvpWasmUrl, mainWorker: mvpWorkerUrl },
+			eh: { mainModule: ehWasmUrl, mainWorker: ehWorkerUrl },
+		});
+		if (!selected.mainModule) return;
+		const variant: DuckDbRuntime["variant"] =
+			selected.mainModule === ehWasmUrl ? "eh" : "mvp";
+		const url = new URL(selected.mainModule, window.location.origin);
+		const cache = await caches.open(`kndataflow-duckdb-${variant}`);
+		if (await cache.match(url)) return;
+		const response = await fetch(url);
+		if (
+			!response.ok ||
+			response.headers.get("content-type")?.split(";")[0] !== "application/wasm"
+		) {
+			return;
+		}
+		const blob = await response.blob();
+		await cache.put(
+			url,
+			new Response(blob, { headers: { "Content-Type": "application/wasm" } }),
+		);
+	} catch {
+		// Ignore quota/private-mode/offline errors during opportunistic idle pre-warm
+	}
+}
+
+/**
  * Bootstraps single-thread DuckDB-WASM in-memory using same-origin bundled assets only.
  * Never loads external CDN bundles or remote extensions (DF-R01).
  */

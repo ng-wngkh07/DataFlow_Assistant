@@ -60,5 +60,33 @@ export default defineConfig({
 	},
 	build: {
 		target: "es2022",
+		rolldownOptions: {
+			output: {
+				codeSplitting: {
+					groups: [
+						{
+							name: "vendor-xyflow",
+							test: /[\\/]node_modules[\\/](@xyflow|dagre)[\\/]/,
+						},
+						{
+							name: "vendor-recharts",
+							test: /[\\/]node_modules[\\/]recharts[\\/]/,
+						},
+						{
+							name: "vendor-three",
+							test: /[\\/]node_modules[\\/]three[\\/]/,
+						},
+						{
+							name: "vendor-xlsx",
+							test: /[\\/]node_modules[\\/]xlsx[\\/]/,
+						},
+						{
+							name: "vendor-lottie",
+							test: /[\\/]node_modules[\\/]lottie-web[\\/]/,
+						},
+					],
+				},
+			},
+		},
 	},
 });

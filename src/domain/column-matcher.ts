@@ -13,7 +13,7 @@ export function foldVi(input: string): string {
 }
 
 export function normalizeColToken(input: string): string {
-	return foldVi(input)
+	return foldVi(input.replace(/([a-z0-9])([A-Z])/g, "$1 $2"))
 		.replace(/[_\-\s]+/g, " ")
 		.trim();
 }
@@ -65,17 +65,10 @@ export const SYNONYM_GROUPS: readonly (readonly string[])[] = [
 		"chiet khau",
 		"phan tram giam",
 	],
-	[
-		"date",
-		"order date",
-		"ship date",
-		"ngay",
-		"ngay ban",
-		"ngay dat",
-		"ngay giao",
-		"ngay sinh",
-		"dob",
-	],
+	["date", "ngay"],
+	["order date", "ngay dat", "ngay ban"],
+	["ship date", "ngay giao"],
+	["dob", "ngay sinh", "birth date"],
 	[
 		"name",
 		"customer name",
@@ -97,20 +90,10 @@ export const SYNONYM_GROUPS: readonly (readonly string[])[] = [
 		"ma khach hang",
 		"sku",
 	],
-	[
-		"region",
-		"area",
-		"state",
-		"city",
-		"country",
-		"location",
-		"khu vuc",
-		"vung",
-		"mien",
-		"tinh",
-		"thanh pho",
-		"quoc gia",
-	],
+	["region", "area", "location", "khu vuc", "vung", "mien"],
+	["city", "thanh pho"],
+	["state", "province", "tinh"],
+	["country", "quoc gia"],
 	[
 		"category",
 		"product category",
@@ -165,6 +148,44 @@ function containsWholePhrase(haystack: string, needle: string): boolean {
 		"i",
 	);
 	return re.test(haystack);
+}
+
+function damerauLevenshteinDistance(a: string, b: string): number {
+	const m = a.length;
+	const n = b.length;
+	if (m === 0) return n;
+	if (n === 0) return m;
+	const stride = n + 1;
+	const dp = new Uint16Array((m + 1) * stride);
+	for (let i = 0; i <= m; i++) dp[i * stride] = i;
+	for (let j = 0; j <= n; j++) dp[j] = j;
+	for (let i = 1; i <= m; i++) {
+		const rowOff = i * stride;
+		const prevRowOff = (i - 1) * stride;
+		for (let j = 1; j <= n; j++) {
+			const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+			let val = Math.min(
+				(dp[prevRowOff + j] ?? 0) + 1,
+				(dp[rowOff + j - 1] ?? 0) + 1,
+				(dp[prevRowOff + j - 1] ?? 0) + cost,
+			);
+			if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+				const trans = (dp[(i - 2) * stride + (j - 2)] ?? 0) + cost;
+				if (trans < val) val = trans;
+			}
+			dp[rowOff + j] = val;
+		}
+	}
+	return dp[m * stride + n] ?? Math.max(m, n);
+}
+
+/**
+ * Normalized Damerau-Levenshtein similarity in [0, 1] for typo-tolerant column matching.
+ */
+export function fuzzyTokenSimilarity(a: string, b: string): number {
+	const maxLen = Math.max(a.length, b.length);
+	if (maxLen === 0) return 1;
+	return 1 - damerauLevenshteinDistance(a, b) / maxLen;
 }
 
 function getColumnNormVariants(col: ColumnDescriptor): string[] {
@@ -249,6 +270,39 @@ export function scoreColumnAgainstPhrase(
 				const jaccard = union > 0 ? inter / union : 0;
 				if ((inter >= 2 && jaccard >= 0.5) || jaccard >= 0.65) {
 					best = Math.max(best, Math.round(55 + jaccard * 10));
+				}
+			}
+		}
+
+		// Typo-tolerant fuzzy similarity against column variants & synonym tokens
+		if (best < 70 && nc.length >= 4) {
+			const checkFuzzy = (target: string, capBonus = 1) => {
+				if (target.length < 4) return;
+				const sim = fuzzyTokenSimilarity(nc, target);
+				if (sim >= 0.85) {
+					const score = Math.min(
+						74,
+						Math.round((62 + (sim - 0.85) * 80) * capBonus),
+					);
+					best = Math.max(best, score);
+				}
+			};
+			for (const cn of colNorms) {
+				checkFuzzy(cn, 1);
+			}
+			if (best < 70) {
+				for (const group of SYNONYM_GROUPS) {
+					const matchedGroup = colNorms.some(
+						(cn) =>
+							group.includes(cn) ||
+							group.some(
+								(syn) => syn.length >= 3 && containsWholePhrase(cn, syn),
+							),
+					);
+					if (!matchedGroup) continue;
+					for (const syn of group) {
+						checkFuzzy(syn, 0.96);
+					}
 				}
 			}
 		}

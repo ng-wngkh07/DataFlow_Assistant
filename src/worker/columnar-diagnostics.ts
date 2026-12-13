@@ -110,10 +110,10 @@ export function collectColumnRules(
 	for (const { predicate: _predicate, ...rule } of rules) {
 		const count = Number(stats[rule.family] ?? 0);
 		if (count) {
-			const affectedRids = Array.from(
-				stats[`${rule.family}_rids`] as Iterable<bigint>,
-				Number,
-			);
+			const rawRids = stats[`${rule.family}_rids`];
+			const affectedRids = rawRids
+				? Array.from(rawRids as Iterable<bigint | number>, Number)
+				: [];
 			found.push({
 				...rule,
 				id: `col-${rule.family}-${columnId}`,

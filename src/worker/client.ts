@@ -16,7 +16,7 @@ import {
 	type StepEffectSummary,
 	type WorkerCommandOp,
 } from "../domain/index.ts";
-import DataFlowWorker from "./dataflow.worker.ts?worker&inline";
+import DataFlowWorker from "./dataflow.worker.ts?worker";
 
 export interface NodeBundleData {
 	targetNodeId: string;
@@ -90,7 +90,12 @@ export class DataFlowWorkerClient {
 	private readonly pending = new Map<string, PendingRequest>();
 	private readonly pendingAux = new Map<
 		string,
-		{ generation: number; epoch: number; resolve: (data: unknown) => void }
+		{
+			generation: number;
+			epoch: number;
+			revision?: string;
+			resolve: (data: unknown) => void;
+		}
 	>();
 
 	constructor() {
@@ -163,11 +168,17 @@ export class DataFlowWorkerClient {
 						data.generation !== this.generation;
 					const staleEpoch =
 						typeof data.epoch === "number" && data.epoch !== this.epoch;
+					const staleRevision =
+						typeof data.revision === "string" &&
+						this.revision !== undefined &&
+						data.revision !== this.revision;
 					if (
 						staleGen ||
 						staleEpoch ||
+						staleRevision ||
 						entry.generation !== this.generation ||
-						entry.epoch !== this.epoch
+						entry.epoch !== this.epoch ||
+						entry.revision !== this.revision
 					) {
 						entry.resolve(null);
 					} else {
@@ -286,10 +297,12 @@ export class DataFlowWorkerClient {
 		const requestId = `aux-${this.generation}-${this.reqSeq}`;
 		const sentGen = this.generation;
 		const sentEpoch = this.epoch;
+		const sentRevision = this.revision;
 		return new Promise((resolve) => {
 			this.pendingAux.set(requestId, {
 				generation: sentGen,
 				epoch: sentEpoch,
+				revision: sentRevision,
 				resolve: (val) => resolve(val as T | null),
 			});
 			this.worker?.postMessage({
@@ -297,6 +310,7 @@ export class DataFlowWorkerClient {
 				requestId,
 				expectedGeneration: sentGen,
 				expectedEpoch: sentEpoch,
+				...(sentRevision ? { expectedRevision: sentRevision } : {}),
 				...body,
 			});
 		});

@@ -114,7 +114,7 @@ export function evaluateSortedBounds(
 	};
 }
 
-function classifyDistributionShape(
+export function classifyDistributionShape(
 	n: number,
 	min: number,
 	max: number,

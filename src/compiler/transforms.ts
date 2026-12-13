@@ -51,12 +51,19 @@ function sampleRid(sample: number[], rid: number): void {
 	if (sample.length < 500) sample.push(rid);
 }
 
-function cloneRow(row: CanonicalRow): CanonicalRow {
-	const cells: Record<string, CanonicalCell> = {};
-	for (const [k, v] of Object.entries(row.cells)) {
-		cells[k] = { ...v };
-	}
-	return { rid: row.rid, locator: row.locator, cells };
+function withUpdatedCell(
+	row: CanonicalRow,
+	columnId: string,
+	cell: CanonicalCell,
+): CanonicalRow {
+	return {
+		rid: row.rid,
+		locator: row.locator,
+		cells: {
+			...row.cells,
+			[columnId]: cell,
+		},
+	};
 }
 
 export function roundDecimal(
@@ -379,30 +386,33 @@ export function parseDateWithFormat(
 	}
 	if (cell.tag !== "text") return { ok: false, family: "DAT01" };
 	const s = cell.value.trim();
+	const isoRe =
+		/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
 
-	if (inputFormat === "ISO") {
-		const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
-		if (!m) return { ok: false, family: "DAT01" };
-		const y = Number(m[1]);
-		const mo = Number(m[2]);
-		const d = Number(m[3]);
+	const isoMatch = isoRe.exec(s);
+	if (isoMatch) {
+		const y = Number(isoMatch[1]);
+		const mo = Number(isoMatch[2]);
+		const d = Number(isoMatch[3]);
+		if (isoMatch[4] !== undefined) {
+			const hh = Number(isoMatch[4]);
+			const mm = Number(isoMatch[5]);
+			const ss = isoMatch[6] !== undefined ? Number(isoMatch[6]) : 0;
+			if (hh > 23 || mm > 59 || ss > 59) {
+				return { ok: false, family: "DAT02" };
+			}
+		}
 		return isValidCalendarDate(y, mo, d)
 			? { ok: true, iso: formatIsoDate(y, mo, d) }
 			: { ok: false, family: "DAT02" };
 	}
 
-	const m = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/.exec(s);
+	if (inputFormat === "ISO") {
+		return { ok: false, family: "DAT01" };
+	}
+
+	const m = /^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/.exec(s);
 	if (!m) {
-		// Already ISO is also accepted cleanly
-		const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
-		if (iso) {
-			const y = Number(iso[1]);
-			const mo = Number(iso[2]);
-			const d = Number(iso[3]);
-			return isValidCalendarDate(y, mo, d)
-				? { ok: true, iso: formatIsoDate(y, mo, d) }
-				: { ok: false, family: "DAT02" };
-		}
 		return { ok: false, family: "DAT01" };
 	}
 	const p1 = Number(m[1]);
@@ -503,7 +513,7 @@ export function executePlanStep(
 		return {
 			nextState: {
 				columns: nextCols,
-				rows: state.rows.map(cloneRow),
+				rows: state.rows,
 				aggregateViews: { ...state.aggregateViews },
 			},
 			effect: {
@@ -542,7 +552,7 @@ export function executePlanStep(
 					// incompleteKey = 'keep' per requirements & DQ05
 					incompleteKeyRows += 1;
 					sampleRid(incompleteRids, row.rid);
-					keptRows.push(cloneRow(row));
+					keptRows.push(row);
 					continue;
 				}
 			}
@@ -554,7 +564,7 @@ export function executePlanStep(
 				continue;
 			}
 			seen.add(tupleKey);
-			keptRows.push(cloneRow(row));
+			keptRows.push(row);
 		}
 
 		if (step.mode === "key" && keptRows.length < inputRowCount)
@@ -608,10 +618,13 @@ export function executePlanStep(
 	if (step.op === "trim_and_case") {
 		let casingChanges = 0;
 		const casingRids: number[] = [];
-		const nextRows = state.rows.map(cloneRow);
-		for (const row of nextRows) {
+		const nextRows: CanonicalRow[] = [];
+		for (const row of state.rows) {
 			const cell = row.cells[step.columnId];
-			if (cell?.tag !== "text") continue;
+			if (cell?.tag !== "text") {
+				nextRows.push(row);
+				continue;
+			}
 			let val = cell.value;
 			if (step.nfc) val = val.normalize("NFC");
 			if (step.trim) val = val.trim();
@@ -629,7 +642,11 @@ export function executePlanStep(
 
 			if (val !== cell.value) {
 				modifiedCellCount += 1;
-				row.cells[step.columnId] = { ...cell, value: val };
+				nextRows.push(
+					withUpdatedCell(row, step.columnId, { ...cell, value: val }),
+				);
+			} else {
+				nextRows.push(row);
 			}
 		}
 
@@ -693,7 +710,6 @@ export function executePlanStep(
 	}
 
 	if (step.op === "fill_missing") {
-		const nextRows = state.rows.map(cloneRow);
 		let fillCell: CanonicalCell | null = null;
 
 		if (step.source.kind === "literal") {
@@ -734,13 +750,16 @@ export function executePlanStep(
 			}
 		}
 
+		const nextRows: CanonicalRow[] = fillCell ? [] : state.rows;
 		if (fillCell) {
-			for (const row of nextRows) {
+			for (const row of state.rows) {
 				if (
 					isCellMissingByPolicy(row.cells[step.columnId], step.columnId, policy)
 				) {
-					row.cells[step.columnId] = { ...fillCell };
+					nextRows.push(withUpdatedCell(row, step.columnId, { ...fillCell }));
 					modifiedCellCount += 1;
+				} else {
+					nextRows.push(row);
 				}
 			}
 		}
@@ -767,10 +786,13 @@ export function executePlanStep(
 	}
 
 	if (step.op === "normalize_date") {
-		const nextRows = state.rows.map(cloneRow);
-		for (const row of nextRows) {
+		const nextRows: CanonicalRow[] = [];
+		for (const row of state.rows) {
 			const cell = row.cells[step.columnId];
-			if (!cell || isCellMissingByPolicy(cell, step.columnId, policy)) continue;
+			if (!cell || isCellMissingByPolicy(cell, step.columnId, policy)) {
+				nextRows.push(row);
+				continue;
+			}
 			const parsed = parseDateWithFormat(cell, step.inputFormat);
 			if (parsed.ok) {
 				const nextCell: CanonicalCell = {
@@ -779,10 +801,13 @@ export function executePlanStep(
 					lexeme: canonicalCellDisplay(cell),
 				};
 				if (!canonicalCellEquals(cell, nextCell)) {
-					row.cells[step.columnId] = nextCell;
+					nextRows.push(withUpdatedCell(row, step.columnId, nextCell));
 					modifiedCellCount += 1;
+				} else {
+					nextRows.push(row);
 				}
 			} else {
+				nextRows.push(row);
 				// onInvalid = 'keep_and_flag'
 				flaggedCellCount += 1;
 				warnings.push({
@@ -826,10 +851,13 @@ export function executePlanStep(
 	}
 
 	if (step.op === "parse_currency") {
-		const nextRows = state.rows.map(cloneRow);
-		for (const row of nextRows) {
+		const nextRows: CanonicalRow[] = [];
+		for (const row of state.rows) {
 			const cell = row.cells[step.columnId];
-			if (!cell || isCellMissingByPolicy(cell, step.columnId, policy)) continue;
+			if (!cell || isCellMissingByPolicy(cell, step.columnId, policy)) {
+				nextRows.push(row);
+				continue;
+			}
 			let parsedNum: number | null = null;
 			if (cell.tag === "integer" || cell.tag === "decimal") {
 				parsedNum = canonicalCellToNumber(cell);
@@ -846,10 +874,13 @@ export function executePlanStep(
 					lexeme: canonicalCellDisplay(cell),
 				};
 				if (!canonicalCellEquals(cell, nextCell)) {
-					row.cells[step.columnId] = nextCell;
+					nextRows.push(withUpdatedCell(row, step.columnId, nextCell));
 					modifiedCellCount += 1;
+				} else {
+					nextRows.push(row);
 				}
 			} else {
+				nextRows.push(row);
 				flaggedCellCount += 1;
 				warnings.push({
 					id: `step-${step.id}-num02-r${row.rid}`,
@@ -896,11 +927,11 @@ export function executePlanStep(
 		for (const row of state.rows) {
 			const verdict = evaluatePredicateTriState(row, step.predicate, policy);
 			if (verdict === "true") {
-				keptRows.push(cloneRow(row));
+				keptRows.push(row);
 			} else if (verdict === "unknown") {
 				unknownCount += 1;
 				if (step.unknownPolicy === "keep") {
-					keptRows.push(cloneRow(row));
+					keptRows.push(row);
 				}
 			}
 		}
@@ -937,10 +968,10 @@ export function executePlanStep(
 	}
 
 	if (step.op === "derive_formula_check") {
-		const nextRows = state.rows.map(cloneRow);
 		const nextCols = state.columns.map((c) => ({ ...c }));
 
 		if (step.mode === "create") {
+			const nextRows: CanonicalRow[] = [];
 			nextCols.push({
 				columnId: step.targetColumnId,
 				ordinal: nextCols.length,
@@ -952,7 +983,7 @@ export function executePlanStep(
 				derivedFromStepId: step.id,
 			});
 
-			for (const row of nextRows) {
+			for (const row of state.rows) {
 				const res = evaluateRoundedDecimal(
 					step.expression,
 					(id) => {
@@ -964,13 +995,20 @@ export function executePlanStep(
 					step.scale,
 				);
 				if (res.ok) {
-					row.cells[step.targetColumnId] = {
-						tag: "decimal",
-						value: res.value,
-					};
+					nextRows.push(
+						withUpdatedCell(row, step.targetColumnId, {
+							tag: "decimal",
+							value: res.value,
+						}),
+					);
 					modifiedCellCount += 1;
 				} else {
-					row.cells[step.targetColumnId] = { tag: "error", code: "#CALC!" };
+					nextRows.push(
+						withUpdatedCell(row, step.targetColumnId, {
+							tag: "error",
+							code: "#CALC!",
+						}),
+					);
 					flaggedCellCount += 1;
 					warnings.push({
 						id: `step-${step.id}-fx06-r${row.rid}`,
@@ -1013,7 +1051,7 @@ export function executePlanStep(
 		}
 
 		// mode === 'check': read-only diagnostic check without mutating any column
-		for (const row of nextRows) {
+		for (const row of state.rows) {
 			if (step.businessRule) {
 				const warning = compareConfirmedFormula(
 					step,
@@ -1069,14 +1107,14 @@ export function executePlanStep(
 		return {
 			nextState: {
 				columns: nextCols,
-				rows: nextRows,
+				rows: state.rows,
 				aggregateViews: { ...state.aggregateViews },
 			},
 			effect: {
 				stepId: step.id,
 				op: step.op,
 				inputRowCount,
-				outputRowCount: nextRows.length,
+				outputRowCount: state.rows.length,
 				removedRowCount: 0,
 				modifiedCellCount: 0,
 				flaggedCellCount,
@@ -1088,7 +1126,7 @@ export function executePlanStep(
 	}
 
 	if (step.op === "extract_code_pattern") {
-		const nextRows = state.rows.map(cloneRow);
+		const nextRows: CanonicalRow[] = [];
 		const nextCols = state.columns.map((c) => ({ ...c }));
 		nextCols.push({
 			columnId: step.targetColumnId,
@@ -1101,10 +1139,12 @@ export function executePlanStep(
 			derivedFromStepId: step.id,
 		});
 
-		for (const row of nextRows) {
+		for (const row of state.rows) {
 			const src = row.cells[step.sourceColumnId];
 			if (!src || isNullishCell(src)) {
-				row.cells[step.targetColumnId] = { tag: "null" };
+				nextRows.push(
+					withUpdatedCell(row, step.targetColumnId, { tag: "null" }),
+				);
 				continue;
 			}
 			const text = canonicalCellDisplay(src);
@@ -1151,10 +1191,17 @@ export function executePlanStep(
 			}
 
 			if (extracted !== null) {
-				row.cells[step.targetColumnId] = { tag: "text", value: extracted };
+				nextRows.push(
+					withUpdatedCell(row, step.targetColumnId, {
+						tag: "text",
+						value: extracted,
+					}),
+				);
 				modifiedCellCount += 1;
 			} else if (isUnmatched) {
-				row.cells[step.targetColumnId] = { tag: "null" };
+				nextRows.push(
+					withUpdatedCell(row, step.targetColumnId, { tag: "null" }),
+				);
 				flaggedCellCount += 1;
 				warnings.push({
 					id: `step-${step.id}-txt10-r${row.rid}`,
@@ -1173,7 +1220,9 @@ export function executePlanStep(
 					safeArgs: { columnId: step.sourceColumnId, rid: row.rid },
 				});
 			} else {
-				row.cells[step.targetColumnId] = { tag: "null" };
+				nextRows.push(
+					withUpdatedCell(row, step.targetColumnId, { tag: "null" }),
+				);
 			}
 		}
 
@@ -1304,7 +1353,7 @@ export function executePlanStep(
 	return {
 		nextState: {
 			columns: state.columns.map((c) => ({ ...c })),
-			rows: state.rows.map(cloneRow),
+			rows: state.rows,
 			aggregateViews: {
 				...state.aggregateViews,
 				[step.id]: {
