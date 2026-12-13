@@ -69,7 +69,9 @@ export function extractRecipeFromPlan(
 				step.op === "trim_and_case" ||
 				step.op === "normalize_date" ||
 				step.op === "parse_currency" ||
-				step.op === "fill_missing"
+				step.op === "fill_missing" ||
+				step.op === "standardize_categories" ||
+				step.op === "winsorize_outliers"
 			) {
 				slotRole = colById.get(step.columnId)?.inferredRole ?? "unknown";
 				if (step.op === "trim_and_case") {
@@ -91,12 +93,30 @@ export function extractRecipeFromPlan(
 						config.stat = step.source.stat;
 						config.scale = step.source.scale;
 					}
+				} else if (step.op === "standardize_categories") {
+					config.mode = step.mode;
+					config.canonicalChoice = step.canonicalChoice;
+					if (step.mappings) config.mappings = step.mappings;
+				} else if (step.op === "winsorize_outliers") {
+					if (step.lowerBound !== undefined)
+						config.lowerBound = step.lowerBound;
+					if (step.upperBound !== undefined)
+						config.upperBound = step.upperBound;
+					config.scale = step.scale;
 				}
 			} else if (step.op === "deduplicate") {
 				config.mode = step.mode;
+				config.fuzzy = step.fuzzy;
+				config.keep = step.keep;
 				if (step.mode === "key" && step.columnIds?.[0]) {
 					slotRole = colById.get(step.columnIds[0])?.inferredRole ?? "id";
 				}
+			} else if (step.op === "split_column") {
+				slotRole = colById.get(step.sourceColumnId)?.inferredRole ?? "text";
+				config.delimiter = step.delimiter;
+				config.partIndex = step.partIndex;
+				config.trimParts = step.trimParts;
+				if (step.targetLabel) config.targetLabel = step.targetLabel;
 			}
 
 			return {
@@ -152,14 +172,63 @@ export function rebindRecipeToColumns(
 		if (tpl.op === "deduplicate") {
 			const mode =
 				tpl.config.mode === "key" && targetColId ? "key" : "whole_row";
+			const keep =
+				tpl.config.keep === "most_complete" ? "most_complete" : "first_source";
+			const fuzzy = Boolean(tpl.config.fuzzy);
 			steps.push({
 				id: tpl.stepId,
 				enabled: true,
 				op: "deduplicate",
 				mode,
 				...(mode === "key" && targetColId ? { columnIds: [targetColId] } : {}),
-				keep: "first_source",
+				keep,
 				incompleteKey: "keep",
+				...(fuzzy ? { fuzzy: true } : {}),
+			});
+		} else if (tpl.op === "standardize_categories" && targetColId) {
+			steps.push({
+				id: tpl.stepId,
+				enabled: true,
+				op: "standardize_categories",
+				columnId: targetColId,
+				mode:
+					tpl.config.mode === "explicit_map" ? "explicit_map" : "key_collision",
+				canonicalChoice:
+					tpl.config.canonicalChoice === "first_seen"
+						? "first_seen"
+						: "most_frequent",
+				...(tpl.config.mappings && typeof tpl.config.mappings === "object"
+					? { mappings: tpl.config.mappings as Record<string, string> }
+					: {}),
+			});
+		} else if (tpl.op === "winsorize_outliers" && targetColId) {
+			steps.push({
+				id: tpl.stepId,
+				enabled: true,
+				op: "winsorize_outliers",
+				columnId: targetColId,
+				...(typeof tpl.config.lowerBound === "number"
+					? { lowerBound: tpl.config.lowerBound }
+					: {}),
+				...(typeof tpl.config.upperBound === "number"
+					? { upperBound: tpl.config.upperBound }
+					: {}),
+				scale: Number(tpl.config.scale ?? 2),
+			});
+		} else if (tpl.op === "split_column" && targetColId) {
+			const partIndex = Number(tpl.config.partIndex ?? 0);
+			steps.push({
+				id: tpl.stepId,
+				enabled: true,
+				op: "split_column",
+				sourceColumnId: targetColId,
+				delimiter: String(tpl.config.delimiter ?? ","),
+				targetColumnId: `${targetColId}_part${partIndex + 1}`,
+				...(typeof tpl.config.targetLabel === "string"
+					? { targetLabel: tpl.config.targetLabel }
+					: {}),
+				partIndex,
+				trimParts: Boolean(tpl.config.trimParts ?? true),
 			});
 		} else if (tpl.op === "trim_and_case" && targetColId) {
 			steps.push({

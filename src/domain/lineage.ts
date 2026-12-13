@@ -40,10 +40,13 @@ export function getStepCategory(op: PlanStep["op"]): FlowNodeCategory {
 		case "deduplicate":
 		case "fill_missing":
 		case "trim_and_case":
+		case "standardize_categories":
 			return "cleaner";
 		case "normalize_date":
 		case "parse_currency":
 		case "extract_code_pattern":
+		case "split_column":
+		case "winsorize_outliers":
 		case "derive_formula_check":
 		case "rename_column":
 			return "transform";
@@ -116,6 +119,8 @@ export function extractStepColumns(
 		case "normalize_date":
 		case "parse_currency":
 		case "trim_and_case":
+		case "standardize_categories":
+		case "winsorize_outliers":
 		case "rename_column":
 			reads.add(step.columnId);
 			writes.add(step.columnId);
@@ -125,6 +130,7 @@ export function extractStepColumns(
 			collectPredicateCols(step.predicate, reads);
 			break;
 		case "extract_code_pattern":
+		case "split_column":
 			reads.add(step.sourceColumnId);
 			creates.add(step.targetColumnId);
 			writes.add(step.targetColumnId);
@@ -202,7 +208,8 @@ export function computePlanLineage(
 			if (!colSummaries[cr]) {
 				const lbl =
 					step.op === "extract_code_pattern" ||
-					step.op === "derive_formula_check"
+					step.op === "derive_formula_check" ||
+					step.op === "split_column"
 						? (step.targetLabel ?? cr)
 						: cr;
 				colSummaries[cr] = {
@@ -464,6 +471,44 @@ export function describeStepHuman(
 				subtitle: `${c} → ${step.newLabel}`,
 			};
 		}
+		case "standardize_categories": {
+			const c = colLabel(step.columnId, columns);
+			return {
+				title:
+					locale === "vi"
+						? `Chuẩn hóa danh mục (${c})`
+						: `Standardize Categories (${c})`,
+				subtitle:
+					step.mode === "explicit_map"
+						? locale === "vi"
+							? "Ánh xạ thủ công"
+							: "Explicit mapping"
+						: locale === "vi"
+							? `Gom biến thể (${step.canonicalChoice})`
+							: `Key collision (${step.canonicalChoice})`,
+			};
+		}
+		case "winsorize_outliers": {
+			const c = colLabel(step.columnId, columns);
+			const lo = step.lowerBound !== undefined ? String(step.lowerBound) : "-∞";
+			const hi = step.upperBound !== undefined ? String(step.upperBound) : "+∞";
+			return {
+				title:
+					locale === "vi" ? `Chặn biên ngoại lai (${c})` : `Winsorize (${c})`,
+				subtitle: `[${lo}, ${hi}]`,
+			};
+		}
+		case "split_column": {
+			const src = colLabel(step.sourceColumnId, columns);
+			const dst = step.targetLabel ?? step.targetColumnId;
+			return {
+				title:
+					locale === "vi"
+						? `Tách cột ${src} → ${dst}`
+						: `Split ${src} → ${dst}`,
+				subtitle: `split("${step.delimiter}")[${step.partIndex}]`,
+			};
+		}
 	}
 }
 
@@ -605,5 +650,24 @@ export function describeStepSql(
 		}
 		case "rename_column":
 			return `${nameComment}\n-- Metadata display label projection\nALTER TABLE working_table RENAME COLUMN ${qId(step.columnId)} TO ${qId(step.newLabel)};`;
+		case "standardize_categories":
+			return `${nameComment}\n-- Deterministic clustering & canonical mapping on ${qId(step.columnId)} (mode=${step.mode}, canonicalChoice=${step.canonicalChoice})\nUPDATE working_table SET ${qId(step.columnId)} = COALESCE(canonical_map(${qId(step.columnId)}), ${qId(step.columnId)});`;
+		case "winsorize_outliers": {
+			const loExpr =
+				step.lowerBound !== undefined
+					? String(step.lowerBound)
+					: `TRY_CAST(${qId(step.columnId)} AS DOUBLE)`;
+			const hiExpr =
+				step.upperBound !== undefined
+					? String(step.upperBound)
+					: `TRY_CAST(${qId(step.columnId)} AS DOUBLE)`;
+			return `${nameComment}\n-- Winsorize / clamp ${qId(step.columnId)} [${step.lowerBound ?? "-inf"}, ${step.upperBound ?? "+inf"}]\nUPDATE working_table SET ${qId(step.columnId)} = ROUND(GREATEST(${loExpr}, LEAST(${hiExpr}, TRY_CAST(${qId(step.columnId)} AS DOUBLE))), ${step.scale}) WHERE ${qId(step.columnId)} IS NOT NULL;`;
+		}
+		case "split_column": {
+			const expr = step.trimParts
+				? `TRIM(split_part(${qId(step.sourceColumnId)}, ${qLit(step.delimiter)}, ${step.partIndex + 1}))`
+				: `split_part(${qId(step.sourceColumnId)}, ${qLit(step.delimiter)}, ${step.partIndex + 1})`;
+			return `${nameComment}\nALTER TABLE working_table ADD COLUMN ${qId(step.targetColumnId)} VARCHAR;\nUPDATE working_table SET ${qId(step.targetColumnId)} = ${expr};`;
+		}
 	}
 }

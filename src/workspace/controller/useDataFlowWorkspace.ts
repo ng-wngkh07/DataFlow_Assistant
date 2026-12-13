@@ -10,6 +10,7 @@ import {
 	type DiagnosticRecord,
 	type Fault,
 	inferAiGoalsFromIntentAndDiagnostics,
+	inferDateFormatFromSamples,
 	looksLikeDictArrayColumn,
 	type OutlierMethod,
 	type Plan,
@@ -879,13 +880,17 @@ export function useDataFlowWorkspace() {
 					? (customLow ?? null)
 					: method === "TUKEY_IQR"
 						? (entry?.summary.tukeyLower ?? null)
-						: null;
+						: method === "MAD"
+							? (entry?.summary.madLower ?? null)
+							: null;
 			const hi =
 				method === "CUSTOM"
 					? (customHigh ?? null)
 					: method === "TUKEY_IQR"
 						? (entry?.summary.tukeyUpper ?? null)
-						: (entry?.summary.p99 ?? null);
+						: method === "MAD"
+							? (entry?.summary.madUpper ?? null)
+							: (entry?.summary.p99 ?? null);
 			const children: Array<{
 				kind: "compare";
 				columnId: string;
@@ -921,6 +926,41 @@ export function useDataFlowWorkspace() {
 			]);
 		},
 		[outliers.byColumn, appendSteps],
+	);
+
+	const applyWinsorizeStep = useCallback(
+		async (
+			columnId: string,
+			mode: "mad" | "iqr" | "fixed" = "mad",
+			lower?: number,
+			upper?: number,
+		) => {
+			const entry = outliers.byColumn[columnId];
+			const lo =
+				mode === "fixed"
+					? (lower ?? null)
+					: mode === "mad"
+						? (entry?.summary.madLower ?? entry?.summary.tukeyLower ?? null)
+						: (entry?.summary.tukeyLower ?? null);
+			const hi =
+				mode === "fixed"
+					? (upper ?? null)
+					: mode === "mad"
+						? (entry?.summary.madUpper ?? entry?.summary.tukeyUpper ?? null)
+						: (entry?.summary.tukeyUpper ?? null);
+			await appendSteps([
+				{
+					id: `winsorize_${mode}_${columnId}_${Date.now().toString().slice(-3)}`,
+					enabled: true,
+					op: "winsorize_outliers",
+					columnId,
+					...(lo !== null && Number.isFinite(lo) ? { lowerBound: lo } : {}),
+					...(hi !== null && Number.isFinite(hi) ? { upperBound: hi } : {}),
+					scale: 2,
+				},
+			]);
+		},
+		[appendSteps, outliers.byColumn],
 	);
 
 	const inspectNode = useCallback(
@@ -1864,7 +1904,11 @@ export function useDataFlowWorkspace() {
 							enabled: true,
 							op: "normalize_date",
 							columnId,
-							inputFormat: policy.locale === "en-US" ? "MDY" : "DMY",
+							inputFormat: inferDateFormatFromSamples(
+								samples,
+								columnId,
+								policy.locale,
+							),
 							onInvalid: "keep_and_flag",
 						},
 					],
@@ -2024,6 +2068,7 @@ export function useDataFlowWorkspace() {
 		moveStep,
 		updateBoundRules,
 		applyOutlierFilter,
+		applyWinsorizeStep,
 		inspectNode,
 		loadOutlierForColumn,
 		analyzePromptLocal,

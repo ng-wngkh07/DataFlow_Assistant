@@ -21,7 +21,7 @@ import {
 	scanTextForPromptInjection,
 } from "./input-security.ts";
 import { describeStepHuman } from "./lineage.ts";
-import type { OutlierSummary } from "./outlier.ts";
+import { type OutlierSummary, summarizeOutliers } from "./outlier.ts";
 import type {
 	FilterPredicate,
 	FormulaExprAst,
@@ -98,6 +98,45 @@ export interface RichIntentParseResult {
 
 function isNumericCol(col: ColumnDescriptor): boolean {
 	return col.inferredType === "integer" || col.inferredType === "decimal";
+}
+
+/**
+ * Infers ISO / DMY / MDY date format from column sample values instead of relying solely on locale defaults.
+ * Any value with part1 > 12 proves DMY; part2 > 12 proves MDY; YYYY-MM-DD proves ISO.
+ */
+export function inferDateFormatFromSamples(
+	sampleRows: readonly PreviewRowSample[],
+	columnId: string,
+	defaultLocale: "vi-VN" | "en-US",
+): "ISO" | "DMY" | "MDY" {
+	let isoCount = 0;
+	let dmyEvidence = 0;
+	let mdyEvidence = 0;
+	let ambiguousSlash = 0;
+
+	for (const r of sampleRows) {
+		const raw = (r.values[columnId] ?? "").trim();
+		if (!raw) continue;
+		if (/^\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:[T\s].*)?$/.test(raw)) {
+			isoCount++;
+			continue;
+		}
+		const m = /^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})$/.exec(raw);
+		if (!m) continue;
+		const a = Number(m[1]);
+		const b = Number(m[2]);
+		if (a > 12 && b >= 1 && b <= 12) dmyEvidence++;
+		else if (b > 12 && a >= 1 && a <= 12) mdyEvidence++;
+		else if (a >= 1 && a <= 12 && b >= 1 && b <= 12) ambiguousSlash++;
+	}
+
+	if (isoCount > 0 && dmyEvidence === 0 && mdyEvidence === 0) return "ISO";
+	if (dmyEvidence > 0 && mdyEvidence === 0) return "DMY";
+	if (mdyEvidence > 0 && dmyEvidence === 0) return "MDY";
+	if (dmyEvidence !== mdyEvidence)
+		return dmyEvidence > mdyEvidence ? "DMY" : "MDY";
+	if (isoCount > ambiguousSlash) return "ISO";
+	return defaultLocale === "en-US" ? "MDY" : "DMY";
 }
 
 function sampleBeforeAfterForStep(
@@ -193,6 +232,35 @@ function sampleBeforeAfterForStep(
 			const digits = raw.replace(/[^0-9.,-]/g, "");
 			if (digits && digits !== raw) {
 				return { before: raw, after: digits };
+			}
+		}
+	}
+
+	if (step.op === "standardize_categories") {
+		for (const r of sampleRows) {
+			const raw = (r.values[step.columnId] ?? "").trim();
+			if (!raw) continue;
+			const mapped = step.mappings?.[raw];
+			if (mapped && mapped !== raw) return { before: raw, after: mapped };
+		}
+		return { before: "hà nôi / HA NOI", after: "Hà Nội" };
+	}
+
+	if (step.op === "winsorize_outliers") {
+		return {
+			before: "Giá trị vượt biên",
+			after: `Clamped [${step.lowerBound ?? "-∞"}, ${step.upperBound ?? "+∞"}]`,
+		};
+	}
+
+	if (step.op === "split_column") {
+		for (const r of sampleRows) {
+			const raw = (r.values[step.sourceColumnId] ?? "").trim();
+			if (!raw) continue;
+			if (raw.includes(step.delimiter)) {
+				const rawPart = raw.split(step.delimiter)[step.partIndex] ?? "";
+				const part = step.trimParts ? rawPart.trim() : rawPart;
+				return { before: raw, after: part };
 			}
 		}
 	}
@@ -321,7 +389,11 @@ export function buildDiagnosticQuickFix(
 			enabled: true,
 			op: "normalize_date",
 			columnId: col.columnId,
-			inputFormat: policy.locale === "en-US" ? "MDY" : "DMY",
+			inputFormat: inferDateFormatFromSamples(
+				sampleRows,
+				col.columnId,
+				policy.locale,
+			),
 			onInvalid: "keep_and_flag",
 		};
 	}
@@ -1379,6 +1451,18 @@ export function parseNaturalIntentRich(
 		} else if (step.op === "rename_column") {
 			const target = virtualColumns.find((c) => c.columnId === step.columnId);
 			if (target) target.displayLabel = step.newLabel;
+		} else if (step.op === "split_column") {
+			reservedColIds.add(step.targetColumnId);
+			virtualColumns.push({
+				columnId: step.targetColumnId,
+				ordinal: virtualColumns.length,
+				sourceLabel: step.targetLabel ?? step.targetColumnId,
+				displayLabel: step.targetLabel ?? step.targetColumnId,
+				inferredType: "text",
+				inferredRole: "text",
+				hasLeadingZeroEvidence: false,
+				derivedFromStepId: step.id,
+			});
 		}
 	};
 
@@ -1970,9 +2054,23 @@ export function parseNaturalIntentRich(
 				folded,
 			)
 		) {
+			const useFuzzy = /(?:fuzzy|gan dung|xap xi|typo|chinh ta)/.test(folded);
+			const keepMode: "first_source" | "most_complete" =
+				/(?:day du|nhieu thong tin|it trong|most.?complete|richest)/.test(
+					folded,
+				)
+					? "most_complete"
+					: "first_source";
+
 			const byKeyMatch = /(?:theo|by|key|khoa)\s+(.+)$/i.exec(clause);
 			if (byKeyMatch) {
-				const keyHint = (byKeyMatch[1] ?? "").trim();
+				const rawKeyHint = (byKeyMatch[1] ?? "")
+					.replace(
+						/\s*(?:giữ|giu|keep|dòng|dong|bản|ban)\s+(?:đầy đủ|day du|most.?complete|ít trống|it trong).*$/i,
+						"",
+					)
+					.trim();
+				const keyHint = rawKeyHint || (byKeyMatch[1] ?? "").trim();
 				const res = resolveColumnPhrase(keyHint, virtualColumns);
 				if (res.status === "resolved") {
 					const step: PlanStep = {
@@ -1981,8 +2079,9 @@ export function parseNaturalIntentRich(
 						op: "deduplicate",
 						mode: "key",
 						columnIds: [res.column.columnId],
-						keep: "first_source",
+						keep: keepMode,
 						incompleteKey: "keep",
+						...(useFuzzy ? { fuzzy: true } : {}),
 					};
 					pushStep(step, clause);
 					continue;
@@ -1993,8 +2092,9 @@ export function parseNaturalIntentRich(
 					op: "deduplicate",
 					mode: "key",
 					columnIds: [c.columnId],
-					keep: "first_source",
+					keep: keepMode,
 					incompleteKey: "keep",
+					...(useFuzzy ? { fuzzy: true } : {}),
 				});
 				disambiguations.push({
 					clause,
@@ -2023,8 +2123,9 @@ export function parseNaturalIntentRich(
 				enabled: true,
 				op: "deduplicate",
 				mode: "whole_row",
-				keep: "first_source",
+				keep: keepMode,
 				incompleteKey: "keep",
+				...(useFuzzy ? { fuzzy: true } : {}),
 			};
 			pushStep(step, clause);
 			continue;
@@ -2190,16 +2291,22 @@ export function parseNaturalIntentRich(
 
 		// 7. Normalize date
 		if (/(ngay|date|dmy|mdy|iso|yyyy-mm-dd|dd\/mm|mm\/dd)/.test(folded)) {
-			const fmt: Extract<PlanStep, { op: "normalize_date" }>["inputFormat"] =
-				/excel.?1904/.test(folded)
-					? "EXCEL_1904"
-					: /excel.?1900/.test(folded)
-						? "EXCEL_1900"
-						: /mdy|mm\/dd/.test(folded)
-							? "MDY"
+			const explicitFmt:
+				| Extract<PlanStep, { op: "normalize_date" }>["inputFormat"]
+				| null = /excel.?1904/.test(folded)
+				? "EXCEL_1904"
+				: /excel.?1900/.test(folded)
+					? "EXCEL_1900"
+					: /mdy|mm\/dd/.test(folded)
+						? "MDY"
+						: /dmy|dd\/mm/.test(folded)
+							? "DMY"
 							: /iso|yyyy/.test(folded)
 								? "ISO"
-								: "DMY";
+								: null;
+			const fmtFor = (c: ColumnDescriptor) =>
+				explicitFmt ??
+				inferDateFormatFromSamples(sampleRows, c.columnId, policy.locale);
 
 			const mentions = findClauseColumnMentions(clause, virtualColumns);
 			const topScore = mentions[0]?.score ?? 0;
@@ -2214,7 +2321,7 @@ export function parseNaturalIntentRich(
 					enabled: true,
 					op: "normalize_date",
 					columnId: c.columnId,
-					inputFormat: fmt,
+					inputFormat: fmtFor(c),
 					onInvalid: "keep_and_flag",
 				});
 				disambiguations.push({
@@ -2244,7 +2351,7 @@ export function parseNaturalIntentRich(
 						enabled: true,
 						op: "normalize_date",
 						columnId: c.columnId,
-						inputFormat: fmt,
+						inputFormat: fmtFor(c),
 						onInvalid: "keep_and_flag",
 					});
 					disambiguations.push({
@@ -2274,7 +2381,7 @@ export function parseNaturalIntentRich(
 					enabled: true,
 					op: "normalize_date",
 					columnId: col.columnId,
-					inputFormat: fmt,
+					inputFormat: fmtFor(col),
 					onInvalid: "keep_and_flag",
 				};
 				pushStep(step, clause);
@@ -2738,6 +2845,112 @@ export function parseNaturalIntentRich(
 			}
 		}
 
+		// 11. Standardize categories / Winsorize outliers / Multi-column Split
+		if (
+			/(gom nhom|chuan hoa.*danh muc|standardize.*categor|gop.*bien the|gop.*typo)/.test(
+				folded,
+			)
+		) {
+			const mentions = findClauseColumnMentions(clause, virtualColumns);
+			const catCols = virtualColumns.filter(
+				(c) => c.inferredRole === "category" || c.inferredType === "text",
+			);
+			const target =
+				mentions[0]?.column ?? (catCols.length === 1 ? catCols[0] : undefined);
+			if (target) {
+				pushStep(
+					{
+						id: `nl_stdcat_${seq++}`,
+						enabled: true,
+						op: "standardize_categories",
+						columnId: target.columnId,
+						mode: "key_collision",
+						canonicalChoice: /dau tien|first/.test(folded)
+							? "first_seen"
+							: "most_frequent",
+					},
+					clause,
+				);
+				continue;
+			}
+		}
+
+		if (
+			/(winsorize|chan bien|cat ngon|keo bien|clamp.*outlier|gioi han ngoai le)/.test(
+				folded,
+			)
+		) {
+			const mentions = findClauseColumnMentions(clause, virtualColumns);
+			const numCols = virtualColumns.filter(isNumericCol);
+			const target =
+				mentions.find((m) => isNumericCol(m.column))?.column ??
+				mentions[0]?.column ??
+				(numCols.length === 1 ? numCols[0] : undefined);
+			if (target) {
+				const preferIqr = /iqr|tukey/.test(folded);
+				const nums = sampleRows
+					.map((r) =>
+						Number((r.values[target.columnId] ?? "").replace(/[^0-9.-]/g, "")),
+					)
+					.filter((v) => Number.isFinite(v));
+				const summary = summarizeOutliers(nums);
+				const lo = preferIqr
+					? summary.tukeyLower
+					: (summary.madLower ?? summary.tukeyLower);
+				const hi = preferIqr
+					? summary.tukeyUpper
+					: (summary.madUpper ?? summary.tukeyUpper);
+				pushStep(
+					{
+						id: `nl_win_${seq++}`,
+						enabled: true,
+						op: "winsorize_outliers",
+						columnId: target.columnId,
+						...(lo !== null && Number.isFinite(lo)
+							? { lowerBound: lo }
+							: hi === null
+								? { lowerBound: 0 }
+								: {}),
+						...(hi !== null && Number.isFinite(hi) ? { upperBound: hi } : {}),
+						scale: 2,
+					},
+					clause,
+				);
+				continue;
+			}
+		}
+
+		if (/(chia cot|tach.*thanh|split.*into|split_column)/.test(folded)) {
+			const mentions = findClauseColumnMentions(clause, virtualColumns);
+			const target = mentions[0]?.column;
+			if (target) {
+				const delimMatch = /['"]([^'"]{1,5})['"]/.exec(clause);
+				const delim = delimMatch?.[1] ?? (/theo\s+@/.test(folded) ? "@" : ",");
+				const col1 = allocateDerivedColumnId(
+					`${target.displayLabel}_part1`,
+					virtualColumns,
+					undefined,
+					reservedColIds,
+					"d_code",
+				);
+				pushStep(
+					{
+						id: `nl_split_${seq++}`,
+						enabled: true,
+						op: "split_column",
+						sourceColumnId: target.columnId,
+						delimiter: delim,
+						targetColumnId: col1,
+						targetLabel: col1,
+						partIndex: 0,
+						trimParts: true,
+					},
+					clause,
+				);
+				continue;
+			}
+		}
+
 		// Unmatched fallback (non-data instruction or unrecognized syntax)
 		unmatchedClauses.push({
 			clause,
@@ -2797,7 +3010,9 @@ export function parseNaturalIntentRich(
 		if (
 			st.op !== "parse_currency" &&
 			st.op !== "normalize_date" &&
-			st.op !== "trim_and_case"
+			st.op !== "trim_and_case" &&
+			st.op !== "standardize_categories" &&
+			st.op !== "winsorize_outliers"
 		) {
 			continue;
 		}

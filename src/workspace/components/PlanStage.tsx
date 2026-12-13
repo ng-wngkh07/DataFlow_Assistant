@@ -468,6 +468,62 @@ export function PlanStage({ ws }: PlanStageProps) {
 						}}
 					/>
 				)}
+
+				{ws.previewReport &&
+				ws.previewReport.stepEffects.some(
+					(eff) => eff.removedRowCount > 0 || eff.flaggedCellCount > 0,
+				) ? (
+					<details
+						className="kn-surface p-2.5 shrink-0"
+						data-testid="quarantine-inspector-panel"
+					>
+						<summary className="cursor-pointer font-bold text-[12px] flex items-center justify-between gap-2 select-none">
+							<span className="flex items-center gap-1.5">
+								<AlertTriangle
+									size={14}
+									style={{ color: "var(--color-warning-ink)" }}
+								/>
+								{tr(
+									ws.locale,
+									`Dòng bị loại / cách ly (${impactSummary.removed.toLocaleString()} dòng · ${impactSummary.flagged.toLocaleString()} gắn cờ)`,
+									`Quarantined / Removed Rows (${impactSummary.removed.toLocaleString()} removed · ${impactSummary.flagged.toLocaleString()} flagged)`,
+								)}
+							</span>
+							<span
+								className="text-[11px] font-mono-code font-normal"
+								style={{ color: "var(--color-text-secondary)" }}
+							>
+								{tr(ws.locale, "Xem chi tiết", "Inspect")}
+							</span>
+						</summary>
+						<div className="mt-2 flex flex-wrap gap-2">
+							{ws.previewReport.stepEffects
+								.filter(
+									(eff) => eff.removedRowCount > 0 || eff.flaggedCellCount > 0,
+								)
+								.map((eff) => (
+									<div
+										key={eff.stepId}
+										className="kn-card-muted px-2.5 py-1.5 flex items-center gap-2 text-[11.5px]"
+									>
+										<span className="font-mono-code font-semibold">
+											{eff.op}
+										</span>
+										<span className="kn-pill kn-pill-warn font-mono-code">
+											-{eff.removedRowCount} / {eff.flaggedCellCount} flag
+										</span>
+										<button
+											type="button"
+											className="kn-btn kn-btn-sm"
+											onClick={() => void ws.inspectNode(eff.stepId, true)}
+										>
+											{tr(ws.locale, "Soi dòng loại", "Inspect Rejected")}
+										</button>
+									</div>
+								))}
+						</div>
+					</details>
+				) : null}
 			</div>
 
 			<NodeInspectorDrawer ws={ws} />

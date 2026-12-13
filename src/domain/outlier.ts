@@ -3,7 +3,7 @@
  * Uses linear interpolation h = (n - 1) * p on sorted finite numeric values.
  */
 
-export type OutlierMethod = "KEEP" | "TUKEY_IQR" | "P99" | "CUSTOM";
+export type OutlierMethod = "KEEP" | "TUKEY_IQR" | "P99" | "MAD" | "CUSTOM";
 
 export interface OutlierSummary {
 	n: number;
@@ -20,6 +20,10 @@ export interface OutlierSummary {
 	tukeyUpper: number | null;
 	tukeyAvailable: boolean;
 	p99Available: boolean;
+	mad: number | null;
+	madLower: number | null;
+	madUpper: number | null;
+	madAvailable: boolean;
 	reasonCode: "OK" | "NUM10";
 	distributionShape:
 		| "constant"
@@ -169,6 +173,10 @@ export function summarizeOutliers(
 			tukeyUpper: null,
 			tukeyAvailable: false,
 			p99Available: false,
+			mad: null,
+			madLower: null,
+			madUpper: null,
+			madAvailable: false,
 			reasonCode: "NUM10",
 			distributionShape: "unknown",
 		};
@@ -183,8 +191,13 @@ export function summarizeOutliers(
 	const p95 = interpolateQuantile(finite, 0.95);
 	const p99 = interpolateQuantile(finite, 0.99);
 
+	const absDevs = finite.map((v) => Math.abs(v - median)).sort((a, b) => a - b);
+	const mad = interpolateQuantile(absDevs, 0.5);
+
 	const p99Available = n >= 20;
 	const tukeyAvailable = n >= 20 && iqr > 0;
+	const madAvailable = n >= 20 && mad > 0;
+	const scaledMad = mad * 1.4826 * 3.5;
 
 	return {
 		n,
@@ -201,6 +214,10 @@ export function summarizeOutliers(
 		tukeyUpper: tukeyAvailable ? q3 + 1.5 * iqr : null,
 		tukeyAvailable,
 		p99Available,
+		mad,
+		madLower: madAvailable ? median - scaledMad : null,
+		madUpper: madAvailable ? median + scaledMad : null,
+		madAvailable,
 		reasonCode: tukeyAvailable || p99Available ? "OK" : "NUM10",
 		distributionShape: classifyDistributionShape(n, min, max, q1, median, q3),
 	};

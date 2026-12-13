@@ -533,13 +533,16 @@ export function buildConsentDashboardPayload(params: {
 			case "parse_currency":
 				return "fix_data_type";
 			case "trim_and_case":
+			case "standardize_categories":
 				return "trim_and_case";
 			case "filter_rows":
+			case "winsorize_outliers":
 				return "filter_rows";
 			case "derive_formula_check":
 			case "rename_column":
 				return "create_calculated_column";
 			case "extract_code_pattern":
+			case "split_column":
 				return "extract_code_pattern";
 			case "aggregate_group":
 				return "group_and_aggregate";

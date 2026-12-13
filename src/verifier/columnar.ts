@@ -92,7 +92,10 @@ export async function verifyColumnarReadback(
 	const globalStep = steps.some(
 		(s) =>
 			s.op === "aggregate_group" ||
-			(s.op === "fill_missing" && s.source.kind === "statistic"),
+			(s.op === "fill_missing" && s.source.kind === "statistic") ||
+			(s.op === "standardize_categories" && s.mode === "key_collision") ||
+			(s.op === "deduplicate" &&
+				(s.fuzzy === true || s.keep === "most_complete")),
 	);
 	const cells = snapshot.rowCount * expectedSchema.length;
 	if (

@@ -26,6 +26,7 @@ import {
 	extractDictArrayGenres,
 	type Fault,
 	type FormulaExprAst,
+	foldVi,
 	type OutlierSummary,
 	type Plan,
 	type PlanStep,
@@ -1277,7 +1278,8 @@ export class DuckDbColumnarSession {
         QUANTILE_CONT(v, 0.50) AS med,
         QUANTILE_CONT(v, 0.75) AS q3,
         QUANTILE_CONT(v, 0.95) AS p95,
-        QUANTILE_CONT(v, 0.99) AS p99
+        QUANTILE_CONT(v, 0.99) AS p99,
+        QUANTILE_CONT(ABS(v - (SELECT QUANTILE_CONT(v, 0.50) FROM finite)), 0.50) AS mad_v
       FROM finite;
     `);
 		const row = res.toArray()[0]?.toJSON() ?? {};
@@ -1291,8 +1293,11 @@ export class DuckDbColumnarSession {
 		const p99 = row.p99 != null ? Number(row.p99) : null;
 		const min = row.min_v != null ? Number(row.min_v) : null;
 		const max = row.max_v != null ? Number(row.max_v) : null;
+		const mad = row.mad_v != null ? Number(row.mad_v) : null;
 		const p99Available = n >= 20;
 		const tukeyAvailable = n >= 20 && iqr !== null && iqr > 0;
+		const madAvailable = n >= 20 && mad !== null && mad > 0 && median !== null;
+		const scaledMad = madAvailable && mad !== null ? mad * 1.4826 * 3.5 : null;
 		const distributionShape =
 			n > 0 &&
 			min !== null &&
@@ -1343,6 +1348,16 @@ export class DuckDbColumnarSession {
 					tukeyAvailable && q3 !== null && iqr !== null ? q3 + 1.5 * iqr : null,
 				tukeyAvailable,
 				p99Available,
+				mad,
+				madLower:
+					madAvailable && median !== null && scaledMad !== null
+						? median - scaledMad
+						: null,
+				madUpper:
+					madAvailable && median !== null && scaledMad !== null
+						? median + scaledMad
+						: null,
+				madAvailable,
 				reasonCode: tukeyAvailable || p99Available ? "OK" : "NUM10",
 				distributionShape,
 			},
@@ -1636,6 +1651,7 @@ export class DuckDbColumnarSession {
 			activeSteps.filter(
 				(step) =>
 					step.op === "extract_code_pattern" ||
+					step.op === "split_column" ||
 					(step.op === "derive_formula_check" && step.mode === "create"),
 			).length;
 		if (verifyStep && desc.rowCount * maxColumns * prefixes > 80_000_000) {
@@ -2052,10 +2068,11 @@ export class DuckDbColumnarSession {
 				}
 				writtenColumns = [step.columnId];
 			} else if (step.op === "deduplicate") {
-				const keyCols =
+				const rawKeyColIds =
 					step.mode === "key" && step.columnIds?.length
-						? step.columnIds.map(quoteIdent).join(", ")
-						: columns.map((c) => quoteIdent(c.columnId)).join(", ");
+						? step.columnIds
+						: columns.map((c) => c.columnId);
+				const keyCols = rawKeyColIds.map(quoteIdent).join(", ");
 				const missingKey =
 					step.mode === "key"
 						? (step.columnIds ?? [])
@@ -2086,10 +2103,13 @@ export class DuckDbColumnarSession {
 							safeArgs: { count: unknownCount },
 						});
 				}
-				const partition = missingKey
-					? `${keyCols}, CASE WHEN ${missingKey} THEN _rid END`
-					: keyCols;
-				await rt.conn.query(`
+				const isFuzzy = step.fuzzy === true;
+				const keepMostComplete = step.keep === "most_complete";
+				if (!isFuzzy && !keepMostComplete) {
+					const partition = missingKey
+						? `${keyCols}, CASE WHEN ${missingKey} THEN _rid END`
+						: keyCols;
+					await rt.conn.query(`
           CREATE OR REPLACE TABLE working_next AS
           SELECT * EXCLUDE (_rn) FROM (
             SELECT *, row_number() OVER (PARTITION BY ${partition} ORDER BY _rid) AS _rn
@@ -2097,6 +2117,71 @@ export class DuckDbColumnarSession {
           ) WHERE _rn = 1
           ORDER BY _rid;
         `);
+				} else {
+					const scoreExpr = columns
+						.map(
+							(c) =>
+								`CASE WHEN NOT ${this.missingSql(c.columnId, policy)} THEN 1 ELSE 0 END`,
+						)
+						.join(" + ");
+					const bestByKey = new Map<string, { rid: number; score: number }>();
+					const keepRids = new Set<number>();
+					let cursor = 0;
+					while (true) {
+						checkCancelled();
+						const batch = await rt.conn.query(
+							`SELECT *, (${scoreExpr || "0"})::INTEGER AS _comp_score FROM working_table WHERE _rid > ${cursor} ORDER BY _rid LIMIT 32768`,
+						);
+						if (!batch.numRows) break;
+						for (const row of batch) {
+							cursor = Number(row._rid);
+							const score = Number(row._comp_score ?? 0);
+							if (
+								step.mode === "key" &&
+								rawKeyColIds.some((id) => {
+									const colObj = columns.find((c) => c.columnId === id);
+									const cell = decodeColumnarCell(
+										row[id] == null ? null : String(row[id]),
+										colObj ?? columns[0]!,
+									);
+									return (
+										!cell ||
+										cell.tag === "null" ||
+										cell.tag === "missing" ||
+										cell.tag === "blank"
+									);
+								})
+							) {
+								keepRids.add(cursor);
+								continue;
+							}
+							const k = rawKeyColIds
+								.map((id) => {
+									const v = row[id] == null ? "" : String(row[id]);
+									return isFuzzy
+										? foldVi(v)
+												.toLowerCase()
+												.replace(/[^a-z0-9]+/g, " ")
+												.trim()
+										: v;
+								})
+								.join("\u001f");
+							const prev = bestByKey.get(k);
+							if (!prev) {
+								bestByKey.set(k, { rid: cursor, score });
+							} else if (keepMostComplete && score > prev.score) {
+								bestByKey.set(k, { rid: cursor, score });
+							}
+						}
+					}
+					for (const item of bestByKey.values()) keepRids.add(item.rid);
+					const ridArray = Array.from(keepRids);
+					await rt.conn.query(
+						ridArray.length > 0
+							? `CREATE OR REPLACE TABLE working_next AS SELECT w.* FROM working_table w INNER JOIN (SELECT unnest([${ridArray.join(",")}]) AS rid) k ON w._rid = k.rid ORDER BY w._rid;`
+							: "CREATE OR REPLACE TABLE working_next AS SELECT * FROM working_table WHERE 1 = 0;",
+					);
+				}
 				if (step.mode === "key") {
 					const removed = await sourceRows(
 						rt,
@@ -2529,6 +2614,175 @@ export class DuckDbColumnarSession {
 			} else if (step.op === "rename_column") {
 				const target = columns.find((c) => c.columnId === step.columnId);
 				if (target) target.displayLabel = step.newLabel;
+			} else if (step.op === "standardize_categories") {
+				const cid = quoteIdent(step.columnId);
+				const clusterCanonical = new Map<string, string>();
+				if (step.mode === "key_collision") {
+					const clusters = new Map<string, Map<string, number>>();
+					const firstSeen = new Map<string, string>();
+					let cursor = 0;
+					while (true) {
+						checkCancelled();
+						const batch = await rt.conn.query(
+							`SELECT _rid, CAST(${cid} AS VARCHAR) AS raw FROM working_table WHERE _rid > ${cursor} AND NOT ${this.missingSql(step.columnId, policy)} ORDER BY _rid LIMIT 32768`,
+						);
+						if (!batch.numRows) break;
+						for (const row of batch) {
+							cursor = Number(row._rid);
+							const raw = String(row.raw ?? "").trim();
+							if (!raw) continue;
+							const fp = foldVi(raw)
+								.toLowerCase()
+								.replace(/[^a-z0-9]+/g, " ")
+								.trim();
+							if (!fp) continue;
+							if (!firstSeen.has(fp)) firstSeen.set(fp, raw);
+							const freq = clusters.get(fp) ?? new Map<string, number>();
+							freq.set(raw, (freq.get(raw) ?? 0) + 1);
+							clusters.set(fp, freq);
+						}
+					}
+					for (const [fp, freq] of clusters) {
+						if (step.canonicalChoice === "first_seen") {
+							clusterCanonical.set(fp, firstSeen.get(fp) ?? "");
+						} else {
+							const sorted = [...freq.entries()].sort((a, b) =>
+								b[1] !== a[1]
+									? b[1] - a[1]
+									: a[0] < b[0]
+										? -1
+										: a[0] > b[0]
+											? 1
+											: 0,
+							);
+							if (sorted[0]?.[0]) clusterCanonical.set(fp, sorted[0][0]);
+						}
+					}
+				}
+				let cursor = 0;
+				while (true) {
+					checkCancelled();
+					const batch = await rt.conn.query(
+						`SELECT _rid, CAST(${cid} AS VARCHAR) AS raw FROM working_table WHERE _rid > ${cursor} AND NOT ${this.missingSql(step.columnId, policy)} ORDER BY _rid LIMIT 32768`,
+					);
+					if (!batch.numRows) break;
+					const ids: number[] = [];
+					const values: string[] = [];
+					for (const row of batch) {
+						cursor = Number(row._rid);
+						const rawOrig = String(row.raw ?? "");
+						const raw = rawOrig.trim();
+						const nextVal =
+							step.mode === "explicit_map"
+								? step.mappings?.[raw]
+								: clusterCanonical.get(
+										foldVi(raw)
+											.toLowerCase()
+											.replace(/[^a-z0-9]+/g, " ")
+											.trim(),
+									);
+						if (nextVal !== undefined && nextVal !== rawOrig) {
+							ids.push(cursor);
+							values.push(quoteLiteral(nextVal));
+						}
+					}
+					if (ids.length) {
+						await rt.conn.query(
+							`UPDATE working_table SET ${cid}=patch.value FROM (SELECT unnest([${ids.join(",")}]) AS rid, unnest([${values.join(",")}]) AS value) patch WHERE working_table._rid=patch.rid;`,
+						);
+						modifiedCellCount += ids.length;
+					}
+				}
+				writtenColumns = [step.columnId];
+			} else if (step.op === "winsorize_outliers") {
+				const column = columns.find((c) => c.columnId === step.columnId);
+				if (!column) throw new Error("unknown_transform_column");
+				const cid = quoteIdent(step.columnId);
+				let cursor = 0;
+				while (true) {
+					checkCancelled();
+					const batch = await rt.conn.query(
+						`SELECT _rid, ${cid} AS raw FROM working_table WHERE _rid > ${cursor} ORDER BY _rid LIMIT 32768`,
+					);
+					if (!batch.numRows) break;
+					const ids: number[] = [];
+					const values: string[] = [];
+					for (const row of batch) {
+						cursor = Number(row._rid);
+						const cell = decodeColumnarCell(
+							row.raw == null ? null : String(row.raw),
+							column,
+						);
+						const num = canonicalCellToNumber(cell);
+						if (num === null) {
+							unknownCount += 1;
+							continue;
+						}
+						let clamped = num;
+						if (step.lowerBound !== undefined && clamped < step.lowerBound)
+							clamped = step.lowerBound;
+						if (step.upperBound !== undefined && clamped > step.upperBound)
+							clamped = step.upperBound;
+						if (clamped !== num) {
+							ids.push(cursor);
+							values.push(
+								quoteLiteral(roundDecimal(clamped, step.scale, "half_up")),
+							);
+						}
+					}
+					if (ids.length) {
+						await rt.conn.query(
+							`UPDATE working_table SET ${cid}=patch.value FROM (SELECT unnest([${ids.join(",")}]) AS rid, unnest([${values.join(",")}]) AS value) patch WHERE working_table._rid=patch.rid;`,
+						);
+						modifiedCellCount += ids.length;
+					}
+				}
+				writtenColumns = [step.columnId];
+			} else if (step.op === "split_column") {
+				await ensureDerivedCol(
+					step.targetColumnId,
+					step.targetLabel ?? step.targetColumnId,
+					"text",
+				);
+				const target = columns.find((c) => c.columnId === step.targetColumnId);
+				if (target) {
+					target.inferredRole = "category";
+					target.derivedFromStepId = step.id;
+				}
+				const cid = quoteIdent(step.sourceColumnId);
+				const outCid = quoteIdent(step.targetColumnId);
+				let cursor = 0;
+				while (true) {
+					checkCancelled();
+					const batch = await rt.conn.query(
+						`SELECT _rid, CAST(${cid} AS VARCHAR) AS raw FROM working_table WHERE _rid > ${cursor} AND NOT ${this.missingSql(step.sourceColumnId, policy)} ORDER BY _rid LIMIT 32768`,
+					);
+					if (!batch.numRows) break;
+					const ids: number[] = [];
+					const values: string[] = [];
+					for (const row of batch) {
+						cursor = Number(row._rid);
+						const raw = String(row.raw ?? "");
+						const picked = raw.split(step.delimiter)[step.partIndex];
+						const val =
+							picked !== undefined
+								? step.trimParts
+									? picked.trim()
+									: picked
+								: undefined;
+						if (val !== undefined && val.length > 0) {
+							ids.push(cursor);
+							values.push(quoteLiteral(val));
+						}
+					}
+					if (ids.length) {
+						await rt.conn.query(
+							`UPDATE working_table SET ${outCid}=patch.value FROM (SELECT unnest([${ids.join(",")}]) AS rid, unnest([${values.join(",")}]) AS value) patch WHERE working_table._rid=patch.rid;`,
+						);
+						modifiedCellCount += ids.length;
+					}
+				}
+				writtenColumns = [step.targetColumnId];
 			}
 
 			const afterCntRes = await rt.conn.query(

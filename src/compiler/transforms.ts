@@ -14,6 +14,7 @@ import {
 	extractDictArrayGenres,
 	type FilterPredicate,
 	type FormulaExprAst,
+	foldVi,
 	interpolateQuantile,
 	isNullishCell,
 	type PlanStep,
@@ -537,34 +538,89 @@ export function executePlanStep(
 				? state.columns.map((c) => c.columnId)
 				: (step.columnIds ?? []);
 
-		const seen = new Set<string>();
-		const keptRows: CanonicalRow[] = [];
+		const isFuzzy = step.fuzzy === true;
+		const keepMostComplete = step.keep === "most_complete";
+		const rowKeyFor = (row: CanonicalRow): string =>
+			keyCols
+				.map((cid) => {
+					if (!isFuzzy) return canonicalCellKey(row.cells[cid]);
+					const disp = canonicalCellDisplay(row.cells[cid]);
+					return foldVi(disp)
+						.toLowerCase()
+						.replace(/[^a-z0-9]+/g, " ")
+						.trim();
+				})
+				.join("\u001f");
+		const completenessOf = (row: CanonicalRow): number =>
+			state.columns.reduce(
+				(acc, col) =>
+					acc +
+					(isCellMissingByPolicy(row.cells[col.columnId], col.columnId, policy)
+						? 0
+						: 1),
+				0,
+			);
+
+		let keptRows: CanonicalRow[] = [];
 		let incompleteKeyRows = 0;
 		const incompleteRids: number[] = [];
 		const duplicateRids: number[] = [];
 
-		for (const row of state.rows) {
-			if (step.mode === "key") {
-				const hasMissingKey = keyCols.some((cid) =>
-					isCellMissingByPolicy(row.cells[cid], cid, policy),
-				);
-				if (hasMissingKey) {
-					// incompleteKey = 'keep' per requirements & DQ05
-					incompleteKeyRows += 1;
-					sampleRid(incompleteRids, row.rid);
-					keptRows.push(row);
-					continue;
+		if (keepMostComplete) {
+			const bestByKey = new Map<string, { row: CanonicalRow; score: number }>();
+			const incompleteRows: CanonicalRow[] = [];
+			for (const row of state.rows) {
+				if (step.mode === "key") {
+					const hasMissingKey = keyCols.some((cid) =>
+						isCellMissingByPolicy(row.cells[cid], cid, policy),
+					);
+					if (hasMissingKey) {
+						incompleteKeyRows += 1;
+						sampleRid(incompleteRids, row.rid);
+						incompleteRows.push(row);
+						continue;
+					}
+				}
+				const tupleKey = rowKeyFor(row);
+				const score = completenessOf(row);
+				const existing = bestByKey.get(tupleKey);
+				if (!existing) {
+					bestByKey.set(tupleKey, { row, score });
+				} else if (score > existing.score) {
+					sampleRid(duplicateRids, existing.row.rid);
+					bestByKey.set(tupleKey, { row, score });
+				} else {
+					sampleRid(duplicateRids, row.rid);
 				}
 			}
-			const tupleKey = keyCols
-				.map((cid) => canonicalCellKey(row.cells[cid]))
-				.join("\u001f");
-			if (seen.has(tupleKey)) {
-				sampleRid(duplicateRids, row.rid);
-				continue;
+			const chosenRids = new Set<number>([
+				...incompleteRows.map((r) => r.rid),
+				...[...bestByKey.values()].map((v) => v.row.rid),
+			]);
+			keptRows = state.rows.filter((r) => chosenRids.has(r.rid));
+		} else {
+			const seen = new Set<string>();
+			for (const row of state.rows) {
+				if (step.mode === "key") {
+					const hasMissingKey = keyCols.some((cid) =>
+						isCellMissingByPolicy(row.cells[cid], cid, policy),
+					);
+					if (hasMissingKey) {
+						// incompleteKey = 'keep' per requirements & DQ05
+						incompleteKeyRows += 1;
+						sampleRid(incompleteRids, row.rid);
+						keptRows.push(row);
+						continue;
+					}
+				}
+				const tupleKey = rowKeyFor(row);
+				if (seen.has(tupleKey)) {
+					sampleRid(duplicateRids, row.rid);
+					continue;
+				}
+				seen.add(tupleKey);
+				keptRows.push(row);
 			}
-			seen.add(tupleKey);
-			keptRows.push(row);
 		}
 
 		if (step.mode === "key" && keptRows.length < inputRowCount)
@@ -1248,6 +1304,217 @@ export function executePlanStep(
 				removedRowCount: 0,
 				modifiedCellCount,
 				flaggedCellCount,
+				unknownCount: 0,
+				writtenColumns: [step.targetColumnId],
+				warnings,
+			},
+		};
+	}
+
+	if (step.op === "standardize_categories") {
+		const clusterCanonical = new Map<string, string>();
+		if (step.mode === "key_collision") {
+			const clusters = new Map<string, Map<string, number>>();
+			const firstSeen = new Map<string, string>();
+			for (const row of state.rows) {
+				const cell = row.cells[step.columnId];
+				if (!cell || isCellMissingByPolicy(cell, step.columnId, policy))
+					continue;
+				const raw = canonicalCellDisplay(cell).trim();
+				if (!raw) continue;
+				const fp = foldVi(raw)
+					.toLowerCase()
+					.replace(/[^a-z0-9]+/g, " ")
+					.trim();
+				if (!fp) continue;
+				if (!firstSeen.has(fp)) firstSeen.set(fp, raw);
+				const freq = clusters.get(fp) ?? new Map<string, number>();
+				freq.set(raw, (freq.get(raw) ?? 0) + 1);
+				clusters.set(fp, freq);
+			}
+			for (const [fp, freq] of clusters) {
+				if (step.canonicalChoice === "first_seen") {
+					clusterCanonical.set(fp, firstSeen.get(fp) ?? "");
+				} else {
+					const sorted = [...freq.entries()].sort((a, b) =>
+						b[1] !== a[1]
+							? b[1] - a[1]
+							: a[0] < b[0]
+								? -1
+								: a[0] > b[0]
+									? 1
+									: 0,
+					);
+					const best = sorted[0]?.[0];
+					if (best) clusterCanonical.set(fp, best);
+				}
+			}
+		}
+
+		const nextRows: CanonicalRow[] = [];
+		for (const row of state.rows) {
+			const cell = row.cells[step.columnId];
+			if (!cell || isCellMissingByPolicy(cell, step.columnId, policy)) {
+				nextRows.push(row);
+				continue;
+			}
+			const raw = canonicalCellDisplay(cell).trim();
+			let replacement: string | undefined;
+			if (step.mode === "explicit_map") {
+				replacement = step.mappings?.[raw];
+			} else {
+				const fp = foldVi(raw)
+					.toLowerCase()
+					.replace(/[^a-z0-9]+/g, " ")
+					.trim();
+				replacement = clusterCanonical.get(fp);
+			}
+			if (
+				replacement !== undefined &&
+				replacement !== canonicalCellDisplay(cell)
+			) {
+				modifiedCellCount += 1;
+				nextRows.push(
+					withUpdatedCell(row, step.columnId, {
+						tag: "text",
+						value: replacement,
+					}),
+				);
+			} else {
+				nextRows.push(row);
+			}
+		}
+
+		return {
+			nextState: {
+				columns: state.columns.map((c) => ({ ...c })),
+				rows: nextRows,
+				aggregateViews: { ...state.aggregateViews },
+			},
+			effect: {
+				stepId: step.id,
+				op: step.op,
+				inputRowCount,
+				outputRowCount: nextRows.length,
+				removedRowCount: 0,
+				modifiedCellCount,
+				flaggedCellCount: 0,
+				unknownCount: 0,
+				writtenColumns: [step.columnId],
+				warnings,
+			},
+		};
+	}
+
+	if (step.op === "winsorize_outliers") {
+		const lo = step.lowerBound;
+		const hi = step.upperBound;
+		const nextRows: CanonicalRow[] = [];
+		for (const row of state.rows) {
+			const cell = row.cells[step.columnId];
+			const num = canonicalCellToNumber(cell);
+			if (num === null) {
+				unknownCount += 1;
+				nextRows.push(row);
+				continue;
+			}
+			let clamped = num;
+			if (lo !== undefined && clamped < lo) clamped = lo;
+			if (hi !== undefined && clamped > hi) clamped = hi;
+			if (clamped !== num) {
+				modifiedCellCount += 1;
+				const formatted = roundDecimal(clamped, step.scale, "half_up");
+				nextRows.push(
+					withUpdatedCell(row, step.columnId, {
+						tag: "decimal",
+						value: formatted,
+					}),
+				);
+			} else {
+				nextRows.push(row);
+			}
+		}
+
+		return {
+			nextState: {
+				columns: state.columns.map((c) => ({ ...c })),
+				rows: nextRows,
+				aggregateViews: { ...state.aggregateViews },
+			},
+			effect: {
+				stepId: step.id,
+				op: step.op,
+				inputRowCount,
+				outputRowCount: nextRows.length,
+				removedRowCount: 0,
+				modifiedCellCount,
+				flaggedCellCount: 0,
+				unknownCount,
+				writtenColumns: [step.columnId],
+				warnings,
+			},
+		};
+	}
+
+	if (step.op === "split_column") {
+		const nextCols = state.columns.map((c) => ({ ...c }));
+		nextCols.push({
+			columnId: step.targetColumnId,
+			ordinal: nextCols.length,
+			sourceLabel: step.targetLabel ?? step.targetColumnId,
+			displayLabel: step.targetLabel ?? step.targetColumnId,
+			inferredType: "text",
+			inferredRole: "category",
+			hasLeadingZeroEvidence: false,
+			derivedFromStepId: step.id,
+		});
+		const nextRows: CanonicalRow[] = [];
+		for (const row of state.rows) {
+			const src = row.cells[step.sourceColumnId];
+			if (!src || isCellMissingByPolicy(src, step.sourceColumnId, policy)) {
+				nextRows.push(
+					withUpdatedCell(row, step.targetColumnId, { tag: "null" }),
+				);
+				continue;
+			}
+			const raw = canonicalCellDisplay(src);
+			const parts = raw.split(step.delimiter);
+			const picked = parts[step.partIndex];
+			const val =
+				picked !== undefined
+					? step.trimParts
+						? picked.trim()
+						: picked
+					: undefined;
+			if (val !== undefined && val.length > 0) {
+				modifiedCellCount += 1;
+				nextRows.push(
+					withUpdatedCell(row, step.targetColumnId, {
+						tag: "text",
+						value: val,
+					}),
+				);
+			} else {
+				nextRows.push(
+					withUpdatedCell(row, step.targetColumnId, { tag: "null" }),
+				);
+			}
+		}
+
+		return {
+			nextState: {
+				columns: nextCols,
+				rows: nextRows,
+				aggregateViews: { ...state.aggregateViews },
+			},
+			effect: {
+				stepId: step.id,
+				op: step.op,
+				inputRowCount,
+				outputRowCount: nextRows.length,
+				removedRowCount: 0,
+				modifiedCellCount,
+				flaggedCellCount: 0,
 				unknownCount: 0,
 				writtenColumns: [step.targetColumnId],
 				warnings,

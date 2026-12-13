@@ -144,6 +144,7 @@ export {
 	buildDiagnosticSuggestions,
 	type DisambiguationCandidate,
 	type DisambiguationItem,
+	inferDateFormatFromSamples,
 	parseNaturalIntentRich,
 	parseNaturalIntentToSteps,
 	type RichIntentParseResult,

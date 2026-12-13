@@ -171,7 +171,9 @@ export function validateAndNormalizePlan(
 			step.op === "fill_missing" ||
 			step.op === "normalize_date" ||
 			step.op === "parse_currency" ||
-			step.op === "trim_and_case"
+			step.op === "trim_and_case" ||
+			step.op === "standardize_categories" ||
+			step.op === "winsorize_outliers"
 		) {
 			readCols.add(step.columnId);
 			writtenCols.add(step.columnId);
@@ -276,6 +278,22 @@ export function validateAndNormalizePlan(
 						reason: "invalid_extract_key",
 						phase: "PLAN",
 						stepId: step.id,
+					}),
+				};
+			}
+			createdCols.add(step.targetColumnId);
+			writtenCols.add(step.targetColumnId);
+		} else if (step.op === "split_column") {
+			readCols.add(step.sourceColumnId);
+			if (availableColumns.has(step.targetColumnId)) {
+				return {
+					ok: false,
+					fault: createFault({
+						code: "INVALID_PLAN",
+						reason: "extract_cannot_overwrite_existing_column",
+						phase: "PLAN",
+						stepId: step.id,
+						safeArgs: { targetColumnId: step.targetColumnId },
 					}),
 				};
 			}

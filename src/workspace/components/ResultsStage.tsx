@@ -246,6 +246,96 @@ export function ResultsStage({ ws }: ResultsStageProps) {
 					</details>
 				) : null}
 
+				{/* Quarantine / Rejected Rows Inspector */}
+				{manifest.stepEffects.some(
+					(eff) => eff.removedRowCount > 0 || eff.flaggedCellCount > 0,
+				) ? (
+					<details
+						className="kn-surface p-3.5"
+						data-testid="quarantine-inspector-panel"
+					>
+						<summary className="cursor-pointer font-bold text-[13px] flex items-center justify-between gap-2 select-none">
+							<span className="flex items-center gap-2">
+								<FilterX
+									size={15}
+									style={{ color: "var(--color-warning-ink)" }}
+								/>
+								{tr(
+									ws.locale,
+									`Dòng bị loại / cách ly theo bước (-${removedTotal.toLocaleString()} dòng)`,
+									`Quarantined / Rejected Rows by Step (-${removedTotal.toLocaleString()} rows)`,
+								)}
+							</span>
+							<span
+								className="text-[11px] font-mono-code font-normal"
+								style={{ color: "var(--color-text-secondary)" }}
+							>
+								{tr(
+									ws.locale,
+									"Mở để tải CSV từng bước bị loại",
+									"Expand to export rejected CSV",
+								)}
+							</span>
+						</summary>
+						<div className="mt-3 flex flex-col gap-2">
+							{manifest.stepEffects
+								.filter(
+									(eff) => eff.removedRowCount > 0 || eff.flaggedCellCount > 0,
+								)
+								.map((eff) => {
+									const stepObj = ws.plan.steps.find(
+										(s) => s.id === eff.stepId,
+									);
+									const human = stepObj
+										? describeStepHuman(stepObj, manifest.columns, ws.locale)
+										: { title: eff.op, subtitle: eff.stepId };
+									return (
+										<div
+											key={eff.stepId}
+											className="kn-card-muted p-2.5 flex items-center justify-between gap-2 flex-wrap text-[12px]"
+										>
+											<div className="min-w-0">
+												<div className="font-semibold">{human.title}</div>
+												<div
+													className="text-[11px] font-mono-code"
+													style={{ color: "var(--color-text-secondary)" }}
+												>
+													-{eff.removedRowCount.toLocaleString()}{" "}
+													{tr(ws.locale, "dòng bị loại", "removed")} ·{" "}
+													{eff.flaggedCellCount.toLocaleString()}{" "}
+													{tr(ws.locale, "ô gắn cờ", "flagged")}
+												</div>
+											</div>
+											<div className="flex items-center gap-2">
+												<button
+													type="button"
+													className="kn-btn kn-btn-sm"
+													onClick={() => void ws.inspectNode(eff.stepId, true)}
+												>
+													{tr(ws.locale, "Xem chi tiết", "Inspect")}
+												</button>
+												<button
+													type="button"
+													className="kn-btn kn-btn-sm kn-btn-warn"
+													onClick={() =>
+														void ws.exportVerified("csv", eff.stepId)
+													}
+												>
+													<Download size={13} />
+													{tr(
+														ws.locale,
+														"Tải dòng bị loại (.csv)",
+														"Export Rejected CSV",
+													)}
+												</button>
+											</div>
+										</div>
+									);
+								})}
+						</div>
+					</details>
+				) : null}
+
 				{/* Verified Output Preview Table */}
 				<section className="kn-surface p-4 flex flex-col gap-3">
 					<div className="flex items-center justify-between gap-3 flex-wrap">
