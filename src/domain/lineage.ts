@@ -1,4 +1,9 @@
-import type { FilterPredicate, FormulaExprAst, PlanStep } from "./plan.ts";
+import {
+	type FilterPredicate,
+	type FormulaExprAst,
+	lookupJoinDerivedColId,
+	type PlanStep,
+} from "./plan.ts";
 import type { ColumnDescriptor } from "./worker-protocol.ts";
 
 export type FlowNodeCategory =
@@ -49,6 +54,7 @@ export function getStepCategory(op: PlanStep["op"]): FlowNodeCategory {
 		case "winsorize_outliers":
 		case "derive_formula_check":
 		case "rename_column":
+		case "lookup_join":
 			return "transform";
 		case "filter_rows":
 			return "filter";
@@ -151,6 +157,20 @@ export function extractStepColumns(
 			for (const c of step.groupColumnIds) reads.add(c);
 			if (step.measureColumnId) reads.add(step.measureColumnId);
 			break;
+		case "lookup_join": {
+			reads.add(step.leftKeyColumnId);
+			for (const colName of step.bringColumns) {
+				const cid = lookupJoinDerivedColId(step.prefix, colName);
+				creates.add(cid);
+				writes.add(cid);
+			}
+			if (step.flagOrphans) {
+				const stId = lookupJoinDerivedColId(step.prefix, "join_status");
+				creates.add(stId);
+				writes.add(stId);
+			}
+			break;
+		}
 	}
 
 	return {
@@ -509,6 +529,16 @@ export function describeStepHuman(
 				subtitle: `split("${step.delimiter}")[${step.partIndex}]`,
 			};
 		}
+		case "lookup_join": {
+			const left = colLabel(step.leftKeyColumnId, columns);
+			return {
+				title:
+					locale === "vi"
+						? `Nối bảng tham chiếu (${left} = ${step.rightKeyColumn})`
+						: `Lookup Join (${left} = ${step.rightKeyColumn})`,
+				subtitle: `+ ${step.bringColumns.join(", ")}`,
+			};
+		}
 	}
 }
 
@@ -668,6 +698,18 @@ export function describeStepSql(
 				? `TRIM(split_part(${qId(step.sourceColumnId)}, ${qLit(step.delimiter)}, ${step.partIndex + 1}))`
 				: `split_part(${qId(step.sourceColumnId)}, ${qLit(step.delimiter)}, ${step.partIndex + 1})`;
 			return `${nameComment}\nALTER TABLE working_table ADD COLUMN ${qId(step.targetColumnId)} VARCHAR;\nUPDATE working_table SET ${qId(step.targetColumnId)} = ${expr};`;
+		}
+		case "lookup_join": {
+			const cols = step.bringColumns
+				.map(
+					(c) =>
+						`r.${qId(c)} AS ${qId(lookupJoinDerivedColId(step.prefix, c))}`,
+				)
+				.join(", ");
+			const statusExpr = step.flagOrphans
+				? `, CASE WHEN r.${qId(step.rightKeyColumn)} IS NULL THEN 'ORPHAN' ELSE 'MATCHED' END AS ${qId(lookupJoinDerivedColId(step.prefix, "join_status"))}`
+				: "";
+			return `${nameComment}\nSELECT w.*, ${cols}${statusExpr}\nFROM working_table w\nLEFT JOIN ref_lookup_table r\n  ON LOWER(TRIM(CAST(w.${qId(step.leftKeyColumnId)} AS VARCHAR))) = LOWER(TRIM(CAST(r.${qId(step.rightKeyColumn)} AS VARCHAR)));`;
 		}
 	}
 }

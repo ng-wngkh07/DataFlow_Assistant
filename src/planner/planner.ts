@@ -1,4 +1,8 @@
-import { executePlanStep, type StageState } from "../compiler/transforms.ts";
+import {
+	executePlanStep,
+	type StageReferenceTable,
+	type StageState,
+} from "../compiler/transforms.ts";
 import {
 	BUDGET_LIMITS,
 	type CanonicalRow,
@@ -12,6 +16,7 @@ import {
 	type FormulaExprAst,
 	inspectFormulaAst,
 	inspectPredicateTree,
+	lookupJoinDerivedColId,
 	type Plan,
 	PlanSchema,
 	type PlanStep,
@@ -315,6 +320,32 @@ export function validateAndNormalizePlan(
 					}),
 				};
 			}
+		} else if (step.op === "lookup_join") {
+			readCols.add(step.leftKeyColumnId);
+			for (const colName of step.bringColumns) {
+				const cid = lookupJoinDerivedColId(step.prefix, colName);
+				if (availableColumns.has(cid)) {
+					return {
+						ok: false,
+						fault: createFault({
+							code: "INVALID_PLAN",
+							reason: "extract_cannot_overwrite_existing_column",
+							phase: "PLAN",
+							stepId: step.id,
+							safeArgs: { targetColumnId: cid },
+						}),
+					};
+				}
+				createdCols.add(cid);
+				writtenCols.add(cid);
+			}
+			if (step.flagOrphans) {
+				const statusId = lookupJoinDerivedColId(step.prefix, "join_status");
+				if (!availableColumns.has(statusId)) {
+					createdCols.add(statusId);
+					writtenCols.add(statusId);
+				}
+			}
 		}
 
 		// Forward-dependency check: every read column MUST already exist before this step
@@ -427,6 +458,7 @@ export function buildPreviewReport(
 	policy: PolicySnapshot,
 	draftSeq: number,
 	previewId = `prv-${draftSeq}-${Date.now()}`,
+	referenceTable?: StageReferenceTable | null,
 ):
 	| { ok: true; report: PreviewReport; finalState: StageState }
 	| { ok: false; fault: Fault } {
@@ -441,6 +473,7 @@ export function buildPreviewReport(
 		columns: snapshot.descriptor.columns.map((c) => ({ ...c })),
 		rows: snapshot.rows,
 		aggregateViews: {},
+		...(referenceTable ? { referenceTable } : {}),
 	};
 
 	const stepEffects: StepEffectSummary[] = [];
@@ -529,6 +562,7 @@ export function buildNodeBundleReport(
 	policy: PolicySnapshot,
 	targetNodeId: string,
 	pinnedPrefix?: { prefixDigest: string; state: StageState } | null,
+	referenceTable?: StageReferenceTable | null,
 ):
 	| {
 			ok: true;
@@ -548,6 +582,7 @@ export function buildNodeBundleReport(
 		columns: snapshot.descriptor.columns.map((c) => ({ ...c })),
 		rows: snapshot.rows,
 		aggregateViews: {},
+		...(referenceTable ? { referenceTable } : {}),
 	};
 
 	const toSimpleSamples = (

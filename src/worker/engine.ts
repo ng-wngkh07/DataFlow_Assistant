@@ -1,13 +1,16 @@
-import { type CsvImportOptions, importCsvBytes } from "../adapters/csv.ts";
-import { importJsonBytes, type JsonImportOptions } from "../adapters/json.ts";
-import { importXlsxBytes, type XlsxImportOptions } from "../adapters/xlsx.ts";
-import { executePlanStep, type StageState } from "../compiler/transforms.ts";
+import { importUniversalBytes } from "../adapters/universal.ts";
+import {
+	executePlanStep,
+	type StageReferenceTable,
+	type StageState,
+} from "../compiler/transforms.ts";
 import {
 	createFault,
 	type Plan,
 	type PolicySnapshot,
 	type SnapshotTable,
 	type StepEffectSummary,
+	UniversalFileFormatSchema,
 } from "../domain/index.ts";
 import {
 	buildPreviewReport,
@@ -38,6 +41,7 @@ import { type StoredVerifiedRun, WorkerScheduler } from "./scheduler.ts";
 export function createDataFlowScheduler(options?: {
 	generation?: number;
 	now?: () => number;
+	getReferenceTable?: () => StageReferenceTable | null;
 }): WorkerScheduler {
 	let runSeq = 0;
 
@@ -46,72 +50,32 @@ export function createDataFlowScheduler(options?: {
 		now: options?.now,
 		hooks: {
 			async onImport(payload, token) {
-				const format = String(payload.format ?? "csv");
+				const rawFormat = String(payload.format ?? "csv");
+				const parsedFormat = UniversalFileFormatSchema.safeParse(rawFormat);
+				if (!parsedFormat.success) {
+					return {
+						kind: "error",
+						fault: createFault({
+							code: "INPUT_UNSUPPORTED",
+							family: "IMP01",
+							reason: "unsupported_format",
+							phase: "IMPORT",
+							safeArgs: { format: rawFormat },
+						}),
+					};
+				}
 				const bytes = payload.bytes as Uint8Array;
+				const filename = String(
+					payload.filename ?? `dataset.${parsedFormat.data}`,
+				);
 				const workspace = { generation: token.generation, epoch: token.epoch };
-
-				if (format === "csv") {
-					const res = importCsvBytes(
-						bytes,
-						(payload.options as CsvImportOptions) ?? {},
-						workspace,
-					);
-					if (res.kind === "ok") return { kind: "ok", snapshot: res.snapshot };
-					if (res.kind === "needs_input") {
-						return {
-							kind: "needs_input",
-							data: { fault: res.fault, candidates: res.candidates },
-						};
-					}
-					return { kind: "error", fault: res.fault };
-				}
-
-				if (format === "xlsx") {
-					const res = importXlsxBytes(
-						bytes,
-						(payload.options as XlsxImportOptions) ?? {},
-						workspace,
-					);
-					if (res.kind === "ok") return { kind: "ok", snapshot: res.snapshot };
-					if (res.kind === "needs_input") {
-						return {
-							kind: "needs_input",
-							data: {
-								fault: res.fault,
-								availableSheets: res.availableSheets,
-								headerChoice: res.headerChoice,
-							},
-						};
-					}
-					return { kind: "error", fault: res.fault };
-				}
-
-				if (format === "json") {
-					const res = importJsonBytes(
-						bytes,
-						(payload.options as JsonImportOptions) ?? {},
-						workspace,
-					);
-					if (res.kind === "ok") return { kind: "ok", snapshot: res.snapshot };
-					if (res.kind === "needs_input") {
-						return {
-							kind: "needs_input",
-							data: { fault: res.fault, candidateTables: res.candidateTables },
-						};
-					}
-					return { kind: "error", fault: res.fault };
-				}
-
-				return {
-					kind: "error",
-					fault: createFault({
-						code: "INPUT_UNSUPPORTED",
-						family: "IMP01",
-						reason: "unsupported_format",
-						phase: "IMPORT",
-						safeArgs: { format },
-					}),
-				};
+				return importUniversalBytes(
+					bytes,
+					filename,
+					parsedFormat.data,
+					(payload.options as Record<string, unknown>) ?? {},
+					workspace,
+				);
 			},
 
 			async onProfile(snapshot: SnapshotTable, policy: PolicySnapshot) {
@@ -124,7 +88,14 @@ export function createDataFlowScheduler(options?: {
 				policy: PolicySnapshot,
 				draftSeq: number,
 			) {
-				const res = buildPreviewReport(snapshot, plan, policy, draftSeq);
+				const res = buildPreviewReport(
+					snapshot,
+					plan,
+					policy,
+					draftSeq,
+					undefined,
+					options?.getReferenceTable?.(),
+				);
 				if (!res.ok) {
 					throw res.fault;
 				}
@@ -139,10 +110,12 @@ export function createDataFlowScheduler(options?: {
 				);
 				if (!validated.ok) return { kind: "error", fault: validated.fault };
 
+				const refTbl = options?.getReferenceTable?.();
 				let state: StageState = {
 					columns: snapshot.descriptor.columns.map((c) => ({ ...c })),
 					rows: snapshot.rows,
 					aggregateViews: {},
+					...(refTbl ? { referenceTable: refTbl } : {}),
 				};
 				const stepEffects: StepEffectSummary[] = [];
 				const rejectedByStep: NonNullable<StoredVerifiedRun["rejectedByStep"]> =
@@ -205,6 +178,8 @@ export function createDataFlowScheduler(options?: {
 						stepEffects,
 					},
 					runId,
+					undefined,
+					refTbl,
 				);
 
 				if (!verified.ok) {

@@ -6,6 +6,7 @@ import {
 	type Fault,
 	type Plan,
 	type PlanStep,
+	scanObjectDeepForPromptInjection,
 } from "../domain/index.ts";
 
 /**
@@ -117,6 +118,12 @@ export function extractRecipeFromPlan(
 				config.partIndex = step.partIndex;
 				config.trimParts = step.trimParts;
 				if (step.targetLabel) config.targetLabel = step.targetLabel;
+			} else if (step.op === "lookup_join") {
+				slotRole = colById.get(step.leftKeyColumnId)?.inferredRole ?? "id";
+				config.rightKeyColumn = step.rightKeyColumn;
+				config.bringColumns = step.bringColumns;
+				config.prefix = step.prefix;
+				config.flagOrphans = step.flagOrphans;
 			}
 
 			return {
@@ -230,6 +237,24 @@ export function rebindRecipeToColumns(
 				partIndex,
 				trimParts: Boolean(tpl.config.trimParts ?? true),
 			});
+		} else if (tpl.op === "lookup_join" && targetColId) {
+			const bring = Array.isArray(tpl.config.bringColumns)
+				? tpl.config.bringColumns.filter(
+						(v): v is string => typeof v === "string",
+					)
+				: [];
+			if (bring.length > 0 && typeof tpl.config.rightKeyColumn === "string") {
+				steps.push({
+					id: tpl.stepId,
+					enabled: true,
+					op: "lookup_join",
+					leftKeyColumnId: targetColId,
+					rightKeyColumn: tpl.config.rightKeyColumn,
+					bringColumns: bring,
+					prefix: String(tpl.config.prefix ?? "ref_"),
+					flagOrphans: Boolean(tpl.config.flagOrphans ?? true),
+				});
+			}
 		} else if (tpl.op === "trim_and_case" && targetColId) {
 			steps.push({
 				id: tpl.stepId,
@@ -440,5 +465,81 @@ export function createRecipeStore(options?: {
 				mode = "memory_fallback";
 			}
 		},
+	};
+}
+
+export const PortableRecipeEnvelopeSchema = z
+	.object({
+		format: z.literal("kndataflow-recipe"),
+		version: z.literal(1),
+		recipe: RecipeSchema,
+	})
+	.strict();
+
+/**
+ * Serializes a Recipe into a portable `.kndf.json` file payload.
+ */
+export function serializeRecipeFile(recipe: Recipe): string {
+	return JSON.stringify(
+		{
+			format: "kndataflow-recipe",
+			version: 1,
+			recipe,
+		},
+		null,
+		2,
+	);
+}
+
+/**
+ * Parses and validates an untrusted `.kndf.json` recipe file, blocking prompt-injection strings
+ * before binding onto any user workspace.
+ */
+export function parseRecipeFile(
+	jsonText: string,
+): { ok: true; recipe: Recipe } | { ok: false; fault: Fault } {
+	let parsedJson: unknown;
+	try {
+		parsedJson = JSON.parse(jsonText);
+	} catch {
+		return {
+			ok: false,
+			fault: createFault({
+				code: "INPUT_MALFORMED",
+				reason: "invalid_recipe_json",
+				phase: "STORAGE",
+			}),
+		};
+	}
+
+	const threat = scanObjectDeepForPromptInjection(parsedJson);
+	if (threat) {
+		return {
+			ok: false,
+			fault: createFault({
+				code: "INPUT_MALFORMED",
+				reason: "recipe_prompt_injection_blocked",
+				phase: "STORAGE",
+				safeArgs: { rule: threat.patternId },
+			}),
+		};
+	}
+
+	const envParsed = PortableRecipeEnvelopeSchema.safeParse(parsedJson);
+	if (envParsed.success) {
+		return { ok: true, recipe: envParsed.data.recipe };
+	}
+	const rawParsed = RecipeSchema.safeParse(parsedJson);
+	if (rawParsed.success) {
+		return { ok: true, recipe: rawParsed.data };
+	}
+
+	return {
+		ok: false,
+		fault: createFault({
+			code: "RECIPE_INVALID",
+			reason: "invalid_portable_recipe_schema",
+			phase: "STORAGE",
+		}),
 	};
 }

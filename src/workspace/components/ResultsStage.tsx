@@ -4,11 +4,12 @@ import {
 	FilterX,
 	History,
 	Play,
+	ShieldCheck,
 	Sparkles,
 	Table2,
 	TrendingUp,
 } from "lucide-react";
-import { describeStepHuman } from "../../domain/index.ts";
+import { describeStepHuman, evaluateQualityGate } from "../../domain/index.ts";
 import type { WorkspaceController } from "../controller/useDataFlowWorkspace.ts";
 import { tr } from "../i18n.ts";
 import { DashboardPanel } from "./DashboardPanel.tsx";
@@ -70,6 +71,7 @@ export function ResultsStage({ ws }: ResultsStageProps) {
 		(acc, eff) => acc + eff.modifiedCellCount,
 		0,
 	);
+	const qualityGate = evaluateQualityGate(manifest, ws.profileReport);
 
 	return (
 		<div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5">
@@ -152,6 +154,79 @@ export function ResultsStage({ ws }: ResultsStageProps) {
 						>
 							{modifiedTotal.toLocaleString()}
 						</div>
+					</div>
+				</section>
+
+				{/* Automated Data Quality Gate */}
+				<section
+					className="kn-surface p-3.5 flex flex-col gap-2.5"
+					data-testid="quality-gate-panel"
+				>
+					<div className="flex items-center justify-between gap-2 flex-wrap">
+						<div className="flex items-center gap-2">
+							<ShieldCheck
+								size={16}
+								style={{
+									color:
+										qualityGate.status === "PASS"
+											? "var(--color-success-ink)"
+											: qualityGate.status === "WARN"
+												? "var(--color-warning-ink)"
+												: "var(--color-error-ink)",
+								}}
+							/>
+							<h2 className="text-[13.5px] font-bold m-0">
+								{tr(
+									ws.locale,
+									"Cổng kiểm định chất lượng & an toàn (Quality Gate)",
+									"Data Quality & Security Gate",
+								)}
+							</h2>
+						</div>
+						<span
+							className={`kn-pill font-mono-code ${
+								qualityGate.status === "PASS"
+									? "kn-pill-mint"
+									: qualityGate.status === "WARN"
+										? "kn-pill-warn"
+										: "kn-pill-error"
+							}`}
+							data-testid="quality-gate-status"
+						>
+							{qualityGate.status}
+						</span>
+					</div>
+					<div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+						{qualityGate.checks.map((chk) => (
+							<div
+								key={chk.id}
+								className="kn-card-muted px-2.5 py-2 flex flex-col gap-0.5 text-[11.5px]"
+							>
+								<div className="flex items-center justify-between gap-1 font-semibold">
+									<span className="truncate">
+										{ws.locale === "vi" ? chk.labelVi : chk.labelEn}
+									</span>
+									<span
+										className={`font-mono-code ${
+											chk.passed ? "" : "kn-pill kn-pill-error"
+										}`}
+										style={
+											chk.passed
+												? { color: "var(--color-success-ink)" }
+												: undefined
+										}
+									>
+										{chk.passed ? "OK" : "FAIL"}
+									</span>
+								</div>
+								<div
+									className="font-mono-code text-[11px]"
+									style={{ color: "var(--color-text-secondary)" }}
+								>
+									{chk.actual} ({chk.threshold})
+								</div>
+							</div>
+						))}
 					</div>
 				</section>
 
@@ -373,6 +448,8 @@ export function ResultsStage({ ws }: ResultsStageProps) {
 						columns={manifest.columns}
 						rows={ws.verifiedGrid.rows}
 						diagnostics={manifest.remainingDiagnostics}
+						totalRowCount={ws.verifiedGrid.total}
+						onServerSearch={ws.searchVerifiedRows}
 						locale={ws.locale}
 						maxHeight={320}
 					/>

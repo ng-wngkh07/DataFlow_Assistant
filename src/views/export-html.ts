@@ -1,6 +1,7 @@
 import {
 	type CanonicalRow,
 	canonicalCellDisplay,
+	evaluateQualityGate,
 	type VerifiedRunManifest,
 } from "../domain/index.ts";
 import type { DashboardChartSeries } from "./dashboard/series.ts";
@@ -325,6 +326,13 @@ export function exportVerifiedHtml(
 		manifest.healthAfterRetained.score !== null
 			? manifest.healthAfterRetained.score.toFixed(2)
 			: "N/A";
+	const qualityGate = evaluateQualityGate(manifest, null);
+	const gateBadgeStyle =
+		qualityGate.status === "PASS"
+			? "background:#dcfce7;color:#166534;border-color:#86efac"
+			: qualityGate.status === "WARN"
+				? "background:#fef3c7;color:#92400e;border-color:#fcd34d"
+				: "background:#fee2e2;color:#991b1b;border-color:#fca5a5";
 
 	const chartCards = (options?.charts ?? [])
 		.map(renderOfflineChartCard)
@@ -385,6 +393,7 @@ export function exportVerifiedHtml(
     <div class="card"><strong>Verified Rows (Full Export)</strong><div>${manifest.verifiedRowCount.toLocaleString("en-US")}</div></div>
     <div class="card"><strong>Raw Health Score</strong><div>${rawScore}%</div></div>
     <div class="card"><strong>After Health Score (Retained)</strong><div>${afterScore}%</div></div>
+    <div class="card"><strong>Quality Gate</strong><div><span class="badge" style="${gateBadgeStyle}">${escapeHtmlText(qualityGate.status)}</span></div></div>
   </section>
 ${dashboardSection}
 

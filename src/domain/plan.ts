@@ -386,7 +386,30 @@ export const PlanStepSchema = z.discriminatedUnion("op", [
 			trimParts: z.boolean().default(true),
 		})
 		.strict(),
+	z
+		.object({
+			id: AsciiIdSchema,
+			enabled: z.boolean().default(true),
+			op: z.literal("lookup_join"),
+			leftKeyColumnId: AsciiIdSchema,
+			rightKeyColumn: z.string().min(1).max(128),
+			bringColumns: z.array(z.string().min(1).max(128)).min(1).max(16),
+			prefix: z.string().max(32).default("ref_"),
+			flagOrphans: z.boolean().default(true),
+		})
+		.strict(),
 ]);
+
+export function lookupJoinDerivedColId(
+	prefix: string,
+	colName: string,
+): string {
+	const raw = `${prefix}${colName}`
+		.replace(/[^A-Za-z0-9_]+/g, "_")
+		.replace(/^_+|_+$/g, "");
+	const safe = /^[A-Za-z]/.test(raw) ? raw : `ref_${raw || "col"}`;
+	return safe.slice(0, 64);
+}
 
 export type PlanStep = z.infer<typeof PlanStepSchema>;
 

@@ -437,6 +437,8 @@ export function PlanStage({ ws }: PlanStageProps) {
 								diagnostics={ws.allDiagnostics}
 								visibleColumnIds={visibleColIds}
 								onlyAnomalousRows={onlyAnomalies}
+								totalRowCount={projectedTotal}
+								onServerSearch={ws.searchRawRows}
 								locale={ws.locale}
 								maxHeight="100%"
 								onQuickFixColumn={(columnId, kind, cellValue) => {

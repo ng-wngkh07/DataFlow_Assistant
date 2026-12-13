@@ -7,6 +7,7 @@ import type {
 	PrivacySafeDashboardPayload,
 	PrivacySafePlanPayload,
 	RichIntentParseResult,
+	UniversalFileFormat,
 } from "../../domain/index.ts";
 import type { DashboardChartSeries } from "../../views/dashboard/series.ts";
 
@@ -18,7 +19,7 @@ export type ExportFormatId = "csv" | "xlsx" | "json" | "html";
 
 export interface NeedsInputPromptState {
 	file: File;
-	format: "csv" | "xlsx" | "json";
+	format: UniversalFileFormat;
 	fault: Fault;
 	sheetCandidates?: string[];
 	tableCandidates?: string[];

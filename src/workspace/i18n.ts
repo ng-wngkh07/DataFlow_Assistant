@@ -183,6 +183,18 @@ export function formatFaultMessage(fault: Fault, locale: Locale): string {
 			vi: "Quy trình lọc bỏ toàn bộ dòng. Xác nhận nếu bạn vẫn muốn chạy.",
 			en: "Pipeline leaves 0 output rows. Confirm empty output to proceed.",
 		},
+		xml_xxe_blocked: {
+			vi: "Tệp chứa khai báo XML DTD / thực thể ngoài (XXE) nguy hiểm nên đã bị chặn.",
+			en: "Unsafe XML DTD / External Entity (XXE) declaration detected and blocked.",
+		},
+		legacy_xls_or_encrypted_ole_unsupported: {
+			vi: "Tệp OLE2 / .xls mã hóa cũ chưa được hỗ trợ trực tiếp; hãy lưu dưới dạng .xlsx hoặc .csv.",
+			en: "Legacy OLE2 / encrypted .xls binary is unsupported; export as .xlsx or .csv.",
+		},
+		recipe_prompt_injection_blocked: {
+			vi: "Tệp công thức .kndf.json chứa chuỗi lệnh prompt injection nguy hiểm nên đã bị chặn.",
+			en: "Unsafe prompt-injection pattern detected inside .kndf.json recipe file; import blocked.",
+		},
 	};
 	const entry = map[reason];
 	if (entry) return entry[locale];

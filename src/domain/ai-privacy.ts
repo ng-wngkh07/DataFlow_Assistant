@@ -540,6 +540,7 @@ export function buildConsentDashboardPayload(params: {
 				return "filter_rows";
 			case "derive_formula_check":
 			case "rename_column":
+			case "lookup_join":
 				return "create_calculated_column";
 			case "extract_code_pattern":
 			case "split_column":

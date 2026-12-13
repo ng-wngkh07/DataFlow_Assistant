@@ -17,6 +17,7 @@ import {
 	foldVi,
 	interpolateQuantile,
 	isNullishCell,
+	lookupJoinDerivedColId,
 	type PlanStep,
 	type PolicySnapshot,
 	type StepEffectSummary,
@@ -37,10 +38,17 @@ export interface AggregateViewData {
 	unit?: string;
 }
 
+export interface StageReferenceTable {
+	name: string;
+	columns: ColumnDescriptor[];
+	rows: CanonicalRow[];
+}
+
 export interface StageState {
 	columns: ColumnDescriptor[];
 	rows: CanonicalRow[];
 	aggregateViews: Record<string, AggregateViewData>;
+	referenceTable?: StageReferenceTable | null;
 }
 
 export interface StepExecutionResult {
@@ -495,6 +503,29 @@ function toTitleCase(input: string, locale: "vi-VN" | "en-US"): string {
  * Execute one normalized allowlist PlanStep deterministically on StageState.
  */
 export function executePlanStep(
+	state: StageState,
+	step: PlanStep,
+	policy: PolicySnapshot,
+	referenceTable?: StageReferenceTable | null,
+): StepExecutionResult {
+	const resolvedRef = referenceTable ?? state.referenceTable ?? null;
+	const res = executePlanStepInner(
+		resolvedRef && !state.referenceTable
+			? { ...state, referenceTable: resolvedRef }
+			: state,
+		step,
+		policy,
+	);
+	if (resolvedRef && !res.nextState.referenceTable) {
+		return {
+			...res,
+			nextState: { ...res.nextState, referenceTable: resolvedRef },
+		};
+	}
+	return res;
+}
+
+function executePlanStepInner(
 	state: StageState,
 	step: PlanStep,
 	policy: PolicySnapshot,
@@ -1517,6 +1548,155 @@ export function executePlanStep(
 				flaggedCellCount: 0,
 				unknownCount: 0,
 				writtenColumns: [step.targetColumnId],
+				warnings,
+			},
+		};
+	}
+
+	// aggregate_group: creates an analytical view without mutating the main relation
+	if (step.op === "lookup_join") {
+		const refTbl = state.referenceTable;
+		const nextCols = state.columns.map((c) => ({ ...c }));
+		const derivedIds: Array<{ sourceKey: string; targetColId: string }> = [];
+		const usedIds = new Set(nextCols.map((c) => c.columnId));
+
+		for (const colName of step.bringColumns) {
+			let candidateId = lookupJoinDerivedColId(step.prefix, colName);
+			let suffix = 2;
+			while (usedIds.has(candidateId)) {
+				candidateId = `${lookupJoinDerivedColId(step.prefix, colName)}_${suffix++}`;
+			}
+			usedIds.add(candidateId);
+			derivedIds.push({ sourceKey: colName, targetColId: candidateId });
+			nextCols.push({
+				columnId: candidateId,
+				ordinal: nextCols.length,
+				sourceLabel: `${step.prefix}${colName}`,
+				displayLabel: `${step.prefix}${colName}`,
+				inferredType: "text",
+				inferredRole: "text",
+				hasLeadingZeroEvidence: false,
+				derivedFromStepId: step.id,
+			});
+		}
+
+		let statusColId: string | null = null;
+		if (step.flagOrphans) {
+			let cand = lookupJoinDerivedColId(step.prefix, "join_status");
+			let suffix = 2;
+			while (usedIds.has(cand)) {
+				cand = `${lookupJoinDerivedColId(step.prefix, "join_status")}_${suffix++}`;
+			}
+			statusColId = cand;
+			usedIds.add(cand);
+			nextCols.push({
+				columnId: cand,
+				ordinal: nextCols.length,
+				sourceLabel: `${step.prefix}join_status`,
+				displayLabel: `${step.prefix}join_status`,
+				inferredType: "text",
+				inferredRole: "category",
+				hasLeadingZeroEvidence: false,
+				derivedFromStepId: step.id,
+			});
+		}
+
+		const lookupIndex = new Map<string, CanonicalRow>();
+		if (refTbl) {
+			const rightCol =
+				refTbl.columns.find(
+					(c) =>
+						c.columnId === step.rightKeyColumn ||
+						c.displayLabel === step.rightKeyColumn ||
+						c.sourceLabel === step.rightKeyColumn,
+				) ?? refTbl.columns[0];
+			if (rightCol) {
+				for (const rRow of refTbl.rows) {
+					const rawKey = canonicalCellDisplay(rRow.cells[rightCol.columnId])
+						.normalize("NFC")
+						.trim()
+						.toLowerCase();
+					if (rawKey && !lookupIndex.has(rawKey)) {
+						lookupIndex.set(rawKey, rRow);
+					}
+				}
+			}
+		}
+
+		const rightColMap = new Map<string, string>();
+		if (refTbl) {
+			for (const c of refTbl.columns) {
+				rightColMap.set(c.columnId, c.columnId);
+				rightColMap.set(c.displayLabel, c.columnId);
+				rightColMap.set(c.sourceLabel, c.columnId);
+			}
+		}
+
+		const orphanRids: number[] = [];
+		const nextRows: CanonicalRow[] = [];
+		for (const row of state.rows) {
+			const leftCell = row.cells[step.leftKeyColumnId];
+			const leftKey =
+				!leftCell ||
+				isCellMissingByPolicy(leftCell, step.leftKeyColumnId, policy)
+					? ""
+					: canonicalCellDisplay(leftCell)
+							.normalize("NFC")
+							.trim()
+							.toLowerCase();
+			const matched = leftKey ? lookupIndex.get(leftKey) : undefined;
+			const updatedCells: Record<string, CanonicalCell> = { ...row.cells };
+
+			for (const item of derivedIds) {
+				const refCid = rightColMap.get(item.sourceKey) ?? item.sourceKey;
+				const refCell = matched?.cells[refCid];
+				if (
+					matched &&
+					refCell &&
+					refCell.tag !== "null" &&
+					refCell.tag !== "missing"
+				) {
+					updatedCells[item.targetColId] = refCell;
+					modifiedCellCount += 1;
+				} else {
+					updatedCells[item.targetColId] = { tag: "null" };
+				}
+			}
+			if (statusColId) {
+				const matchedOk = Boolean(matched);
+				if (!matchedOk && orphanRids.length < 500) {
+					orphanRids.push(row.rid);
+				}
+				updatedCells[statusColId] = {
+					tag: "text",
+					value: matchedOk ? "MATCHED" : "ORPHAN",
+				};
+				modifiedCellCount += 1;
+			}
+			nextRows.push({ ...row, cells: updatedCells });
+		}
+
+		const writtenCols = [
+			...derivedIds.map((d) => d.targetColId),
+			...(statusColId ? [statusColId] : []),
+		];
+
+		return {
+			nextState: {
+				columns: nextCols,
+				rows: nextRows,
+				aggregateViews: { ...state.aggregateViews },
+			},
+			effect: {
+				stepId: step.id,
+				op: step.op,
+				inputRowCount,
+				outputRowCount: nextRows.length,
+				removedRowCount: 0,
+				modifiedCellCount,
+				flaggedCellCount: orphanRids.length,
+				unknownCount: orphanRids.length,
+				writtenColumns: writtenCols,
 				warnings,
 			},
 		};

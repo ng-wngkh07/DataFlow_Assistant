@@ -85,10 +85,69 @@ export const ColumnDescriptorSchema = z
 
 export type ColumnDescriptor = z.infer<typeof ColumnDescriptorSchema>;
 
+export const UniversalFileFormatSchema = z.enum([
+	"csv",
+	"tsv",
+	"xlsx",
+	"json",
+	"ndjson",
+	"xml",
+	"html",
+	"markdown",
+	"yaml",
+	"text",
+]);
+
+export type UniversalFileFormat = z.infer<typeof UniversalFileFormatSchema>;
+
+export const UNIVERSAL_FILE_ACCEPT =
+	".csv,.tsv,.tab,.psv,.dsv,.xlsx,.xlsm,.ods,.xlsb,.xls,.json,.jsonl,.ndjson,.xml,.html,.htm,.md,.markdown,.yaml,.yml,.txt,.log";
+
+export function detectUniversalFormat(
+	filename: string,
+	mimeType?: string,
+): UniversalFileFormat {
+	const name = filename.toLowerCase().trim();
+	if (
+		name.endsWith(".xlsx") ||
+		name.endsWith(".xlsm") ||
+		name.endsWith(".ods") ||
+		name.endsWith(".xlsb") ||
+		name.endsWith(".xls")
+	) {
+		return "xlsx";
+	}
+	if (name.endsWith(".tsv") || name.endsWith(".tab")) return "tsv";
+	if (name.endsWith(".csv") || name.endsWith(".psv") || name.endsWith(".dsv")) {
+		return "csv";
+	}
+	if (name.endsWith(".ndjson") || name.endsWith(".jsonl")) return "ndjson";
+	if (name.endsWith(".json")) return "json";
+	if (name.endsWith(".xml")) return "xml";
+	if (name.endsWith(".html") || name.endsWith(".htm")) return "html";
+	if (name.endsWith(".md") || name.endsWith(".markdown")) return "markdown";
+	if (name.endsWith(".yaml") || name.endsWith(".yml")) return "yaml";
+	if (name.endsWith(".txt") || name.endsWith(".log") || name.endsWith(".ini")) {
+		return "text";
+	}
+	const mime = (mimeType ?? "").toLowerCase();
+	if (mime.includes("spreadsheetml") || mime.includes("ms-excel"))
+		return "xlsx";
+	if (mime.includes("tab-separated")) return "tsv";
+	if (mime.includes("csv")) return "csv";
+	if (mime.includes("ndjson")) return "ndjson";
+	if (mime.includes("json")) return "json";
+	if (mime.includes("xml")) return "xml";
+	if (mime.includes("html")) return "html";
+	if (mime.includes("yaml")) return "yaml";
+	if (mime.includes("markdown")) return "markdown";
+	return "text";
+}
+
 export const SnapshotDescriptorSchema = z
 	.object({
 		workspaceKey: WorkspaceKeySchema,
-		format: z.enum(["csv", "xlsx", "json"]),
+		format: UniversalFileFormatSchema,
 		parserSettingsDigest: z.string().min(1).max(128),
 		fileByteLength: z.number().int().nonnegative(),
 		columns: z.array(ColumnDescriptorSchema),

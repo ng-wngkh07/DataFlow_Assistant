@@ -5,6 +5,7 @@ import {
 	parseCurrencyText,
 	parseDateWithFormat,
 	roundDecimal,
+	type StageReferenceTable,
 } from "../compiler/transforms.ts";
 import { createBoundScan } from "../domain/bound-rules.ts";
 import {
@@ -17,6 +18,7 @@ import {
 	type CanonicalRow,
 	type ColumnDescriptor,
 	type ColumnProfileStats,
+	canonicalCellDisplay,
 	canonicalCellToNumber,
 	canonicalDigestHex,
 	canonicalJsonStringify,
@@ -27,6 +29,7 @@ import {
 	type Fault,
 	type FormulaExprAst,
 	foldVi,
+	lookupJoinDerivedColId,
 	type OutlierSummary,
 	type Plan,
 	type PlanStep,
@@ -211,6 +214,11 @@ export class DuckDbColumnarSession {
 	private rawProfileCache = new Map<string, ProfileReport>();
 	private prefixCache = new Map<string, PrefixCacheEntry>();
 	private prefixTableSeq = 0;
+	private referenceTable: StageReferenceTable | null = null;
+
+	setReferenceTable(ref: StageReferenceTable | null): void {
+		this.referenceTable = ref;
+	}
 
 	async ensureRuntime(): Promise<DuckDbRuntime> {
 		if (!this.runtime) {
@@ -1485,6 +1493,79 @@ export class DuckDbColumnarSession {
 		return { total, rows };
 	}
 
+	async searchColumnarPage(
+		source: "raw" | "verified",
+		query: string,
+		offset: number,
+		limit: number,
+		verifiedColumns?: readonly ColumnDescriptor[],
+	): Promise<{ total: number; rows: PreviewRowSample[] }> {
+		const desc = this.descriptor;
+		if (!desc) return { total: 0, rows: [] };
+		const rt = await this.ensureRuntime();
+		const table = source === "verified" ? "verified_table" : "raw_table";
+		const cols =
+			source === "verified" && verifiedColumns?.length
+				? verifiedColumns
+				: desc.columns;
+		const trimmed = query.trim();
+		const safeLimit = Math.min(200, Math.max(1, limit));
+		const safeOffset = Math.max(0, offset);
+
+		let whereClause = "";
+		if (trimmed.length > 0 && cols.length > 0) {
+			const escapedLike = `%${trimmed
+				.toLowerCase()
+				.replace(/\\/g, "\\\\")
+				.replace(/%/g, "\\%")
+				.replace(/_/g, "\\_")}%`;
+			const lit = quoteLiteral(escapedLike);
+			const preds = cols.map(
+				(c) =>
+					`LOWER(COALESCE(CAST(${quoteIdent(c.columnId)} AS VARCHAR), '')) LIKE ${lit} ESCAPE '\\'`,
+			);
+			whereClause = `WHERE (${preds.join(" OR ")})`;
+		}
+
+		const cntRes = await rt.conn.query(
+			`SELECT COUNT(*)::BIGINT AS c FROM ${table} ${whereClause};`,
+		);
+		const total = Number(cntRes.toArray()[0]?.toJSON().c ?? 0);
+		const res = await rt.conn.query(
+			`SELECT * FROM ${table} ${whereClause} ORDER BY _rid LIMIT ${safeLimit} OFFSET ${safeOffset};`,
+		);
+		const rows: PreviewRowSample[] = res.toArray().map((r) => {
+			const obj = r.toJSON() as Record<string, unknown>;
+			const rid = Number(obj._rid ?? 1);
+			const values: Record<string, string> = {};
+			const tags: Record<string, CanonicalCell["tag"]> = {};
+			for (const c of cols) {
+				const v = obj[c.columnId];
+				if (v === null || v === undefined) {
+					values[c.columnId] = "";
+					tags[c.columnId] = "null";
+				} else {
+					const s = String(v);
+					values[c.columnId] = s;
+					tags[c.columnId] =
+						c.derivedFromStepId && s === "#CALC!"
+							? "error"
+							: s.trim().length === 0
+								? "blank"
+								: c.inferredType;
+				}
+			}
+			return {
+				rid,
+				locator: this.csvLocator(rid),
+				values,
+				tags,
+				diffs: {},
+			};
+		});
+		return { total, rows };
+	}
+
 	async verifyWorkingTable(
 		plan: Plan,
 		policy: PolicySnapshot,
@@ -1555,6 +1636,7 @@ export class DuckDbColumnarSession {
 					),
 			},
 			checkCancelled,
+			this.referenceTable,
 		);
 		if (fault) return fault;
 		if (metadata.rowCount !== Number(rowCount.toArray()[0]?.c ?? 0)) {
@@ -1630,7 +1712,7 @@ export class DuckDbColumnarSession {
 					hasLeadingZeroEvidence: false,
 					derivedFromStepId: s.id,
 				});
-			} else if (s.op === "extract_code_pattern") {
+			} else if (s.op === "extract_code_pattern" || s.op === "split_column") {
 				simCols.push({
 					columnId: s.targetColumnId,
 					ordinal: simCols.length,
@@ -1641,6 +1723,33 @@ export class DuckDbColumnarSession {
 					hasLeadingZeroEvidence: false,
 					derivedFromStepId: s.id,
 				});
+			} else if (s.op === "lookup_join") {
+				for (const colName of s.bringColumns) {
+					const cid = lookupJoinDerivedColId(s.prefix, colName);
+					simCols.push({
+						columnId: cid,
+						ordinal: simCols.length,
+						sourceLabel: `${s.prefix}${colName}`,
+						displayLabel: `${s.prefix}${colName}`,
+						inferredType: "text",
+						inferredRole: "text",
+						hasLeadingZeroEvidence: false,
+						derivedFromStepId: s.id,
+					});
+				}
+				if (s.flagOrphans) {
+					const stId = lookupJoinDerivedColId(s.prefix, "join_status");
+					simCols.push({
+						columnId: stId,
+						ordinal: simCols.length,
+						sourceLabel: `${s.prefix}join_status`,
+						displayLabel: `${s.prefix}join_status`,
+						inferredType: "text",
+						inferredRole: "category",
+						hasLeadingZeroEvidence: false,
+						derivedFromStepId: s.id,
+					});
+				}
 			}
 		}
 		const prefixes = checkpointPlan
@@ -1648,12 +1757,17 @@ export class DuckDbColumnarSession {
 			: Math.max(1, (activeSteps.length * (activeSteps.length + 1)) / 2);
 		const maxColumns =
 			desc.columns.length +
-			activeSteps.filter(
-				(step) =>
-					step.op === "extract_code_pattern" ||
-					step.op === "split_column" ||
-					(step.op === "derive_formula_check" && step.mode === "create"),
-			).length;
+			activeSteps.reduce(
+				(acc, step) =>
+					step.op === "lookup_join"
+						? acc + step.bringColumns.length + (step.flagOrphans ? 1 : 0)
+						: step.op === "extract_code_pattern" ||
+								step.op === "split_column" ||
+								(step.op === "derive_formula_check" && step.mode === "create")
+							? acc + 1
+							: acc,
+				0,
+			);
 		if (verifyStep && desc.rowCount * maxColumns * prefixes > 80_000_000) {
 			throw createFault({
 				code: "UNVERIFIABLE",
@@ -2547,6 +2661,132 @@ export class DuckDbColumnarSession {
 						});
 				}
 				writtenColumns = [step.targetColumnId];
+			} else if (step.op === "lookup_join") {
+				const refTbl = this.referenceTable;
+				const derivedIds: Array<{ sourceKey: string; targetColId: string }> =
+					[];
+				const usedIds = new Set(columns.map((c) => c.columnId));
+				for (const colName of step.bringColumns) {
+					let candidateId = lookupJoinDerivedColId(step.prefix, colName);
+					let suffix = 2;
+					while (usedIds.has(candidateId)) {
+						candidateId = `${lookupJoinDerivedColId(step.prefix, colName)}_${suffix++}`;
+					}
+					usedIds.add(candidateId);
+					derivedIds.push({ sourceKey: colName, targetColId: candidateId });
+					await ensureDerivedCol(
+						candidateId,
+						`${step.prefix}${colName}`,
+						"text",
+					);
+				}
+				let statusColId: string | null = null;
+				if (step.flagOrphans) {
+					let cand = lookupJoinDerivedColId(step.prefix, "join_status");
+					let suffix = 2;
+					while (usedIds.has(cand)) {
+						cand = `${lookupJoinDerivedColId(step.prefix, "join_status")}_${suffix++}`;
+					}
+					statusColId = cand;
+					usedIds.add(cand);
+					await ensureDerivedCol(cand, `${step.prefix}join_status`, "text");
+					const stMeta = columns.find((c) => c.columnId === cand);
+					if (stMeta) stMeta.inferredRole = "category";
+				}
+
+				const lookupIndex = new Map<string, CanonicalRow>();
+				const rightColMap = new Map<string, string>();
+				if (refTbl) {
+					for (const c of refTbl.columns) {
+						rightColMap.set(c.columnId, c.columnId);
+						rightColMap.set(c.displayLabel, c.columnId);
+						rightColMap.set(c.sourceLabel, c.columnId);
+					}
+					const rightCol =
+						refTbl.columns.find(
+							(c) =>
+								c.columnId === step.rightKeyColumn ||
+								c.displayLabel === step.rightKeyColumn ||
+								c.sourceLabel === step.rightKeyColumn,
+						) ?? refTbl.columns[0];
+					if (rightCol) {
+						for (const rRow of refTbl.rows) {
+							const rawKey = canonicalCellDisplay(rRow.cells[rightCol.columnId])
+								.normalize("NFC")
+								.trim()
+								.toLowerCase();
+							if (rawKey && !lookupIndex.has(rawKey)) {
+								lookupIndex.set(rawKey, rRow);
+							}
+						}
+					}
+				}
+
+				const leftCid = quoteIdent(step.leftKeyColumnId);
+				const outColIds = [
+					...derivedIds.map((d) => d.targetColId),
+					...(statusColId ? [statusColId] : []),
+				];
+				let cursor = 0;
+				while (true) {
+					checkCancelled();
+					const batch = await rt.conn.query(
+						`SELECT _rid, CAST(${leftCid} AS VARCHAR) AS lk FROM working_table WHERE _rid > ${cursor} ORDER BY _rid LIMIT 16384`,
+					);
+					if (!batch.numRows) break;
+					const ids: number[] = [];
+					const perColVals: string[][] = outColIds.map(() => []);
+					for (const row of batch) {
+						cursor = Number(row._rid);
+						const rawLeft =
+							row.lk == null
+								? ""
+								: String(row.lk).normalize("NFC").trim().toLowerCase();
+						const matched = rawLeft ? lookupIndex.get(rawLeft) : undefined;
+						ids.push(cursor);
+						derivedIds.forEach((item, colIdx) => {
+							const refCid = rightColMap.get(item.sourceKey) ?? item.sourceKey;
+							const refCell = matched?.cells[refCid];
+							if (
+								matched &&
+								refCell &&
+								refCell.tag !== "null" &&
+								refCell.tag !== "missing"
+							) {
+								perColVals[colIdx]?.push(
+									quoteLiteral(canonicalCellDisplay(refCell)),
+								);
+								modifiedCellCount += 1;
+							} else {
+								perColVals[colIdx]?.push("NULL");
+							}
+						});
+						if (statusColId) {
+							const matchedOk = Boolean(matched);
+							if (!matchedOk) flaggedCellCount += 1;
+							perColVals[derivedIds.length]?.push(
+								quoteLiteral(matchedOk ? "MATCHED" : "ORPHAN"),
+							);
+							modifiedCellCount += 1;
+						}
+					}
+					if (ids.length) {
+						const setClauses = outColIds
+							.map((cid, idx) => `${quoteIdent(cid)}=patch.c${idx}`)
+							.join(", ");
+						const selectCols = [
+							`unnest([${ids.join(",")}]) AS rid`,
+							...outColIds.map(
+								(_cid, idx) =>
+									`unnest([${(perColVals[idx] ?? []).join(",")}]::VARCHAR[]) AS c${idx}`,
+							),
+						].join(", ");
+						await rt.conn.query(
+							`UPDATE working_table SET ${setClauses} FROM (SELECT ${selectCols}) patch WHERE working_table._rid=patch.rid;`,
+						);
+					}
+				}
+				writtenColumns = outColIds;
 			} else if (step.op === "aggregate_group") {
 				const grpCols = step.groupColumnIds.map(quoteIdent).join(", ");
 				const aggAlias = `${step.aggregation}${step.measureColumnId ? `_${step.measureColumnId}` : ""}`;
