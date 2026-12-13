@@ -147,9 +147,19 @@ function triggerBrowserDownload(
 	fileName: string,
 	mime: string,
 ) {
-	const copy = new Uint8Array(bytes.byteLength);
-	copy.set(bytes);
-	const blob = new Blob([copy.buffer], { type: mime });
+	const copyNeeded =
+		bytes.byteOffset !== 0 ||
+		bytes.byteLength !== bytes.buffer.byteLength ||
+		!(bytes.buffer instanceof ArrayBuffer);
+	let blobSource: ArrayBuffer;
+	if (copyNeeded) {
+		const copy = new Uint8Array(bytes.byteLength);
+		copy.set(bytes);
+		blobSource = copy.buffer;
+	} else {
+		blobSource = bytes.buffer as ArrayBuffer;
+	}
+	const blob = new Blob([blobSource], { type: mime });
 	const url = URL.createObjectURL(blob);
 	const anchor = document.createElement("a");
 	anchor.href = url;

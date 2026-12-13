@@ -43,6 +43,7 @@ import {
 import { exportVerifiedHtml } from "../views/export-html.ts";
 import { createVerifiedJsonWriter } from "../views/export-json.ts";
 import { createVerifiedXlsxWriter } from "../views/export-xlsx.ts";
+import { countCsvRecordsFast } from "./csv-size-preflight.ts";
 import { DuckDbColumnarSession } from "./duckdb-columnar.ts";
 import { createDataFlowScheduler } from "./engine.ts";
 
@@ -91,6 +92,51 @@ function clearColumnarState() {
 }
 // Prefix Checkpoint Cache (n8n Data Pinning inside Worker, scoped strictly to current epoch/revision)
 const pinnedPrefixCache = new Map<string, StageState>();
+
+function getCurrentWorkspaceKey() {
+	return columnarMode
+		? columnarSession?.getDescriptor()?.workspaceKey
+		: scheduler.getWorkspaceKey();
+}
+
+function isAuxRequestCurrent(msg: Record<string, unknown>): boolean {
+	const wsKey = getCurrentWorkspaceKey();
+	if (
+		typeof msg.expectedGeneration === "number" &&
+		msg.expectedGeneration !== generation
+	) {
+		return false;
+	}
+	if (
+		typeof msg.expectedEpoch === "number" &&
+		wsKey &&
+		msg.expectedEpoch !== wsKey.epoch
+	) {
+		return false;
+	}
+	if (
+		typeof msg.expectedRevision === "string" &&
+		wsKey?.revision &&
+		msg.expectedRevision !== wsKey.revision
+	) {
+		return false;
+	}
+	return true;
+}
+
+function transferableForExportData(data: unknown): Transferable[] {
+	if (!data || typeof data !== "object" || !("bytes" in data)) return [];
+	const bytes = (data as { bytes?: unknown }).bytes;
+	if (
+		bytes instanceof Uint8Array &&
+		bytes.byteOffset === 0 &&
+		bytes.byteLength === bytes.buffer.byteLength &&
+		bytes.buffer instanceof ArrayBuffer
+	) {
+		return [bytes.buffer];
+	}
+	return [];
+}
 
 function rowsToSamples(
 	rows: readonly CanonicalRow[],
@@ -217,6 +263,18 @@ async function handleMessage(msg: Record<string, unknown>) {
 	// Raw data page viewer with optional click-to-filter rids (Stage 1)
 	if (msg.type === "RAW_PAGE") {
 		const requestId = String(msg.requestId ?? "");
+		const wsKey = getCurrentWorkspaceKey();
+		if (!isAuxRequestCurrent(msg)) {
+			self.postMessage({
+				type: "RAW_PAGE_RESULT",
+				requestId,
+				generation,
+				epoch: wsKey?.epoch,
+				revision: wsKey?.revision,
+				data: { total: 0, rows: [] },
+			});
+			return;
+		}
 		const offset = Math.max(0, Number(msg.offset ?? 0));
 		const limit = Math.min(200, Math.max(1, Number(msg.limit ?? 50)));
 		const filterRids = Array.isArray(msg.filterRids)
@@ -233,6 +291,8 @@ async function handleMessage(msg: Record<string, unknown>) {
 				type: "RAW_PAGE_RESULT",
 				requestId,
 				generation,
+				epoch: wsKey?.epoch,
+				revision: wsKey?.revision,
 				data: page,
 			});
 			return;
@@ -244,6 +304,8 @@ async function handleMessage(msg: Record<string, unknown>) {
 				type: "RAW_PAGE_RESULT",
 				requestId,
 				generation,
+				epoch: wsKey?.epoch,
+				revision: wsKey?.revision,
 				data: { total: 0, rows: [] },
 			});
 			return;
@@ -257,6 +319,8 @@ async function handleMessage(msg: Record<string, unknown>) {
 			type: "RAW_PAGE_RESULT",
 			requestId,
 			generation,
+			epoch: wsKey?.epoch,
+			revision: wsKey?.revision,
 			data: { total: sourceRows.length, rows: rowsToSamples(slice, colIds) },
 		});
 		return;
@@ -265,6 +329,18 @@ async function handleMessage(msg: Record<string, unknown>) {
 	// Verified clean rows & aggregate views (Stage 3)
 	if (msg.type === "VERIFIED_PAGE") {
 		const requestId = String(msg.requestId ?? "");
+		const wsKey = getCurrentWorkspaceKey();
+		if (!isAuxRequestCurrent(msg)) {
+			self.postMessage({
+				type: "VERIFIED_PAGE_RESULT",
+				requestId,
+				generation,
+				epoch: wsKey?.epoch,
+				revision: wsKey?.revision,
+				data: { total: 0, rows: [], aggregateViews: {} },
+			});
+			return;
+		}
 		const runId = String(msg.runId ?? "");
 		const offset = Math.max(0, Number(msg.offset ?? 0));
 		const limit = Math.min(200, Math.max(1, Number(msg.limit ?? 50)));
@@ -275,6 +351,8 @@ async function handleMessage(msg: Record<string, unknown>) {
 					type: "VERIFIED_PAGE_RESULT",
 					requestId,
 					generation,
+					epoch: wsKey?.epoch,
+					revision: wsKey?.revision,
 					data: { total: 0, rows: [], aggregateViews: {} },
 				});
 				return;
@@ -289,6 +367,8 @@ async function handleMessage(msg: Record<string, unknown>) {
 				type: "VERIFIED_PAGE_RESULT",
 				requestId,
 				generation,
+				epoch: wsKey?.epoch,
+				revision: wsKey?.revision,
 				data: {
 					total: page.total,
 					rows: page.rows,
@@ -304,6 +384,8 @@ async function handleMessage(msg: Record<string, unknown>) {
 				type: "VERIFIED_PAGE_RESULT",
 				requestId,
 				generation,
+				epoch: wsKey?.epoch,
+				revision: wsKey?.revision,
 				data: { total: 0, rows: [], aggregateViews: {} },
 			});
 			return;
@@ -313,6 +395,8 @@ async function handleMessage(msg: Record<string, unknown>) {
 			type: "VERIFIED_PAGE_RESULT",
 			requestId,
 			generation,
+			epoch: wsKey?.epoch,
+			revision: wsKey?.revision,
 			data: {
 				total: run.rows.length,
 				rows: rowsToSamples(run.rows.slice(offset, offset + limit), colIds),
@@ -325,80 +409,38 @@ async function handleMessage(msg: Record<string, unknown>) {
 	// n8n 3-Column NDV Bundle: INPUT | CONFIG | OUTPUT + Split-Quarantine REJECTED + Prefix Pinning
 	if (msg.type === "PREVIEW_NODE_BUNDLE") {
 		const requestId = String(msg.requestId ?? "");
+		const wsKey = getCurrentWorkspaceKey();
 		const fullPlan = msg.plan as Plan | undefined;
 		const policy = msg.policy as PolicySnapshot | undefined;
 		const targetNodeId =
 			typeof msg.targetNodeId === "string" ? msg.targetNodeId : "source_raw";
 
-		if (!fullPlan || !policy) {
+		if (!fullPlan || !policy || !isAuxRequestCurrent(msg)) {
 			self.postMessage({
 				type: "PREVIEW_NODE_BUNDLE_RESULT",
 				requestId,
 				generation,
+				epoch: wsKey?.epoch,
+				revision: wsKey?.revision,
 				data: null,
 			});
 			return;
 		}
 
 		if (columnarMode && columnarSession) {
-			const idx = fullPlan.steps.findIndex((s) => s.id === targetNodeId);
-			const beforeSteps =
-				targetNodeId === "source_raw" || targetNodeId === "profiler_node"
-					? []
-					: idx >= 0
-						? fullPlan.steps.slice(0, idx)
-						: fullPlan.steps;
-			const afterSteps =
-				targetNodeId === "source_raw" || targetNodeId === "profiler_node"
-					? []
-					: idx >= 0
-						? fullPlan.steps.slice(0, idx + 1)
-						: fullPlan.steps;
-
-			const beforeExec = await columnarSession.executePlanSql(
-				{ schemaVersion: 1, steps: beforeSteps },
+			const bundle = await columnarSession.buildColumnarNodeBundle(
+				fullPlan,
 				policy,
-				0,
+				targetNodeId,
+				columnarDraftSeq,
 			);
-			const afterExec = await columnarSession.executePlanSql(
-				{ schemaVersion: 1, steps: afterSteps },
-				policy,
-				0,
-			);
-			const keptRids = new Set(afterExec.report.sampleRows.map((r) => r.rid));
-			const rejectedSamples = beforeExec.report.sampleRows.filter(
-				(r) => !keptRids.has(r.rid),
-			);
-			const rejectedTotalCount = Math.max(
-				0,
-				beforeExec.report.outputRowCount - afterExec.report.outputRowCount,
-			);
-			const targetStep = idx >= 0 ? fullPlan.steps[idx] : undefined;
-
 			self.postMessage({
 				type: "PREVIEW_NODE_BUNDLE_RESULT",
 				requestId,
 				generation,
-				data: {
-					targetNodeId,
-					inputColumns: beforeExec.report.columns,
-					inputRowCount: beforeExec.report.outputRowCount,
-					inputSampleRows: beforeExec.report.sampleRows,
-					outputColumns: afterExec.report.columns,
-					outputRowCount: afterExec.report.outputRowCount,
-					outputSampleRows: afterExec.report.sampleRows,
-					rejectedColumns: beforeExec.report.columns,
-					rejectedTotalCount,
-					rejectedSampleRows: rejectedSamples,
-					rejectedReason:
-						rejectedTotalCount === 0
-							? "none"
-							: targetStep?.op === "deduplicate"
-								? "duplicate_removed"
-								: "filtered_out",
-					stepEffect: afterExec.stepEffects[afterExec.stepEffects.length - 1],
-					pinnedCacheHit: false,
-				},
+				epoch: wsKey?.epoch,
+				revision: wsKey?.revision,
+				data: bundle,
 			});
 			return;
 		}
@@ -453,6 +495,8 @@ async function handleMessage(msg: Record<string, unknown>) {
 			type: "PREVIEW_NODE_BUNDLE_RESULT",
 			requestId,
 			generation,
+			epoch: wsKey?.epoch,
+			revision: wsKey?.revision,
 			data: res.ok ? res.bundle : null,
 		});
 		return;
@@ -461,16 +505,19 @@ async function handleMessage(msg: Record<string, unknown>) {
 	// Step-by-step intermediate data inspection (KNIME / n8n style: inspect data right after ANY node)
 	if (msg.type === "PREVIEW_AT_NODE") {
 		const requestId = String(msg.requestId ?? "");
+		const wsKey = getCurrentWorkspaceKey();
 		const fullPlan = msg.plan as Plan | undefined;
 		const policy = msg.policy as PolicySnapshot | undefined;
 		const targetStepId =
 			typeof msg.targetStepId === "string" ? msg.targetStepId : "source_raw";
 
-		if (!fullPlan || !policy) {
+		if (!fullPlan || !policy || !isAuxRequestCurrent(msg)) {
 			self.postMessage({
 				type: "PREVIEW_AT_NODE_RESULT",
 				requestId,
 				generation,
+				epoch: wsKey?.epoch,
+				revision: wsKey?.revision,
 				data: null,
 			});
 			return;
@@ -488,11 +535,17 @@ async function handleMessage(msg: Record<string, unknown>) {
 		const partialPlan: Plan = { schemaVersion: 1, steps: slicedSteps };
 
 		if (columnarMode && columnarSession) {
-			const exec = await columnarSession.executePlanSql(partialPlan, policy, 0);
+			const exec = await columnarSession.executePlanSql(
+				partialPlan,
+				policy,
+				columnarDraftSeq,
+			);
 			self.postMessage({
 				type: "PREVIEW_AT_NODE_RESULT",
 				requestId,
 				generation,
+				epoch: wsKey?.epoch,
+				revision: wsKey?.revision,
 				data: exec.report,
 			});
 			return;
@@ -504,6 +557,8 @@ async function handleMessage(msg: Record<string, unknown>) {
 				type: "PREVIEW_AT_NODE_RESULT",
 				requestId,
 				generation,
+				epoch: wsKey?.epoch,
+				revision: wsKey?.revision,
 				data: null,
 			});
 			return;
@@ -514,6 +569,8 @@ async function handleMessage(msg: Record<string, unknown>) {
 			type: "PREVIEW_AT_NODE_RESULT",
 			requestId,
 			generation,
+			epoch: wsKey?.epoch,
+			revision: wsKey?.revision,
 			data: prev.ok ? prev.report : null,
 		});
 		return;
@@ -522,20 +579,14 @@ async function handleMessage(msg: Record<string, unknown>) {
 	// Real Adaptive Coverage + Privacy-Safe AI Consent Payload built directly on Worker snapshot rows
 	if (msg.type === "BUILD_AI_CONSENT") {
 		const requestId = String(msg.requestId ?? "");
-		const wsKey = scheduler.getWorkspaceKey();
-		const expectedGen =
-			typeof msg.expectedGeneration === "number"
-				? msg.expectedGeneration
-				: generation;
-		const expectedEpoch =
-			typeof msg.expectedEpoch === "number" ? msg.expectedEpoch : wsKey.epoch;
-		if (expectedGen !== generation || expectedEpoch !== wsKey.epoch) {
+		const wsKey = getCurrentWorkspaceKey();
+		if (!isAuxRequestCurrent(msg)) {
 			self.postMessage({
 				type: "BUILD_AI_CONSENT_RESULT",
 				requestId,
 				generation,
-				epoch: wsKey.epoch,
-				revision: wsKey.revision,
+				epoch: wsKey?.epoch,
+				revision: wsKey?.revision,
 				data: null,
 			});
 			return;
@@ -563,8 +614,8 @@ async function handleMessage(msg: Record<string, unknown>) {
 				type: "BUILD_AI_CONSENT_RESULT",
 				requestId,
 				generation,
-				epoch: wsKey.epoch,
-				revision: wsKey.revision,
+				epoch: wsKey?.epoch,
+				revision: wsKey?.revision,
 				data: null,
 			});
 			return;
@@ -592,8 +643,8 @@ async function handleMessage(msg: Record<string, unknown>) {
 			type: "BUILD_AI_CONSENT_RESULT",
 			requestId,
 			generation,
-			epoch: wsKey.epoch,
-			revision: wsKey.revision,
+			epoch: wsKey?.epoch,
+			revision: wsKey?.revision,
 			data: built,
 		});
 		return;
@@ -601,13 +652,7 @@ async function handleMessage(msg: Record<string, unknown>) {
 
 	if (msg.type === "BUILD_DASHBOARD_AI_CONSENT") {
 		const requestId = String(msg.requestId ?? "");
-		const wsKey = scheduler.getWorkspaceKey();
-		const expectedGen =
-			typeof msg.expectedGeneration === "number"
-				? msg.expectedGeneration
-				: generation;
-		const expectedEpoch =
-			typeof msg.expectedEpoch === "number" ? msg.expectedEpoch : wsKey.epoch;
+		const wsKey = getCurrentWorkspaceKey();
 		const runId = String(msg.runId ?? "");
 		const language = (msg.language === "en" ? "en" : "vi") as "vi" | "en";
 		const planSteps = Array.isArray(msg.planSteps)
@@ -618,8 +663,7 @@ async function handleMessage(msg: Record<string, unknown>) {
 			? columnarVerifiedManifest
 			: scheduler.getVerifiedRun(runId)?.manifest;
 		if (
-			expectedGen !== generation ||
-			expectedEpoch !== wsKey.epoch ||
+			!isAuxRequestCurrent(msg) ||
 			!verifiedManifest ||
 			verifiedManifest.runId !== runId
 		) {
@@ -627,8 +671,8 @@ async function handleMessage(msg: Record<string, unknown>) {
 				type: "BUILD_DASHBOARD_AI_CONSENT_RESULT",
 				requestId,
 				generation,
-				epoch: wsKey.epoch,
-				revision: wsKey.revision,
+				epoch: wsKey?.epoch,
+				revision: wsKey?.revision,
 				data: null,
 			});
 			return;
@@ -656,8 +700,8 @@ async function handleMessage(msg: Record<string, unknown>) {
 			type: "BUILD_DASHBOARD_AI_CONSENT_RESULT",
 			requestId,
 			generation,
-			epoch: wsKey.epoch,
-			revision: wsKey.revision,
+			epoch: wsKey?.epoch,
+			revision: wsKey?.revision,
 			data: {
 				...built,
 				runId: verifiedManifest.runId,
@@ -672,6 +716,18 @@ async function handleMessage(msg: Record<string, unknown>) {
 	// Outlier summary for ANY selected numeric column
 	if (msg.type === "OUTLIER_SUMMARY") {
 		const requestId = String(msg.requestId ?? "");
+		const wsKey = getCurrentWorkspaceKey();
+		if (!isAuxRequestCurrent(msg)) {
+			self.postMessage({
+				type: "OUTLIER_SUMMARY_RESULT",
+				requestId,
+				generation,
+				epoch: wsKey?.epoch,
+				revision: wsKey?.revision,
+				data: null,
+			});
+			return;
+		}
 		const columnId = String(msg.columnId ?? "");
 		if (columnarMode && columnarSession) {
 			const data = await columnarSession.getOutlierSummary(columnId);
@@ -679,6 +735,8 @@ async function handleMessage(msg: Record<string, unknown>) {
 				type: "OUTLIER_SUMMARY_RESULT",
 				requestId,
 				generation,
+				epoch: wsKey?.epoch,
+				revision: wsKey?.revision,
 				data,
 			});
 			return;
@@ -689,6 +747,8 @@ async function handleMessage(msg: Record<string, unknown>) {
 				type: "OUTLIER_SUMMARY_RESULT",
 				requestId,
 				generation,
+				epoch: wsKey?.epoch,
+				revision: wsKey?.revision,
 				error: createFault({
 					code: "STALE_REQUEST",
 					reason: "no_snapshot_loaded",
@@ -712,6 +772,8 @@ async function handleMessage(msg: Record<string, unknown>) {
 			type: "OUTLIER_SUMMARY_RESULT",
 			requestId,
 			generation,
+			epoch: wsKey?.epoch,
+			revision: wsKey?.revision,
 			data: { summary, sortedFinite, unknownCount },
 		});
 		return;
@@ -742,35 +804,55 @@ async function handleMessage(msg: Record<string, unknown>) {
 		let canonicalResponse:
 			| Awaited<ReturnType<typeof scheduler.handleRawRequest>>
 			| undefined;
+		let preReadCsvBytes: Uint8Array | null = null;
+		let fastColumnarCsv = false;
 		if (
 			file &&
 			format === "csv" &&
 			file.size < BUDGET_LIMITS.columnarThresholdBytes
 		) {
-			canonicalResponse = await scheduler.handleRawRequest({
-				...msg,
-				payload: {
-					format,
-					bytes: new Uint8Array(await file.arrayBuffer()),
-					options,
-				},
-			});
+			preReadCsvBytes = new Uint8Array(await file.arrayBuffer());
+			const headerRows =
+				options.hasHeader === false
+					? 0
+					: Number(options.headerRowIndex ?? 0) + 1;
+			const fastCount = countCsvRecordsFast(
+				preReadCsvBytes,
+				BUDGET_LIMITS.columnarThresholdRows + headerRows + 1,
+			);
+			if (fastCount - headerRows >= BUDGET_LIMITS.columnarThresholdRows) {
+				fastColumnarCsv = true;
+			} else {
+				canonicalResponse = await scheduler.handleRawRequest({
+					...msg,
+					payload: {
+						format,
+						bytes: preReadCsvBytes,
+						options,
+					},
+				});
+			}
 		}
 		const shouldRouteColumnar =
 			file &&
 			format === "csv" &&
 			(file.size >= BUDGET_LIMITS.columnarThresholdBytes ||
+				fastColumnarCsv ||
 				(canonicalResponse?.status === "OK" &&
 					(scheduler.getSnapshot()?.descriptor.rowCount ?? 0) >=
 						BUDGET_LIMITS.columnarThresholdRows));
 		if (shouldRouteColumnar) {
 			if (
-				file.size >= BUDGET_LIMITS.columnarThresholdBytes &&
 				file.size <= BUDGET_LIMITS.maxCsvBytes &&
 				options.hasHeader === undefined &&
 				options.headerRowIndex === undefined
 			) {
-				const prefix = new Uint8Array(await file.slice(0, 65536).arrayBuffer());
+				const prefix = preReadCsvBytes
+					? preReadCsvBytes.subarray(
+							0,
+							Math.min(preReadCsvBytes.byteLength, 65536),
+						)
+					: new Uint8Array(await file.slice(0, 65536).arrayBuffer());
 				const end = prefix.lastIndexOf(10);
 				if (end > 0) {
 					const layout = importCsvBytes(
@@ -865,8 +947,8 @@ async function handleMessage(msg: Record<string, unknown>) {
 		const desc = columnarSession.getDescriptor();
 		const revision = desc?.workspaceKey.revision;
 
-		const send = (status: "OK" | "ERROR", dataOrError: unknown) =>
-			self.postMessage({
+		const send = (status: "OK" | "ERROR", dataOrError: unknown) => {
+			const msgOut = {
 				v: 1,
 				requestId,
 				generation,
@@ -874,7 +956,11 @@ async function handleMessage(msg: Record<string, unknown>) {
 				revision,
 				status,
 				...(status === "OK" ? { data: dataOrError } : { error: dataOrError }),
-			});
+			};
+			const transfer =
+				status === "OK" ? transferableForExportData(dataOrError) : [];
+			self.postMessage(msgOut, transfer);
+		};
 		const reject = (
 			code: Parameters<typeof createFault>[0]["code"],
 			reason: string,
@@ -918,6 +1004,8 @@ async function handleMessage(msg: Record<string, unknown>) {
 				Number(payload.draftSeq ?? 0),
 			);
 			clearColumnarDraft();
+			pinnedPrefixCache.clear();
+			await columnarSession.invalidateDraftCache();
 			send("OK", { draftSeq: columnarDraftSeq });
 			return;
 		}
@@ -1310,6 +1398,13 @@ async function handleMessage(msg: Record<string, unknown>) {
 		}
 	}
 
+	if (op === "INVALIDATE_DRAFT") {
+		pinnedPrefixCache.clear();
+	}
 	const response = await scheduler.handleRawRequest(msg);
-	self.postMessage(response);
+	const transfer =
+		op === "EXPORT" && response.status === "OK"
+			? transferableForExportData(response.data)
+			: [];
+	self.postMessage(response, transfer);
 }

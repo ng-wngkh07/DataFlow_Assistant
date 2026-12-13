@@ -1,5 +1,53 @@
 import { BUDGET_LIMITS } from "../domain/index.ts";
 
+/**
+ * Counts logical CSV records directly on raw UTF-8 bytes without allocating strings or ASTs.
+ * Stops early once `stopAt` records are reached so sub-5MiB >= 25k-row files route straight to DuckDB.
+ */
+export function countCsvRecordsFast(bytes: Uint8Array, stopAt: number): number {
+	const len = bytes.byteLength;
+	if (len === 0 || stopAt <= 0) return 0;
+
+	let count = 0;
+	let inQuotes = false;
+	let hasRecordContent = false;
+	let i = 0;
+
+	// Skip UTF-8 BOM if present
+	if (len >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+		i = 3;
+	}
+
+	while (i < len) {
+		const b = bytes[i]!;
+		if (b === 0x22) {
+			inQuotes = !inQuotes;
+			hasRecordContent = true;
+			i += 1;
+			continue;
+		}
+		if (!inQuotes && (b === 0x0a || b === 0x0d)) {
+			if (b === 0x0d && bytes[i + 1] === 0x0a) {
+				i += 1;
+			}
+			if (hasRecordContent) {
+				count += 1;
+				if (count >= stopAt) return count;
+				hasRecordContent = false;
+			}
+			i += 1;
+			continue;
+		}
+		hasRecordContent = true;
+		i += 1;
+	}
+
+	if (hasRecordContent) {
+		count += 1;
+	}
+	return count;
+}
+
 // Recognize uniform, fully quoted records. Other dialects (including multiline
 // fields) fall through to the regular parser, which owns validation and import.
 export async function oversizedQuotedCsv(

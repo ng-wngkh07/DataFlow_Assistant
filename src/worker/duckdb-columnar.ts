@@ -20,6 +20,7 @@ import {
 	canonicalCellToNumber,
 	canonicalDigestHex,
 	canonicalJsonStringify,
+	classifyDistributionShape,
 	createFault,
 	type DiagnosticRecord,
 	extractDictArrayGenres,
@@ -72,25 +73,83 @@ type StepReadback = (
 	input?: VerifiedInput,
 ) => Promise<void>;
 
-// These operations preserve every RID and every canonical tag after physical decoding.
+// These operations preserve every RID and every canonical tag after physical decoding,
+// enabling O(K) incremental stage verification via verified_step_input.
 function canReuseVerifiedInput(
 	step: PlanStep,
 	columns: ColumnDescriptor[],
 ): boolean {
-	if (step.op === "rename_column") return true;
-	if (step.op !== "trim_and_case" && step.op !== "fill_missing") return false;
 	if (
-		columns.find((col) => col.columnId === step.columnId)?.inferredType !==
-		"text"
-	)
-		return false;
-	return (
-		step.op === "trim_and_case" ||
-		(step.source.kind === "literal" &&
+		step.op === "rename_column" ||
+		step.op === "filter_rows" ||
+		step.op === "deduplicate" ||
+		step.op === "extract_code_pattern" ||
+		step.op === "derive_formula_check"
+	) {
+		return true;
+	}
+	if (step.op !== "trim_and_case" && step.op !== "fill_missing") return false;
+	const colType = columns.find(
+		(col) => col.columnId === step.columnId,
+	)?.inferredType;
+	if (step.op === "trim_and_case") return colType === "text";
+	if (colType === "text") {
+		return (
+			step.source.kind === "literal" &&
 			step.source.value.tag === "text" &&
-			step.source.value.value.trim().length > 0)
-	);
+			step.source.value.value.trim().length > 0
+		);
+	}
+	if (colType === "decimal") {
+		return (
+			step.source.kind === "statistic" ||
+			(step.source.kind === "literal" &&
+				(step.source.value.tag === "integer" ||
+					step.source.value.tag === "decimal"))
+		);
+	}
+	return false;
 }
+
+function collectFormulaCols(ast: FormulaExprAst, out: Set<string>): void {
+	switch (ast.kind) {
+		case "literal":
+			return;
+		case "column":
+			out.add(ast.columnId);
+			return;
+		case "unary":
+			collectFormulaCols(ast.operand, out);
+			return;
+		case "binary":
+			collectFormulaCols(ast.left, out);
+			collectFormulaCols(ast.right, out);
+			return;
+		case "sum":
+			for (const arg of ast.args) collectFormulaCols(arg, out);
+	}
+}
+
+function toRidList(val: unknown): number[] {
+	if (!val) return [];
+	return Array.from(val as Iterable<bigint | number>, Number);
+}
+
+type PrefixCacheEntry = {
+	tableName: string;
+	columns: ColumnDescriptor[];
+	stepEffects: StepEffectSummary[];
+	aggregateViews: Record<
+		string,
+		{
+			stepId: string;
+			columns: string[];
+			rows: Record<string, string | number | null>[];
+			unit?: string;
+		}
+	>;
+	outputRowCount: number;
+};
 
 // RE2's ASCII whitespace class differs from ECMAScript trim and /\s/.
 const jsSpace = String.raw`[\x09-\x0D\x20\x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}]`;
@@ -147,6 +206,9 @@ export class DuckDbColumnarSession {
 		null;
 	private registeredFileName: string | null = null;
 	private importDiagnostics: DiagnosticRecord[] = [];
+	private rawProfileCache = new Map<string, ProfileReport>();
+	private prefixCache = new Map<string, PrefixCacheEntry>();
+	private prefixTableSeq = 0;
 
 	async ensureRuntime(): Promise<DuckDbRuntime> {
 		if (!this.runtime) {
@@ -159,7 +221,23 @@ export class DuckDbColumnarSession {
 		return this.descriptor;
 	}
 
+	async invalidateDraftCache(): Promise<void> {
+		if (this.runtime) {
+			for (const entry of this.prefixCache.values()) {
+				try {
+					await this.runtime.conn.query(
+						`DROP TABLE IF EXISTS ${quoteIdent(entry.tableName)};`,
+					);
+				} catch {
+					// Ignore cleanup errors
+				}
+			}
+		}
+		this.prefixCache.clear();
+	}
+
 	async reset(): Promise<void> {
+		await this.invalidateDraftCache();
 		if (this.runtime) {
 			try {
 				await this.runtime.conn.query("DROP TABLE IF EXISTS working_table;");
@@ -176,6 +254,7 @@ export class DuckDbColumnarSession {
 		this.sourceLines = null;
 		this.importDiagnostics = [];
 		this.registeredFileName = null;
+		this.rawProfileCache.clear();
 	}
 
 	async importCsvFile(
@@ -372,13 +451,31 @@ export class DuckDbColumnarSession {
         DROP TABLE raw_stage;
       `);
 
-			// Sample first 200 rows for type/role & leading-zero evidence inference
-			const sampleRes = await rt.conn.query(
-				"SELECT * FROM raw_table LIMIT 200;",
-			);
+			// Stratified sample up to 1,000 rows for type/role inference + full-table leading-zero evidence scan
+			const sampleSql =
+				rowCount <= 1000
+					? "SELECT * FROM raw_table ORDER BY _rid;"
+					: `SELECT * FROM raw_table WHERE _rid <= 200 OR ((_rid - 1) % ${Math.max(1, Math.floor(rowCount / 800))}) = 0 ORDER BY _rid LIMIT 1000;`;
+			const sampleRes = await rt.conn.query(sampleSql);
 			const sampleObjects = sampleRes
 				.toArray()
 				.map((r) => r.toJSON() as Record<string, unknown>);
+
+			const fullTableLzSet = new Set<string>();
+			for (let bStart = 0; bStart < rawCols.length; bStart += 32) {
+				const bCols = rawCols.slice(bStart, bStart + 32);
+				const lzExprs = bCols.map((_, idx) => {
+					const cid = `c${bStart + idx + 1}`;
+					return `COUNT(*) FILTER (WHERE regexp_matches(COALESCE(trim(${quoteIdent(cid)}), ''), '^0[0-9]+$'))::BIGINT AS ${quoteIdent(cid)}`;
+				});
+				const lzRes = await rt.conn.query(
+					`SELECT ${lzExprs.join(", ")} FROM raw_table;`,
+				);
+				const lzRow = lzRes.toArray()[0]?.toJSON() ?? {};
+				for (const [cid, cnt] of Object.entries(lzRow)) {
+					if (Number(cnt ?? 0) > 0) fullTableLzSet.add(cid);
+				}
+			}
 
 			const importDiagnostics: DiagnosticRecord[] = [];
 			const labelCounts = new Map<string, number>();
@@ -437,14 +534,18 @@ export class DuckDbColumnarSession {
 					});
 
 					const inferred = inferColumnRoleAndType(sourceLabel, sampleCells);
+					const hasLeadingZeroEvidence =
+						inferred.hasLeadingZeroEvidence || fullTableLzSet.has(columnId);
 					return {
 						columnId,
 						ordinal,
 						sourceLabel,
 						displayLabel,
-						inferredType: inferred.inferredType,
-						inferredRole: inferred.inferredRole,
-						hasLeadingZeroEvidence: inferred.hasLeadingZeroEvidence,
+						inferredType: hasLeadingZeroEvidence
+							? "text"
+							: inferred.inferredType,
+						inferredRole: hasLeadingZeroEvidence ? "id" : inferred.inferredRole,
+						hasLeadingZeroEvidence,
 					};
 				},
 			);
@@ -511,7 +612,18 @@ export class DuckDbColumnarSession {
 	async profile(policy: PolicySnapshot): Promise<ProfileReport> {
 		const desc = this.descriptor;
 		if (!desc) throw new Error("NO_COLUMNAR_TABLE");
-		return this.profileTable(policy, "raw_table", desc.columns, "raw_full", 0);
+		const cacheKey = `${desc.workspaceKey.epoch}:${desc.workspaceKey.revision}:${canonicalDigestHex(canonicalJsonStringify(policy))}`;
+		const cached = this.rawProfileCache.get(cacheKey);
+		if (cached) return cached;
+		const report = await this.profileTable(
+			policy,
+			"raw_table",
+			desc.columns,
+			"raw_full",
+			0,
+		);
+		this.rawProfileCache.set(cacheKey, report);
+		return report;
 	}
 
 	async profileWorkingTable(
@@ -582,291 +694,329 @@ export class DuckDbColumnarSession {
 		let totalValidityChecked = 0;
 		let totalValidityPassed = 0;
 
-		for (const col of columns) {
-			const cid = quoteIdent(col.columnId);
-			const target =
-				policy.columnTargetTypes[col.columnId] ??
-				(col.inferredType === "integer" || col.inferredType === "decimal"
-					? col.inferredType
-					: undefined);
-
-			const missing = this.missingSql(col.columnId, policy);
-			const numeric = target === "integer" || target === "decimal";
-			const { rules, date } = columnRules(col, cid, policy);
-			const metrics = rules
-				.map(
-					(rule) =>
-						`count(*) FILTER (WHERE NOT ${missing} AND (${rule.predicate})) AS "${rule.family}",
-				 min(_rid, 500) FILTER (WHERE NOT ${missing} AND (${rule.predicate})) AS "${rule.family}_rids"`,
-				)
-				.join(", ");
-			const leadingZero = `regexp_matches(COALESCE(${cid}, ''), '^0[0-9]+$')`;
-			const finite = `try_cast(${cid} AS DOUBLE)`;
-			const outlierMetrics =
-				col.inferredType === "integer" || col.inferredType === "decimal"
-					? `, count(*) FILTER (WHERE isfinite(${finite})) AS finite_n,
-				min(${finite}) FILTER (WHERE isfinite(${finite})) AS lo,
-				max(${finite}) FILTER (WHERE isfinite(${finite})) AS hi,
-				quantile_cont(${finite}, 0.25) FILTER (WHERE isfinite(${finite})) AS q1,
-				quantile_cont(${finite}, 0.75) FILTER (WHERE isfinite(${finite})) AS q3`
-					: "";
-			const invalidMetric = numeric
-				? `COUNT(*) FILTER (WHERE NOT ${missing} AND NOT coalesce(isfinite(try_cast(${cid} AS DOUBLE)), false))`
-				: "0";
-			const res = await rt.conn.query(`
-        SELECT
-          COUNT(*) FILTER (WHERE ${missing})::BIGINT AS missing_cnt,
-          COUNT(DISTINCT ${cid}) FILTER (WHERE NOT ${missing})::BIGINT AS distinct_cnt,
-          COUNT(*) FILTER (WHERE ${leadingZero})::BIGINT AS lz_cnt,
-          COUNT(*) FILTER (WHERE ${cid} IS NOT NULL AND ${cid} <> TRIM(${cid}))::BIGINT AS ws_cnt,
-          MIN(${cid}) AS min_v,
-          MAX(${cid}) AS max_v,
-          ${invalidMetric} AS bad_cnt,
-          ${metrics} ${outlierMetrics}
-        FROM ${tableName};
-      `);
-			const stats = res.toArray()[0]?.toJSON() ?? {};
-			diagnostics.push(
-				...collectColumnRules(rules, stats, col.columnId, totalRows),
-			);
-			const n = Number(stats.finite_n ?? 0);
-			if (n > 0) {
-				const q1 = Number(stats.q1),
-					q3 = Number(stats.q3);
-				const iqr = q3 - q1;
-				const base = {
-					ruleVersion: 1,
-					columnId: col.columnId,
-					scope: `column:${col.columnId}`,
-				};
-				if (n < 20 || iqr === 0) {
-					diagnostics.push({
-						...base,
-						id: `col-num10-${col.columnId}`,
-						family: "NUM10",
-						reason:
-							n < 20 ? "sample_too_small_for_tukey" : "iqr_zero_degenerate",
-						status: "NOT_APPLICABLE",
-						severity: "info",
-						messageKey: "diag.num10.insufficient",
-						count: n,
-						denominator: totalRows,
-						safeArgs: { columnId: col.columnId, n },
-					});
-				} else {
-					const lower = q1 - 1.5 * iqr,
-						upper = q3 + 1.5 * iqr;
-					if (Number(stats.lo) < lower || Number(stats.hi) > upper) {
-						const q =
-							await rt.conn.query(`SELECT count(*) AS n, min(_rid, 500) AS rids FROM ${tableName}
-							WHERE isfinite(${finite}) AND (${finite} < cast('${lower}' AS DOUBLE) OR ${finite} > cast('${upper}' AS DOUBLE))`);
-						const v = q.toArray()[0]?.toJSON();
-						if (v && Number(v.n) > 0)
-							diagnostics.push({
-								...base,
-								id: `col-num09-${col.columnId}`,
-								family: "NUM09",
-								reason: "tukey_iqr_outliers_detected",
-								status: "NEEDS_DECISION",
-								severity: "warning",
-								messageKey: "diag.num09.outliers",
-								count: Number(v.n),
-								affectedRids: Array.from(v.rids, Number),
-								rid: Number(v.rids.get(0)),
-								denominator: n,
-								safeArgs: { columnId: col.columnId, count: Number(v.n), upper },
-								suggestedOp: "filter_rows",
-							});
-					}
-				}
-			}
-			if (date) {
-				const result =
-					await rt.conn.send(`SELECT _rid, trim(${cid}) AS v FROM ${tableName}
-					WHERE regexp_full_match(trim(${cid}), '[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{1,2}[-/][0-9]{1,2}[-/][0-9]{4}') ORDER BY _rid`);
-				const counts = {
-					dmy_only: 0,
-					mdy_only: 0,
-					ambiguous: 0,
-					invalid_calendar: 0,
-				};
-				const rows: Record<keyof typeof counts, number[]> = {
-					dmy_only: [],
-					mdy_only: [],
-					ambiguous: [],
-					invalid_calendar: [],
-				};
-				for await (const batch of result) {
-					for (const row of batch) {
-						const kind = classifyDateString(String(row.v));
-						if (kind === "unsupported" || kind === "iso_valid") continue;
-						counts[kind]++;
-						if (rows[kind].length < 500) rows[kind].push(Number(row._rid));
-					}
-				}
-				const mixed = counts.dmy_only > 0 && counts.mdy_only > 0;
-				const dateRules = [
-					{
-						family: "DAT04",
-						count: mixed ? counts.dmy_only + counts.mdy_only : 0,
-						affectedRids: [...rows.dmy_only, ...rows.mdy_only]
-							.sort((a, b) => a - b)
-							.slice(0, 500),
-						reason: "mixed_dmy_and_mdy_conventions",
-						status: "NEEDS_DECISION",
-						severity: "error",
-						messageKey: "diag.dat04.mixed",
-					},
-					{
-						family: "DAT03",
-						count: mixed ? 0 : counts.ambiguous,
-						affectedRids: rows.ambiguous,
-						reason: "ambiguous_dmy_mdy",
-						status: "NEEDS_DECISION",
-						severity: "warning",
-						messageKey: "diag.dat03.ambiguous",
-					},
-					{
-						family: "DAT02",
-						count: counts.invalid_calendar,
-						affectedRids: rows.invalid_calendar,
-						reason: "invalid_calendar_date",
-						status: "VIOLATION",
-						severity: "error",
-						messageKey: "diag.dat02.invalid_calendar",
-					},
-				] as const;
-				for (const rule of dateRules)
-					if (rule.count > 0)
-						diagnostics.push({
-							...rule,
-							rid: rule.affectedRids[0],
-							id: `col-${rule.family}-${col.columnId}`,
-							ruleVersion: 1,
-							scope: `column:${col.columnId}`,
-							columnId: col.columnId,
-							denominator: totalRows,
-							safeArgs: { columnId: col.columnId, count: rule.count },
-						});
-			}
-			const missingCount = Number(stats.missing_cnt ?? 0);
-			const distinctCount = Number(stats.distinct_cnt ?? 0);
-			const leadingZeroCount = Number(stats.lz_cnt ?? 0);
-			const wsCount = Number(stats.ws_cnt ?? 0);
-			totalNonMissing += totalRows - missingCount;
-
-			let invalidCount = 0;
-
-			if (
-				policy.columnTargetTypes[col.columnId] ||
-				(numeric && !Object.keys(policy.columnTargetTypes).length)
-			) {
-				invalidCount = Number(stats.SCH06 ?? stats.bad_cnt ?? 0);
-				const nonMissing = totalRows - missingCount;
-				totalValidityChecked += nonMissing;
-				totalValidityPassed += Math.max(0, nonMissing - invalidCount);
-			}
-
-			if (missingCount > 0) {
-				const required = policy.requiredColumns.includes(col.columnId);
-				diagnostics.push({
-					id: `col-sch03-${col.columnId}`,
-					family: required ? "SCH05" : "SCH03",
-					reason: required
-						? "required_column_missing"
-						: "missing_or_blank_values",
-					ruleVersion: 1,
-					status: "VIOLATION",
-					severity: required ? "error" : "info",
-					scope: `column:${col.columnId}`,
-					columnId: col.columnId,
-					count: missingCount,
-					...(await sourceRows(
-						rt,
-						`SELECT _rid FROM ${tableName} WHERE ${missing}`,
-					)),
-					denominator: totalRows,
-					messageKey: required ? "diag.sch05.required" : "diag.sch03.missing",
-					safeArgs: { columnId: col.columnId, count: missingCount },
-					suggestedOp: "handle_missing",
-				});
-			}
-			if (wsCount > 0) {
-				diagnostics.push({
-					id: `col-txt01-${col.columnId}`,
-					family: "TXT01",
-					reason: "extra_whitespace",
-					ruleVersion: 1,
-					status: "VIOLATION",
-					severity: "warning",
-					scope: `column:${col.columnId}`,
-					columnId: col.columnId,
-					count: wsCount,
-					...(await sourceRows(
-						rt,
-						`SELECT _rid FROM ${tableName} WHERE ${cid} <> TRIM(${cid})`,
-					)),
-					denominator: totalRows,
-					messageKey: "diag.txt01.whitespace",
-					safeArgs: { columnId: col.columnId, count: wsCount },
-					suggestedOp: "trim_and_case",
-				});
-			}
-
-			const sampleRes = await rt.conn.query(
-				`SELECT DISTINCT ${cid} AS v FROM ${tableName} WHERE ${cid} IS NOT NULL AND TRIM(${cid}) <> '' LIMIT 5;`,
-			);
-			const sampleValues = sampleRes
-				.toArray()
-				.map((r) => String(r.toJSON().v ?? "").slice(0, 100));
-
-			if (
-				(policy.columnRoles[col.columnId] ?? col.inferredRole) === "id" &&
-				leadingZeroCount > 0
-			)
-				diagnostics.push({
-					...profileDecision(
-						"TXT05",
-						`column:${col.columnId}`,
-						"identifier_leading_zero",
-						leadingZeroCount,
+		for (let bStart = 0; bStart < columns.length; bStart += 8) {
+			const batchCols = columns.slice(bStart, bStart + 8);
+			const colMeta = batchCols.map((col) => {
+				const cid = quoteIdent(col.columnId);
+				const p = `${col.columnId}__`;
+				const target =
+					policy.columnTargetTypes[col.columnId] ??
+					(col.inferredType === "integer" || col.inferredType === "decimal"
+						? col.inferredType
+						: undefined);
+				const missing = this.missingSql(col.columnId, policy);
+				const numeric = target === "integer" || target === "decimal";
+				const { rules, date } = columnRules(col, cid, policy);
+				const leadingZero = `regexp_matches(COALESCE(${cid}, ''), '^0[0-9]+$')`;
+				const finite = `try_cast(${cid} AS DOUBLE)`;
+				const isNumType =
+					col.inferredType === "integer" || col.inferredType === "decimal";
+				const exprs: string[] = [
+					`COUNT(*) FILTER (WHERE ${missing})::BIGINT AS "${p}missing_cnt"`,
+					`min(_rid, 500) FILTER (WHERE ${missing}) AS "${p}missing_rids"`,
+					`COUNT(DISTINCT ${cid}) FILTER (WHERE NOT ${missing})::BIGINT AS "${p}distinct_cnt"`,
+					`COUNT(*) FILTER (WHERE ${leadingZero})::BIGINT AS "${p}lz_cnt"`,
+					`min(_rid, 500) FILTER (WHERE ${leadingZero}) AS "${p}lz_rids"`,
+					`COUNT(*) FILTER (WHERE ${cid} IS NOT NULL AND ${cid} <> TRIM(${cid}))::BIGINT AS "${p}ws_cnt"`,
+					`min(_rid, 500) FILTER (WHERE ${cid} IS NOT NULL AND ${cid} <> TRIM(${cid})) AS "${p}ws_rids"`,
+					`MIN(${cid}) AS "${p}min_v"`,
+					`MAX(${cid}) AS "${p}max_v"`,
+					`${
+						numeric
+							? `COUNT(*) FILTER (WHERE NOT ${missing} AND NOT coalesce(isfinite(try_cast(${cid} AS DOUBLE)), false))`
+							: "0"
+					} AS "${p}bad_cnt"`,
+					...rules.map(
+						(rule) =>
+							`count(*) FILTER (WHERE NOT ${missing} AND (${rule.predicate})) AS "${p}${rule.family}",
+							 min(_rid, 500) FILTER (WHERE NOT ${missing} AND (${rule.predicate})) AS "${p}${rule.family}_rids"`,
 					),
-					...(await sourceRows(
-						rt,
-						`SELECT _rid FROM ${tableName} WHERE ${leadingZero}`,
-					)),
-					columnId: col.columnId,
-				});
-			if (
-				!policy.columnRoles[col.columnId] &&
-				/^(?:field|value|column|cột)(?:[ _-]*\d+)?$/i.test(col.sourceLabel)
-			)
-				diagnostics.push({
-					...profileDecision(
-						"SCH02",
-						`column:${col.columnId}`,
-						"generic_column_label",
-						1,
-					),
-					columnId: col.columnId,
-				});
-			columnProfiles.push({
-				columnId: col.columnId,
-				sourceLabel: col.sourceLabel,
-				displayLabel: col.displayLabel,
-				inferredType: col.inferredType,
-				inferredRole: col.inferredRole,
-				totalRows,
-				missingCount,
-				distinctCount,
-				invalidCount,
-				leadingZeroCount,
-				minValue:
-					stats.min_v != null ? String(stats.min_v).slice(0, 100) : null,
-				maxValue:
-					stats.max_v != null ? String(stats.max_v).slice(0, 100) : null,
-				sampleValues,
+					...(isNumType
+						? [
+								`count(*) FILTER (WHERE isfinite(${finite})) AS "${p}finite_n"`,
+								`min(${finite}) FILTER (WHERE isfinite(${finite})) AS "${p}lo"`,
+								`max(${finite}) FILTER (WHERE isfinite(${finite})) AS "${p}hi"`,
+								`quantile_cont(${finite}, 0.25) FILTER (WHERE isfinite(${finite})) AS "${p}q1"`,
+								`quantile_cont(${finite}, 0.75) FILTER (WHERE isfinite(${finite})) AS "${p}q3"`,
+							]
+						: []),
+				];
+				return {
+					col,
+					cid,
+					p,
+					numeric,
+					rules,
+					date,
+					finite,
+					exprs,
+				};
 			});
+
+			const batchRes = await rt.conn.query(
+				`SELECT ${colMeta.flatMap((m) => m.exprs).join(", ")} FROM ${tableName};`,
+			);
+			const batchRow = batchRes.toArray()[0]?.toJSON() ?? {};
+
+			for (const meta of colMeta) {
+				const { col, cid, p, numeric, rules, date, finite } = meta;
+				const ruleStats: Record<string, unknown> = {};
+				for (const rule of rules) {
+					ruleStats[rule.family] = batchRow[`${p}${rule.family}`];
+					ruleStats[`${rule.family}_rids`] =
+						batchRow[`${p}${rule.family}_rids`];
+				}
+				diagnostics.push(
+					...collectColumnRules(rules, ruleStats, col.columnId, totalRows),
+				);
+				const n = Number(batchRow[`${p}finite_n`] ?? 0);
+				if (n > 0) {
+					const q1 = Number(batchRow[`${p}q1`]);
+					const q3 = Number(batchRow[`${p}q3`]);
+					const iqr = q3 - q1;
+					const base = {
+						ruleVersion: 1,
+						columnId: col.columnId,
+						scope: `column:${col.columnId}`,
+					};
+					if (n < 20 || iqr === 0) {
+						diagnostics.push({
+							...base,
+							id: `col-num10-${col.columnId}`,
+							family: "NUM10",
+							reason:
+								n < 20 ? "sample_too_small_for_tukey" : "iqr_zero_degenerate",
+							status: "NOT_APPLICABLE",
+							severity: "info",
+							messageKey: "diag.num10.insufficient",
+							count: n,
+							denominator: totalRows,
+							safeArgs: { columnId: col.columnId, n },
+						});
+					} else {
+						const lower = q1 - 1.5 * iqr;
+						const upper = q3 + 1.5 * iqr;
+						if (
+							Number(batchRow[`${p}lo`]) < lower ||
+							Number(batchRow[`${p}hi`]) > upper
+						) {
+							const q =
+								await rt.conn.query(`SELECT count(*) AS n, min(_rid, 500) AS rids FROM ${tableName}
+								WHERE isfinite(${finite}) AND (${finite} < cast('${lower}' AS DOUBLE) OR ${finite} > cast('${upper}' AS DOUBLE))`);
+							const v = q.toArray()[0]?.toJSON();
+							if (v && Number(v.n) > 0) {
+								const outRids = toRidList(v.rids);
+								diagnostics.push({
+									...base,
+									id: `col-num09-${col.columnId}`,
+									family: "NUM09",
+									reason: "tukey_iqr_outliers_detected",
+									status: "NEEDS_DECISION",
+									severity: "warning",
+									messageKey: "diag.num09.outliers",
+									count: Number(v.n),
+									affectedRids: outRids,
+									rid: outRids[0],
+									denominator: n,
+									safeArgs: {
+										columnId: col.columnId,
+										count: Number(v.n),
+										upper,
+									},
+									suggestedOp: "filter_rows",
+								});
+							}
+						}
+					}
+				}
+				if (date) {
+					const result =
+						await rt.conn.send(`SELECT _rid, trim(${cid}) AS v FROM ${tableName}
+						WHERE regexp_full_match(trim(${cid}), '[0-9]{4}-[0-9]{2}-[0-9]{2}([T ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]+)?)?(Z|[+-][0-9]{2}:?[0-9]{2})?)?|[0-9]{1,2}[./-][0-9]{1,2}[./-][0-9]{4}') ORDER BY _rid`);
+					const counts = {
+						dmy_only: 0,
+						mdy_only: 0,
+						ambiguous: 0,
+						invalid_calendar: 0,
+					};
+					const rows: Record<keyof typeof counts, number[]> = {
+						dmy_only: [],
+						mdy_only: [],
+						ambiguous: [],
+						invalid_calendar: [],
+					};
+					for await (const batch of result) {
+						for (const row of batch) {
+							const kind = classifyDateString(String(row.v));
+							if (kind === "unsupported" || kind === "iso_valid") continue;
+							counts[kind]++;
+							if (rows[kind].length < 500) rows[kind].push(Number(row._rid));
+						}
+					}
+					const mixed = counts.dmy_only > 0 && counts.mdy_only > 0;
+					const dateRules = [
+						{
+							family: "DAT04",
+							count: mixed ? counts.dmy_only + counts.mdy_only : 0,
+							affectedRids: [...rows.dmy_only, ...rows.mdy_only]
+								.sort((a, b) => a - b)
+								.slice(0, 500),
+							reason: "mixed_dmy_and_mdy_conventions",
+							status: "NEEDS_DECISION",
+							severity: "error",
+							messageKey: "diag.dat04.mixed",
+						},
+						{
+							family: "DAT03",
+							count: mixed ? 0 : counts.ambiguous,
+							affectedRids: rows.ambiguous,
+							reason: "ambiguous_dmy_mdy",
+							status: "NEEDS_DECISION",
+							severity: "warning",
+							messageKey: "diag.dat03.ambiguous",
+						},
+						{
+							family: "DAT02",
+							count: counts.invalid_calendar,
+							affectedRids: rows.invalid_calendar,
+							reason: "invalid_calendar_date",
+							status: "VIOLATION",
+							severity: "error",
+							messageKey: "diag.dat02.invalid_calendar",
+						},
+					] as const;
+					for (const rule of dateRules)
+						if (rule.count > 0)
+							diagnostics.push({
+								...rule,
+								rid: rule.affectedRids[0],
+								id: `col-${rule.family}-${col.columnId}`,
+								ruleVersion: 1,
+								scope: `column:${col.columnId}`,
+								columnId: col.columnId,
+								denominator: totalRows,
+								safeArgs: { columnId: col.columnId, count: rule.count },
+							});
+				}
+				const missingCount = Number(batchRow[`${p}missing_cnt`] ?? 0);
+				const distinctCount = Number(batchRow[`${p}distinct_cnt`] ?? 0);
+				const leadingZeroCount = Number(batchRow[`${p}lz_cnt`] ?? 0);
+				const wsCount = Number(batchRow[`${p}ws_cnt`] ?? 0);
+				totalNonMissing += totalRows - missingCount;
+
+				let invalidCount = 0;
+
+				if (
+					policy.columnTargetTypes[col.columnId] ||
+					(numeric && !Object.keys(policy.columnTargetTypes).length)
+				) {
+					invalidCount = Number(
+						ruleStats.SCH06 ?? batchRow[`${p}bad_cnt`] ?? 0,
+					);
+					const nonMissing = totalRows - missingCount;
+					totalValidityChecked += nonMissing;
+					totalValidityPassed += Math.max(0, nonMissing - invalidCount);
+				}
+
+				if (missingCount > 0) {
+					const required = policy.requiredColumns.includes(col.columnId);
+					const missingRids = toRidList(batchRow[`${p}missing_rids`]);
+					diagnostics.push({
+						id: `col-sch03-${col.columnId}`,
+						family: required ? "SCH05" : "SCH03",
+						reason: required
+							? "required_column_missing"
+							: "missing_or_blank_values",
+						ruleVersion: 1,
+						status: "VIOLATION",
+						severity: required ? "error" : "info",
+						scope: `column:${col.columnId}`,
+						columnId: col.columnId,
+						count: missingCount,
+						rid: missingRids[0],
+						affectedRids: missingRids,
+						denominator: totalRows,
+						messageKey: required ? "diag.sch05.required" : "diag.sch03.missing",
+						safeArgs: { columnId: col.columnId, count: missingCount },
+						suggestedOp: "handle_missing",
+					});
+				}
+				if (wsCount > 0) {
+					const wsRids = toRidList(batchRow[`${p}ws_rids`]);
+					diagnostics.push({
+						id: `col-txt01-${col.columnId}`,
+						family: "TXT01",
+						reason: "extra_whitespace",
+						ruleVersion: 1,
+						status: "VIOLATION",
+						severity: "warning",
+						scope: `column:${col.columnId}`,
+						columnId: col.columnId,
+						count: wsCount,
+						rid: wsRids[0],
+						affectedRids: wsRids,
+						denominator: totalRows,
+						messageKey: "diag.txt01.whitespace",
+						safeArgs: { columnId: col.columnId, count: wsCount },
+						suggestedOp: "trim_and_case",
+					});
+				}
+
+				const sampleRes = await rt.conn.query(
+					`SELECT DISTINCT ${cid} AS v FROM ${tableName} WHERE ${cid} IS NOT NULL AND TRIM(${cid}) <> '' LIMIT 5;`,
+				);
+				const sampleValues = sampleRes
+					.toArray()
+					.map((r) => String(r.toJSON().v ?? "").slice(0, 100));
+
+				if (
+					(policy.columnRoles[col.columnId] ?? col.inferredRole) === "id" &&
+					leadingZeroCount > 0
+				) {
+					const lzRids = toRidList(batchRow[`${p}lz_rids`]);
+					diagnostics.push({
+						...profileDecision(
+							"TXT05",
+							`column:${col.columnId}`,
+							"identifier_leading_zero",
+							leadingZeroCount,
+						),
+						rid: lzRids[0],
+						affectedRids: lzRids,
+						columnId: col.columnId,
+					});
+				}
+				if (
+					!policy.columnRoles[col.columnId] &&
+					/^(?:field|value|column|cột)(?:[ _-]*\d+)?$/i.test(col.sourceLabel)
+				)
+					diagnostics.push({
+						...profileDecision(
+							"SCH02",
+							`column:${col.columnId}`,
+							"generic_column_label",
+							1,
+						),
+						columnId: col.columnId,
+					});
+				const minRaw = batchRow[`${p}min_v`];
+				const maxRaw = batchRow[`${p}max_v`];
+				columnProfiles.push({
+					columnId: col.columnId,
+					sourceLabel: col.sourceLabel,
+					displayLabel: col.displayLabel,
+					inferredType: col.inferredType,
+					inferredRole: col.inferredRole,
+					totalRows,
+					missingCount,
+					distinctCount,
+					invalidCount,
+					leadingZeroCount,
+					minValue: minRaw != null ? String(minRaw).slice(0, 100) : null,
+					maxValue: maxRaw != null ? String(maxRaw).slice(0, 100) : null,
+					sampleValues,
+				});
+			}
 		}
 
 		// Whole-row distinct count via DuckDB vectorized hash aggregation
@@ -982,7 +1132,10 @@ export class DuckDbColumnarSession {
 		const cid = quoteIdent(columnId);
 		const res = await rt.conn.query(`
       WITH nums AS (
-        SELECT TRY_CAST(${cid} AS DOUBLE) AS v FROM raw_table
+        SELECT TRY_CAST(${cid} AS DOUBLE) AS raw_v FROM raw_table
+      ),
+      finite AS (
+        SELECT CASE WHEN isfinite(raw_v) THEN raw_v ELSE NULL END AS v FROM nums
       )
       SELECT
         COUNT(v)::BIGINT AS n,
@@ -994,7 +1147,7 @@ export class DuckDbColumnarSession {
         QUANTILE_CONT(v, 0.75) AS q3,
         QUANTILE_CONT(v, 0.95) AS p95,
         QUANTILE_CONT(v, 0.99) AS p99
-      FROM nums;
+      FROM finite;
     `);
 		const row = res.toArray()[0]?.toJSON() ?? {};
 		const n = Number(row.n ?? 0);
@@ -1009,16 +1162,37 @@ export class DuckDbColumnarSession {
 		const max = row.max_v != null ? Number(row.max_v) : null;
 		const p99Available = n >= 20;
 		const tukeyAvailable = n >= 20 && iqr !== null && iqr > 0;
+		const distributionShape =
+			n > 0 &&
+			min !== null &&
+			max !== null &&
+			q1 !== null &&
+			median !== null &&
+			q3 !== null
+				? classifyDistributionShape(n, min, max, q1, median, q3)
+				: "unknown";
 
-		// Sample up to 20,000 sorted values for instant UI slider preview
-		const sampleRes = await rt.conn.query(`
-      SELECT TRY_CAST(${cid} AS DOUBLE) AS v
-      FROM raw_table
-      WHERE TRY_CAST(${cid} AS DOUBLE) IS NOT NULL
-      ORDER BY v
-      LIMIT 20000;
-    `);
-		const sortedFinite = sampleRes.toArray().map((r) => Number(r.toJSON().v));
+		// Uniformly sample up to ~20,000 sorted finite values across the full range (including min/max tails)
+		let sortedFinite: number[] = [];
+		if (n > 0) {
+			const stride = n > 20_000 ? Math.max(1, Math.floor(n / 20_000)) : 1;
+			const sampleSql =
+				stride === 1
+					? `SELECT TRY_CAST(${cid} AS DOUBLE) AS v
+             FROM raw_table
+             WHERE isfinite(TRY_CAST(${cid} AS DOUBLE))
+             ORDER BY v;`
+					: `SELECT v FROM (
+               SELECT TRY_CAST(${cid} AS DOUBLE) AS v,
+                      row_number() OVER (ORDER BY TRY_CAST(${cid} AS DOUBLE)) AS rn
+               FROM raw_table
+               WHERE isfinite(TRY_CAST(${cid} AS DOUBLE))
+             )
+             WHERE rn = 1 OR rn = ${n} OR ((rn - 1) % ${stride}) = 0
+             ORDER BY v;`;
+			const sampleRes = await rt.conn.query(sampleSql);
+			sortedFinite = sampleRes.toArray().map((r) => Number(r.toJSON().v));
+		}
 
 		return {
 			summary: {
@@ -1039,7 +1213,7 @@ export class DuckDbColumnarSession {
 				tukeyAvailable,
 				p99Available,
 				reasonCode: tukeyAvailable || p99Available ? "OK" : "NUM10",
-				distributionShape: "unknown",
+				distributionShape,
 			},
 			sortedFinite,
 			unknownCount,
@@ -1271,6 +1445,7 @@ export class DuckDbColumnarSession {
 		checkCancelled: () => void = () => {},
 		verifyStep?: StepReadback,
 	): Promise<{
+		pinnedCacheHit: boolean;
 		report: PreviewReport;
 		verifiedRowCount: number;
 		stepEffects: StepEffectSummary[];
@@ -1288,16 +1463,40 @@ export class DuckDbColumnarSession {
 		const desc = this.descriptor;
 		if (!desc) throw new Error("NO_COLUMNAR_TABLE");
 
-		await rt.conn.query(
-			"CREATE OR REPLACE TABLE working_table AS SELECT * FROM raw_table;",
-		);
-
 		const activeSteps = plan.steps.filter((s) => s.enabled !== false);
-		const checkpointPlan =
-			activeSteps.length > 1 &&
-			activeSteps
-				.slice(0, -1)
-				.every((step) => canReuseVerifiedInput(step, desc.columns));
+		const policyDigest = canonicalDigestHex(canonicalJsonStringify(policy));
+		const simCols = desc.columns.map((c) => ({ ...c }));
+		let checkpointPlan = activeSteps.length > 1;
+		for (let i = 0; i < activeSteps.length - 1; i++) {
+			const s = activeSteps[i]!;
+			if (!canReuseVerifiedInput(s, simCols)) {
+				checkpointPlan = false;
+				break;
+			}
+			if (s.op === "derive_formula_check" && s.mode === "create") {
+				simCols.push({
+					columnId: s.targetColumnId,
+					ordinal: simCols.length,
+					sourceLabel: s.targetLabel ?? s.targetColumnId,
+					displayLabel: s.targetLabel ?? s.targetColumnId,
+					inferredType: "decimal",
+					inferredRole: "metric",
+					hasLeadingZeroEvidence: false,
+					derivedFromStepId: s.id,
+				});
+			} else if (s.op === "extract_code_pattern") {
+				simCols.push({
+					columnId: s.targetColumnId,
+					ordinal: simCols.length,
+					sourceLabel: s.targetLabel ?? s.targetColumnId,
+					displayLabel: s.targetLabel ?? s.targetColumnId,
+					inferredType: "text",
+					inferredRole: "category",
+					hasLeadingZeroEvidence: false,
+					derivedFromStepId: s.id,
+				});
+			}
+		}
 		const prefixes = checkpointPlan
 			? activeSteps.length
 			: Math.max(1, (activeSteps.length * (activeSteps.length + 1)) / 2);
@@ -1316,17 +1515,44 @@ export class DuckDbColumnarSession {
 			});
 		}
 
-		const stepEffects: StepEffectSummary[] = [];
-		const columns = desc.columns.map((c) => ({ ...c }));
-		const aggregateViews: Record<
-			string,
-			{
-				stepId: string;
-				columns: string[];
-				rows: Record<string, string | number | null>[];
-				unit?: string;
+		let stepEffects: StepEffectSummary[] = [];
+		let columns = desc.columns.map((c) => ({ ...c }));
+		let aggregateViews: PrefixCacheEntry["aggregateViews"] = {};
+		let startStepIdx = 0;
+		let pinnedCacheHit = false;
+
+		if (!verifyStep && activeSteps.length > 0) {
+			for (let k = activeSteps.length; k >= 1; k--) {
+				const prefixDigest = canonicalDigestHex(
+					canonicalJsonStringify({
+						schemaVersion: 1,
+						steps: activeSteps.slice(0, k),
+					}),
+				);
+				const cacheKey = `${desc.workspaceKey.epoch}:${desc.workspaceKey.revision}:${policyDigest}:${draftSeq}:${prefixDigest}`;
+				const hit = this.prefixCache.get(cacheKey);
+				if (hit) {
+					await rt.conn.query(
+						`CREATE OR REPLACE TABLE working_table AS SELECT * FROM ${quoteIdent(hit.tableName)};`,
+					);
+					columns = hit.columns.map((c) => ({ ...c }));
+					stepEffects = hit.stepEffects.map((e) => ({
+						...e,
+						warnings: [...e.warnings],
+					}));
+					aggregateViews = { ...hit.aggregateViews };
+					startStepIdx = k;
+					pinnedCacheHit = true;
+					break;
+				}
 			}
-		> = {};
+		}
+
+		if (startStepIdx === 0) {
+			await rt.conn.query(
+				"CREATE OR REPLACE TABLE working_table AS SELECT * FROM raw_table;",
+			);
+		}
 
 		const ensureDerivedCol = async (
 			colId: string,
@@ -1349,7 +1575,8 @@ export class DuckDbColumnarSession {
 			}
 		};
 
-		for (const step of activeSteps) {
+		for (let stepIdx = startStepIdx; stepIdx < activeSteps.length; stepIdx++) {
+			const step = activeSteps[stepIdx]!;
 			checkCancelled();
 			const beforeCntRes = await rt.conn.query(
 				"SELECT COUNT(*)::BIGINT AS c FROM working_table;",
@@ -1427,6 +1654,119 @@ export class DuckDbColumnarSession {
 					);
 				}
 				writtenColumns = [step.columnId];
+			} else if (
+				step.op === "normalize_date" &&
+				(step.inputFormat === "ISO" ||
+					step.inputFormat === "DMY" ||
+					step.inputFormat === "MDY")
+			) {
+				const column = columns.find((c) => c.columnId === step.columnId);
+				if (!column) throw new Error("unknown_transform_column");
+				const cid = quoteIdent(step.columnId);
+				const missing = this.missingSql(step.columnId, policy);
+				const isNumericCol =
+					column.inferredType === "integer" ||
+					column.inferredType === "decimal";
+				const isoRe =
+					"^([0-9]{4})-([0-9]{2})-([0-9]{2})(?:[T ]([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:\\.[0-9]{1,6})?)?(?:Z|[+-][0-9]{2}:?[0-9]{2})?)?$";
+				const slashRe = "^([0-9]{1,2})[./-]([0-9]{1,2})[./-]([0-9]{4})$";
+				const slashDayExtract =
+					step.inputFormat === "DMY"
+						? `regexp_extract(t, '${slashRe}', 1)`
+						: `regexp_extract(t, '${slashRe}', 2)`;
+				const slashMonthExtract =
+					step.inputFormat === "DMY"
+						? `regexp_extract(t, '${slashRe}', 2)`
+						: `regexp_extract(t, '${slashRe}', 1)`;
+
+				await rt.conn.query(`
+          CREATE OR REPLACE TEMP TABLE norm_date_tmp AS
+          WITH base AS (
+            SELECT _rid, ${cid} AS raw, trim(${cid}) AS t
+            FROM working_table
+            WHERE NOT ${missing}
+          ),
+          parts AS (
+            SELECT
+              _rid,
+              raw,
+              ${isNumericCol ? "false" : `regexp_full_match(t, '${isoRe}')`} AS is_iso,
+              ${!isNumericCol && step.inputFormat !== "ISO" ? `regexp_full_match(t, '${slashRe}')` : "false"} AS is_slash,
+              regexp_extract(t, '${isoRe}', 1) AS iy,
+              regexp_extract(t, '${isoRe}', 2) AS im,
+              regexp_extract(t, '${isoRe}', 3) AS id,
+              regexp_extract(t, '${isoRe}', 4) AS ih,
+              regexp_extract(t, '${isoRe}', 5) AS imi,
+              regexp_extract(t, '${isoRe}', 6) AS iss,
+              ${step.inputFormat !== "ISO" ? slashDayExtract : "''"} AS sd,
+              ${step.inputFormat !== "ISO" ? slashMonthExtract : "''"} AS sm,
+              ${step.inputFormat !== "ISO" ? `regexp_extract(t, '${slashRe}', 3)` : "''"} AS sy
+            FROM base
+          ),
+          checked AS (
+            SELECT
+              _rid,
+              raw,
+              CASE
+                WHEN is_iso THEN
+                  CASE
+                    WHEN (ih = '' OR (try_cast(ih AS INTEGER) BETWEEN 0 AND 23 AND try_cast(imi AS INTEGER) BETWEEN 0 AND 59 AND (iss = '' OR try_cast(iss AS INTEGER) BETWEEN 0 AND 59)))
+                     AND try_cast(iy || '-' || im || '-' || id AS DATE) IS NOT NULL
+                    THEN iy || '-' || im || '-' || id
+                    ELSE NULL
+                  END
+                WHEN is_slash THEN
+                  CASE
+                    WHEN try_cast(sm AS INTEGER) BETWEEN 1 AND 12
+                     AND try_cast(sd AS INTEGER) BETWEEN 1 AND 31
+                     AND try_cast(printf('%04d-%02d-%02d', try_cast(sy AS INTEGER), try_cast(sm AS INTEGER), try_cast(sd AS INTEGER)) AS DATE) IS NOT NULL
+                    THEN printf('%04d-%02d-%02d', try_cast(sy AS INTEGER), try_cast(sm AS INTEGER), try_cast(sd AS INTEGER))
+                    ELSE NULL
+                  END
+                ELSE NULL
+              END AS parsed_iso,
+              CASE WHEN is_iso OR is_slash THEN 'DAT02' ELSE 'DAT01' END AS candidate_err
+            FROM parts
+          )
+          SELECT _rid, raw, parsed_iso, CASE WHEN parsed_iso IS NULL THEN candidate_err ELSE NULL END AS err_family
+          FROM checked;
+        `);
+				const modRes = await rt.conn.query(
+					"SELECT COUNT(*) FILTER (WHERE parsed_iso IS NOT NULL AND raw <> parsed_iso)::BIGINT AS mod_cnt FROM norm_date_tmp;",
+				);
+				modifiedCellCount = Number(modRes.toArray()[0]?.toJSON().mod_cnt ?? 0);
+				if (modifiedCellCount > 0) {
+					await rt.conn.query(
+						`UPDATE working_table SET ${cid} = n.parsed_iso FROM norm_date_tmp n WHERE working_table._rid = n._rid AND n.parsed_iso IS NOT NULL AND n.raw <> n.parsed_iso;`,
+					);
+				}
+				const errRes = await rt.conn.query(
+					"SELECT err_family, COUNT(*)::BIGINT AS cnt, min(_rid, 500) AS rids FROM norm_date_tmp WHERE err_family IS NOT NULL GROUP BY err_family ORDER BY err_family;",
+				);
+				for (const errRow of errRes.toArray()) {
+					const obj = errRow.toJSON() as Record<string, unknown>;
+					const family = String(obj.err_family) as "DAT01" | "DAT02";
+					const count = Number(obj.cnt ?? 0);
+					const affectedRids = toRidList(obj.rids);
+					flaggedCellCount += count;
+					warnings.push({
+						id: `step-${step.id}-${family}`,
+						family,
+						reason: "invalid_date_kept",
+						ruleVersion: 1,
+						status: "VIOLATION",
+						severity: "warning",
+						scope: `column:${step.columnId}`,
+						columnId: step.columnId,
+						count,
+						rid: affectedRids[0],
+						affectedRids,
+						messageKey: `diag.${family.toLowerCase()}.invalid_date`,
+						safeArgs: { columnId: step.columnId, rid: affectedRids[0] ?? 0 },
+					});
+				}
+				await rt.conn.query("DROP TABLE IF EXISTS norm_date_tmp;");
+				writtenColumns = [step.columnId];
 			} else if (step.op === "normalize_date" || step.op === "parse_currency") {
 				const column = columns.find((c) => c.columnId === step.columnId);
 				if (!column) throw new Error("unknown_transform_column");
@@ -1439,7 +1779,7 @@ export class DuckDbColumnarSession {
 				while (true) {
 					checkCancelled();
 					const batch = await rt.conn.query(
-						`SELECT _rid, ${cid} AS raw FROM working_table WHERE _rid > ${cursor} AND NOT ${this.missingSql(step.columnId, policy)} ORDER BY _rid LIMIT 4096`,
+						`SELECT _rid, ${cid} AS raw FROM working_table WHERE _rid > ${cursor} AND NOT ${this.missingSql(step.columnId, policy)} ORDER BY _rid LIMIT 32768`,
 					);
 					if (!batch.numRows) break;
 					const ids: number[] = [],
@@ -1664,11 +2004,19 @@ export class DuckDbColumnarSession {
 						column.derivedFromStepId = step.id;
 						column.inferredRole = "metric";
 					}
+					const colTypeById = new Map(
+						columns.map((c) => [c.columnId, c.inferredType]),
+					);
+					const neededCols = new Set<string>();
+					collectFormulaCols(step.expression, neededCols);
+					const projCols = ["_rid", ...[...neededCols].map(quoteIdent)].join(
+						", ",
+					);
 					let afterRid = 0;
 					while (true) {
 						checkCancelled();
 						const batch = await rt.conn.query(
-							`SELECT * FROM working_table WHERE _rid > ${afterRid} ORDER BY _rid LIMIT 4096;`,
+							`SELECT ${projCols} FROM working_table WHERE _rid > ${afterRid} ORDER BY _rid LIMIT 32768;`,
 						);
 						if (batch.numRows === 0) break;
 						const ids: number[] = [];
@@ -1678,9 +2026,7 @@ export class DuckDbColumnarSession {
 								step.expression,
 								(id) => {
 									const raw = row[id];
-									const type = columns.find(
-										(c) => c.columnId === id,
-									)?.inferredType;
+									const type = colTypeById.get(id);
 									return typeof raw === "string" &&
 										(type === "integer" || type === "decimal")
 										? raw
@@ -1804,7 +2150,7 @@ export class DuckDbColumnarSession {
 					while (true) {
 						checkCancelled();
 						const batch = await rt.conn.query(
-							`SELECT _rid, ${cid} AS raw FROM working_table WHERE _rid > ${cursor} ORDER BY _rid LIMIT 4096`,
+							`SELECT _rid, ${cid} AS raw FROM working_table WHERE _rid > ${cursor} ORDER BY _rid LIMIT 32768`,
 						);
 						if (!batch.numRows) break;
 						const patchIds: number[] = [];
@@ -2099,9 +2445,46 @@ export class DuckDbColumnarSession {
 		const planDigest = canonicalDigestHex(
 			canonicalJsonStringify({ schemaVersion: 1, steps: activeSteps }),
 		);
-		const policyDigest = canonicalDigestHex(canonicalJsonStringify(policy));
+
+		if (
+			!verifyStep &&
+			activeSteps.length > 0 &&
+			startStepIdx < activeSteps.length
+		) {
+			const cacheKey = `${desc.workspaceKey.epoch}:${desc.workspaceKey.revision}:${policyDigest}:${draftSeq}:${planDigest}`;
+			if (!this.prefixCache.has(cacheKey)) {
+				if (this.prefixCache.size >= 4) {
+					const oldestKey = this.prefixCache.keys().next().value;
+					if (oldestKey) {
+						const oldest = this.prefixCache.get(oldestKey);
+						this.prefixCache.delete(oldestKey);
+						if (oldest) {
+							await rt.conn
+								.query(`DROP TABLE IF EXISTS ${quoteIdent(oldest.tableName)};`)
+								.catch(() => undefined);
+						}
+					}
+				}
+				this.prefixTableSeq += 1;
+				const cacheTable = `prefix_cache_${this.prefixTableSeq}`;
+				await rt.conn.query(
+					`CREATE OR REPLACE TEMP TABLE ${quoteIdent(cacheTable)} AS SELECT * FROM working_table;`,
+				);
+				this.prefixCache.set(cacheKey, {
+					tableName: cacheTable,
+					columns: columns.map((c) => ({ ...c })),
+					stepEffects: stepEffects.map((e) => ({
+						...e,
+						warnings: [...e.warnings],
+					})),
+					aggregateViews: { ...aggregateViews },
+					outputRowCount,
+				});
+			}
+		}
 
 		return {
+			pinnedCacheHit,
 			verifiedRowCount: outputRowCount,
 			stepEffects,
 			aggregateViews,
@@ -2122,6 +2505,155 @@ export class DuckDbColumnarSession {
 				requiresEmptyConfirm: outputRowCount === 0,
 			},
 		};
+	}
+
+	async buildColumnarNodeBundle(
+		fullPlan: Plan,
+		policy: PolicySnapshot,
+		targetNodeId: string,
+		draftSeq: number,
+		checkCancelled: () => void = () => {},
+	) {
+		const rt = await this.ensureRuntime();
+		const desc = this.descriptor;
+		if (!desc) return null;
+
+		const activeSteps = fullPlan.steps.filter((s) => s.enabled !== false);
+		const isRoot =
+			targetNodeId === "source_raw" || targetNodeId === "profiler_node";
+		const idx = isRoot
+			? -1
+			: targetNodeId === "verifier_sink"
+				? activeSteps.length - 1
+				: activeSteps.findIndex((s) => s.id === targetNodeId);
+
+		const beforeSteps = isRoot
+			? []
+			: idx >= 0
+				? activeSteps.slice(0, idx)
+				: activeSteps;
+		const targetStep = !isRoot && idx >= 0 ? activeSteps[idx] : undefined;
+		const afterSteps = isRoot
+			? []
+			: targetStep
+				? [...beforeSteps, targetStep]
+				: beforeSteps;
+
+		try {
+			const beforeExec = await this.executePlanSql(
+				{ schemaVersion: 1, steps: beforeSteps },
+				policy,
+				draftSeq,
+				checkCancelled,
+			);
+			await rt.conn.query(
+				"CREATE OR REPLACE TEMP TABLE ndv_before AS SELECT * FROM working_table;",
+			);
+			const afterExec = targetStep
+				? await this.executePlanSql(
+						{ schemaVersion: 1, steps: afterSteps },
+						policy,
+						draftSeq,
+						checkCancelled,
+					)
+				: beforeExec;
+
+			const rejectedTotalCount = Math.max(
+				0,
+				beforeExec.report.outputRowCount - afterExec.report.outputRowCount,
+			);
+			let rejectedSampleRows: PreviewRowSample[] = [];
+			if (rejectedTotalCount > 0) {
+				const rejRes = await rt.conn.query(
+					`SELECT b.* FROM ndv_before b ANTI JOIN working_table a USING (_rid) ORDER BY b._rid LIMIT ${BUDGET_LIMITS.maxPreviewRows};`,
+				);
+				const rejObjs = rejRes
+					.toArray()
+					.map((r) => r.toJSON() as Record<string, unknown>);
+				const rejRids = rejObjs
+					.map((o) => Number(o._rid ?? 0))
+					.filter((n) => n > 0);
+				const rawByRid = new Map<number, Record<string, unknown>>();
+				if (rejRids.length > 0) {
+					const rawRes = await rt.conn.query(
+						`SELECT * FROM raw_table WHERE _rid IN (${rejRids.join(", ")});`,
+					);
+					for (const r of rawRes.toArray()) {
+						const obj = r.toJSON() as Record<string, unknown>;
+						rawByRid.set(Number(obj._rid ?? 0), obj);
+					}
+				}
+				const rawColIds = new Set(desc.columns.map((c) => c.columnId));
+				rejectedSampleRows = rejObjs.map((obj) => {
+					const rid = Number(obj._rid ?? 1);
+					const orig = rawByRid.get(rid);
+					const values: Record<string, string> = {};
+					const tags: Record<string, CanonicalCell["tag"]> = {};
+					const diffs: PreviewRowSample["diffs"] = {};
+					for (const c of beforeExec.report.columns) {
+						const v = obj[c.columnId];
+						const afterStr = v == null ? "" : String(v);
+						values[c.columnId] = afterStr;
+						tags[c.columnId] =
+							v == null
+								? "null"
+								: afterStr.trim() === ""
+									? "blank"
+									: c.derivedFromStepId && afterStr === "#CALC!"
+										? "error"
+										: c.inferredType;
+						if (!rawColIds.has(c.columnId)) {
+							diffs[c.columnId] = {
+								before: "",
+								after: afterStr,
+								kind: "created",
+							};
+						} else if (orig) {
+							const origV = orig[c.columnId];
+							const beforeStr = origV == null ? "" : String(origV);
+							if (beforeStr !== afterStr) {
+								diffs[c.columnId] = {
+									before: beforeStr,
+									after: afterStr,
+									kind: "modified",
+								};
+							}
+						}
+					}
+					return {
+						rid,
+						locator: this.csvLocator(rid),
+						values,
+						tags,
+						diffs,
+					};
+				});
+			}
+
+			return {
+				targetNodeId,
+				inputColumns: beforeExec.report.columns,
+				inputRowCount: beforeExec.report.outputRowCount,
+				inputSampleRows: beforeExec.report.sampleRows,
+				outputColumns: afterExec.report.columns,
+				outputRowCount: afterExec.report.outputRowCount,
+				outputSampleRows: afterExec.report.sampleRows,
+				rejectedColumns: beforeExec.report.columns,
+				rejectedTotalCount,
+				rejectedSampleRows,
+				rejectedReason: (rejectedTotalCount === 0
+					? "none"
+					: targetStep?.op === "deduplicate"
+						? "duplicate_removed"
+						: "filtered_out") as "none" | "duplicate_removed" | "filtered_out",
+				stepEffect: afterExec.stepEffects[afterExec.stepEffects.length - 1],
+				pinnedCacheHit: beforeExec.pinnedCacheHit,
+			};
+		} finally {
+			await rt.conn
+				.query("DROP TABLE IF EXISTS ndv_before;")
+				.catch(() => undefined);
+		}
 	}
 
 	private compileFormulaExprSql(expr: FormulaExprAst): string {

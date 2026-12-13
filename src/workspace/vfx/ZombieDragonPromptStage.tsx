@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { loadLocalLottie, loadLocalModelUrl } from "../assets/index.ts";
 import type { Locale, ThemeMode } from "../i18n.ts";
 import { ArcaneIcon } from "./ArcaneIcon.tsx";
+import { detectVfxGpuProfile, type VfxGpuProfile } from "./gpuProfile.ts";
 import { NightSkyBackdrop } from "./NightSkyBackdrop.tsx";
 
 export type DragonActivityState = "idle" | "typing" | "thinking" | "speaking";
@@ -17,23 +18,28 @@ export interface ZombieDragonPromptStageProps {
 
 type RendererKind = "webgl" | "lottie-fallback" | "svg-fallback";
 
-function supportsWebGL(): boolean {
+function probeWebGlGpuProfile(): VfxGpuProfile | null {
 	if (
 		typeof window === "undefined" ||
 		(window as unknown as { __KN_DISABLE_WEBGL__?: boolean })
 			.__KN_DISABLE_WEBGL__
 	) {
-		return false;
+		return null;
 	}
 	try {
 		const probe = document.createElement("canvas");
-		return Boolean(
-			probe.getContext("webgl2") ||
-				probe.getContext("webgl") ||
-				probe.getContext("experimental-webgl"),
-		);
+		const gl = (probe.getContext("webgl2") ||
+			probe.getContext("webgl") ||
+			probe.getContext("experimental-webgl")) as
+			| WebGLRenderingContext
+			| WebGL2RenderingContext
+			| null;
+		if (!gl) return null;
+		const profile = detectVfxGpuProfile(gl);
+		gl.getExtension("WEBGL_lose_context")?.loseContext();
+		return profile.enableWebGl ? profile : null;
 	} catch {
-		return false;
+		return null;
 	}
 }
 
@@ -62,15 +68,20 @@ export function ZombieDragonPromptStage({
 	themeRef.current = theme;
 	reducedRef.current = reducedMotion;
 
+	const initialGpuProfile = useMemo(
+		() => (reducedMotion ? null : probeWebGlGpuProfile()),
+		[reducedMotion],
+	);
 	const [rendererKind, setRendererKind] = useState<RendererKind>(() =>
-		reducedMotion || !supportsWebGL() ? "lottie-fallback" : "webgl",
+		reducedMotion || !initialGpuProfile ? "lottie-fallback" : "webgl",
 	);
 	const [depthLabel, setDepthLabel] = useState<string>(
 		state === "idle" ? "-0.85" : "0.52",
 	);
 
 	useEffect(() => {
-		if (reducedMotion || !supportsWebGL()) {
+		const gpuProfile = initialGpuProfile;
+		if (reducedMotion || !gpuProfile) {
 			setRendererKind((prev) => (prev === "webgl" ? "lottie-fallback" : prev));
 			return;
 		}
@@ -96,11 +107,13 @@ export function ZombieDragonPromptStage({
 
 				const renderer = new THREE.WebGLRenderer({
 					alpha: true,
-					antialias: true,
-					preserveDrawingBuffer: true,
+					antialias: gpuProfile.antialias,
+					preserveDrawingBuffer: false,
 					powerPreference: "high-performance",
 				});
-				renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+				renderer.setPixelRatio(
+					Math.min(window.devicePixelRatio || 1, gpuProfile.maxDpr),
+				);
 				renderer.setSize(width, height);
 				renderer.toneMapping = THREE.ACESFilmicToneMapping;
 				renderer.toneMappingExposure = 1.25;
@@ -448,7 +461,7 @@ export function ZombieDragonPromptStage({
 			disposed = true;
 			if (cleanupThree) cleanupThree();
 		};
-	}, [reducedMotion]);
+	}, [reducedMotion, initialGpuProfile]);
 
 	useEffect(() => {
 		if (rendererKind !== "lottie-fallback" || reducedMotion) {

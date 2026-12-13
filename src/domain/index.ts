@@ -71,6 +71,7 @@ export {
 	type ColumnResolution,
 	findClauseColumnMentions,
 	foldVi,
+	fuzzyTokenSimilarity,
 	normalizeColToken,
 	resolveColumnPhrase,
 	SYNONYM_GROUPS,
@@ -140,6 +141,7 @@ export {
 	type UnmatchedClauseFeedback,
 } from "./local-advisor.ts";
 export {
+	classifyDistributionShape,
 	evaluateInclusiveBounds,
 	evaluateSortedBounds,
 	interpolateQuantile,

@@ -398,6 +398,12 @@ export function inferColumnRoleAndType(
 			inferredType = "decimal";
 		else if (boolCount === nonEmptyCount) inferredType = "boolean";
 		else if (dateLikeCount / nonEmptyCount >= 0.6) inferredType = "date";
+		else if (
+			nonEmptyCount >= 20 &&
+			(integerCount + decimalCount) / nonEmptyCount >= 0.9
+		) {
+			inferredType = decimalCount > 0 ? "decimal" : "integer";
+		}
 	}
 
 	let inferredRole: ColumnRole = "text";
@@ -893,9 +899,28 @@ export function importCsvBytes(
 			});
 		}
 
-		const sampleCells = rows
-			.slice(0, 200)
-			.map((r) => r.cells[columnId] ?? { tag: "missing" as const });
+		const sampleCells: CanonicalCell[] = [];
+		if (rows.length <= 1000) {
+			for (const r of rows) {
+				sampleCells.push(r.cells[columnId] ?? { tag: "missing" as const });
+			}
+		} else {
+			for (let rIdx = 0; rIdx < 200; rIdx++) {
+				sampleCells.push(
+					rows[rIdx]?.cells[columnId] ?? { tag: "missing" as const },
+				);
+			}
+			const stride = Math.max(1, Math.floor((rows.length - 200) / 800));
+			for (
+				let rIdx = 200;
+				rIdx < rows.length && sampleCells.length < 1000;
+				rIdx += stride
+			) {
+				sampleCells.push(
+					rows[rIdx]?.cells[columnId] ?? { tag: "missing" as const },
+				);
+			}
+		}
 		const inferred = inferColumnRoleAndType(sourceLabel, sampleCells);
 
 		let hasLeadingZeroEvidence = inferred.hasLeadingZeroEvidence;

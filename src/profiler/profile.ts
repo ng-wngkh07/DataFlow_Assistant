@@ -91,14 +91,23 @@ export function classifyDateString(
 	| "invalid_calendar"
 	| "unsupported" {
 	const s = raw.trim();
-	const isoMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+	const isoMatch =
+		/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/.exec(
+			s,
+		);
 	if (isoMatch) {
 		const y = Number(isoMatch[1]);
 		const m = Number(isoMatch[2]);
 		const d = Number(isoMatch[3]);
+		if (isoMatch[4] !== undefined) {
+			const hh = Number(isoMatch[4]);
+			const mm = Number(isoMatch[5]);
+			const ss = isoMatch[6] !== undefined ? Number(isoMatch[6]) : 0;
+			if (hh > 23 || mm > 59 || ss > 59) return "invalid_calendar";
+		}
 		return isValidCalendarDate(y, m, d) ? "iso_valid" : "invalid_calendar";
 	}
-	const slashMatch = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/.exec(s);
+	const slashMatch = /^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/.exec(s);
 	if (slashMatch) {
 		const a = Number(slashMatch[1]);
 		const b = Number(slashMatch[2]);
