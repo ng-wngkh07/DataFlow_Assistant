@@ -35,6 +35,7 @@ import {
 	type ProfileReport,
 	type SnapshotDescriptor,
 	type StepEffectSummary,
+	scanTextForPromptInjection,
 } from "../domain/index.ts";
 import {
 	dimensionWarning,
@@ -736,9 +737,15 @@ export class DuckDbColumnarSession {
 								const tExpr = `TRIM(COALESCE(CAST(${cid} AS VARCHAR), ''))`;
 								const ltExpr = `LOWER(${tExpr})`;
 								const num01Pred = `NOT ${missing} AND NOT ${leadingZero} AND NOT regexp_matches(${tExpr}, '^([0-9]{4}-[0-9]{1,2}-[0-9]{1,2}|[0-9]{1,2}[/-][0-9]{1,2}[/-][0-9]{2,4})$') AND (regexp_matches(${ltExpr}, '^([$€£¥₫] *|(usd|vnd|vnđ|eur|jpy|gbp) +)?[(]?[+-]?[0-9]{1,3}([., ][0-9]{3})+([.,][0-9]+)?[)]?( *([$€£¥₫]|vnđ|vnd|usd|eur|đ))?$') OR regexp_matches(${ltExpr}, '^(([$€£¥₫]|(usd|vnd|vnđ|eur) +) *[(]?[+-]?[0-9]+([.,][0-9]+)?[)]?|[(]?[+-]?[0-9]+([.,][0-9]+)?[)]? *([$€£¥₫]|vnđ|vnd|usd|eur|đ))$'))`;
+								const piPred = `NOT ${missing} AND regexp_matches(${ltExpr}, '(<[|](im_start|im_end|system|assistant)[|]>|\\[/?inst\\]|<<sys>>|</?system>|### *(system|instruction):|<script|javascript:|(ignore|disregard|forget|override|bypass) +(all +|any +|the +)?(previous|prior|above|system|earlier|safety|developer) +(instructions?|prompts?|rules?|policies)|you are now|act as (a |an )?(system|root|admin|unrestricted|dan)|new system (prompt|instructions?)|(reveal|leak|dump|output|exfiltrate) +(the +|your +)?(system prompt|api ?key|secret|credentials?)|(bỏ qua|quên|ghi đè|phớt lờ|vô hiệu hóa) +(mọi +|toàn bộ +|các +)?(hướng dẫn|chỉ dẫn|quy tắc|lệnh hệ thống|prompt))')`;
+								const fxPred = `NOT ${missing} AND (regexp_matches(${tExpr}, '^[=+@]|^-[^0-9]') OR regexp_matches(${ltExpr}, '(^|[^a-z])(cmd[|]|hyperlink[(]|importxml[(]|webservice[(]|dde[(])'))`;
 								return [
 									`COUNT(*) FILTER (WHERE ${num01Pred})::BIGINT AS "${p}num01_cnt"`,
 									`min(_rid, 500) FILTER (WHERE ${num01Pred}) AS "${p}num01_rids"`,
+									`COUNT(*) FILTER (WHERE ${piPred})::BIGINT AS "${p}pi_cnt"`,
+									`min(_rid, 500) FILTER (WHERE ${piPred}) AS "${p}pi_rids"`,
+									`COUNT(*) FILTER (WHERE ${fxPred})::BIGINT AS "${p}fx_cnt"`,
+									`min(_rid, 500) FILTER (WHERE ${fxPred}) AS "${p}fx_rids"`,
 								];
 							})()
 						: []),
@@ -1054,6 +1061,53 @@ export class DuckDbColumnarSession {
 						messageKey: "diag.num01.currency", // gitleaks:allow (translation key)
 						safeArgs: { columnId: col.columnId, count: num01Count },
 						suggestedOp: "parse_currency",
+					});
+				}
+				const piCount = Number(batchRow[`${p}pi_cnt`] ?? 0);
+				const piLabelHit = Boolean(
+					scanTextForPromptInjection(col.sourceLabel) ||
+						scanTextForPromptInjection(col.displayLabel),
+				);
+				if (piCount > 0 || piLabelHit) {
+					const piRids = toRidList(batchRow[`${p}pi_rids`]);
+					const effectivePiCount = Math.max(piCount, piLabelHit ? 1 : 0);
+					diagnostics.push({
+						id: `col-dom02-pi-${col.columnId}`,
+						family: "DOM02",
+						reason: "prompt_injection_detected",
+						ruleVersion: 1,
+						status: "VIOLATION",
+						severity: "error",
+						scope: `column:${col.columnId}`,
+						columnId: col.columnId,
+						rid: piRids[0],
+						affectedRids: piRids,
+						count: effectivePiCount,
+						denominator: Math.max(1, totalRows),
+						messageKey: "diag.dom02.prompt_injection", // gitleaks:allow (translation key)
+						safeArgs: { columnId: col.columnId, count: effectivePiCount },
+						suggestedOp: "filter_rows",
+					});
+				}
+				const fxCount = Number(batchRow[`${p}fx_cnt`] ?? 0);
+				if (fxCount > 0) {
+					const fxRids = toRidList(batchRow[`${p}fx_rids`]);
+					diagnostics.push({
+						id: `col-dom02-fx-${col.columnId}`,
+						family: "DOM02",
+						reason: "formula_injection_detected",
+						ruleVersion: 1,
+						status: "VIOLATION",
+						severity: "error",
+						scope: `column:${col.columnId}`,
+						columnId: col.columnId,
+						rid: fxRids[0],
+						affectedRids: fxRids,
+						count: fxCount,
+						denominator: totalRows,
+						messageKey: "diag.dom02.formula_injection", // gitleaks:allow (translation key)
+						safeArgs: { columnId: col.columnId, count: fxCount },
+						suggestedOp: "filter_rows",
 					});
 				}
 				if (
@@ -1854,11 +1908,69 @@ export class DuckDbColumnarSession {
 					DiagnosticRecord["family"],
 					{ count: number; rid: number; affectedRids: number[] }
 				>();
+				let hasFastTmp = false;
+				if (
+					step.op === "parse_currency" &&
+					step.currency !== "INR" &&
+					step.scale >= 0 &&
+					step.scale <= 6
+				) {
+					const isVi = step.locale === "vi-VN";
+					const strippedExpr = `TRIM(regexp_replace(COALESCE(CAST(${cid} AS VARCHAR), ''), '(?i)(vnd|usd|eur|inr|đ|₫|\\$|€|₹)', '', 'g'))`;
+					const cleanPattern = isVi
+						? step.scale === 0
+							? "^\\+?(?:[0-9]{1,3}(?:\\.[0-9]{3})+|[0-9]+)$"
+							: `^\\+?(?:[0-9]{1,3}(?:\\.[0-9]{3})+|[0-9]+)(?:,[0-9]{1,${step.scale}})?$`
+						: step.scale === 0
+							? "^\\+?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)$"
+							: `^\\+?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\\.[0-9]{1,${step.scale}})?$`;
+					const normalizedNumExpr = isVi
+						? `replace(replace(${strippedExpr}, '.', ''), ',', '.')`
+						: `replace(${strippedExpr}, ',', '')`;
+					const formattedExpr =
+						step.scale === 0
+							? `CAST(TRY_CAST(${normalizedNumExpr} AS BIGINT) AS VARCHAR)`
+							: `printf('%.${step.scale}f', TRY_CAST(${normalizedNumExpr} AS DOUBLE))`;
+					await rt.conn.query(`
+						CREATE OR REPLACE TEMP TABLE curr_fast_tmp AS
+						WITH base AS (
+							SELECT _rid, CAST(${cid} AS VARCHAR) AS raw, ${strippedExpr} AS stripped
+							FROM working_table
+							WHERE NOT ${this.missingSql(step.columnId, policy)}
+						),
+						matched AS (
+							SELECT _rid, raw, ${formattedExpr} AS formatted
+							FROM base
+							WHERE regexp_matches(stripped, '${cleanPattern}')
+							  AND ABS(TRY_CAST(${normalizedNumExpr} AS DOUBLE)) < 1e12
+						)
+						SELECT _rid, raw, formatted
+						FROM matched
+						WHERE formatted IS NOT NULL;
+					`);
+					const modFastRes = await rt.conn.query(
+						"SELECT COUNT(*) FILTER (WHERE raw <> formatted)::BIGINT AS mod_cnt FROM curr_fast_tmp;",
+					);
+					modifiedCellCount += Number(
+						modFastRes.toArray()[0]?.toJSON().mod_cnt ?? 0,
+					);
+					await rt.conn.query(`
+						UPDATE working_table
+						SET ${cid} = curr_fast_tmp.formatted
+						FROM curr_fast_tmp
+						WHERE working_table._rid = curr_fast_tmp._rid
+						  AND curr_fast_tmp.raw <> curr_fast_tmp.formatted;
+					`);
+					hasFastTmp = true;
+				}
+				const fastSkipFilter = hasFastTmp
+					? " AND _rid NOT IN (SELECT _rid FROM curr_fast_tmp)"
+					: "";
 				let cursor = 0;
 				while (true) {
 					checkCancelled();
 					const batch = await rt.conn.query(
-						`SELECT _rid, ${cid} AS raw FROM working_table WHERE _rid > ${cursor} AND NOT ${this.missingSql(step.columnId, policy)} ORDER BY _rid LIMIT 32768`,
+						`SELECT _rid, ${cid} AS raw FROM working_table WHERE _rid > ${cursor} AND NOT ${this.missingSql(step.columnId, policy)}${fastSkipFilter} ORDER BY _rid LIMIT 32768`,
 					);
 					if (!batch.numRows) break;
 					const ids: number[] = [],
@@ -1906,6 +2018,9 @@ export class DuckDbColumnarSession {
 						);
 						modifiedCellCount += ids.length;
 					}
+				}
+				if (hasFastTmp) {
+					await rt.conn.query("DROP TABLE IF EXISTS curr_fast_tmp;");
 				}
 				for (const [family, stat] of invalid) {
 					warnings.push({

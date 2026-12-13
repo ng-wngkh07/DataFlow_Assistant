@@ -15,10 +15,16 @@ import {
 	extractDictArrayGenres,
 	looksLikeDictArrayColumn,
 } from "./genres-extract.ts";
+import {
+	scanTextForFormulaInjection,
+	scanTextForMarkupXss,
+	scanTextForPromptInjection,
+} from "./input-security.ts";
 import { describeStepHuman } from "./lineage.ts";
 import type { OutlierSummary } from "./outlier.ts";
 import type {
 	FilterPredicate,
+	FormulaExprAst,
 	PlanStep,
 	PolicySnapshot,
 	TypedLiteral,
@@ -344,6 +350,62 @@ export function buildDiagnosticQuickFix(
 		};
 	}
 	if (diag.family === "DOM02" && col) {
+		if (diag.reason === "prompt_injection_detected") {
+			const piSample = sampleRows
+				.map((r) => r.values[col.columnId] ?? "")
+				.find(
+					(v) =>
+						v.trim().length > 0 &&
+						(scanTextForPromptInjection(v) !== null ||
+							scanTextForMarkupXss(v) !== null),
+				);
+			if (piSample) {
+				return {
+					id: `fix_pi_${col.columnId}_${seqBase}`,
+					enabled: true,
+					op: "filter_rows",
+					predicate: {
+						kind: "compare",
+						columnId: col.columnId,
+						op: "neq",
+						value: { tag: "text", value: piSample },
+					},
+					unknownPolicy: "keep",
+				};
+			}
+			return {
+				id: `fix_pi_trim_${col.columnId}_${seqBase}`,
+				enabled: true,
+				op: "trim_and_case",
+				columnId: col.columnId,
+				nfc: true,
+				trim: true,
+				collapseSpaces: true,
+				casing: "none",
+				locale: policy.locale,
+			};
+		}
+		if (diag.reason === "formula_injection_detected") {
+			const fxSample = sampleRows
+				.map((r) => r.values[col.columnId] ?? "")
+				.find(
+					(v) => v.trim().length > 0 && scanTextForFormulaInjection(v) !== null,
+				);
+			if (fxSample) {
+				return {
+					id: `fix_fx_${col.columnId}_${seqBase}`,
+					enabled: true,
+					op: "filter_rows",
+					predicate: {
+						kind: "compare",
+						columnId: col.columnId,
+						op: "neq",
+						value: { tag: "text", value: fxSample },
+					},
+					unknownPolicy: "keep",
+				};
+			}
+		}
 		return {
 			id: `fix_nonneg_${col.columnId}_${seqBase}`,
 			enabled: true,
@@ -413,7 +475,9 @@ export function buildDiagnosticSuggestions(
 		const opKey =
 			step.op === "deduplicate"
 				? `deduplicate:${step.mode}:${(step.columnIds ?? []).join(",")}`
-				: `${step.op}:${"columnId" in step ? step.columnId : "table"}`;
+				: step.op === "filter_rows"
+					? `filter:${d.reason}:${d.columnId ?? "table"}`
+					: `${step.op}:${"columnId" in step ? step.columnId : "table"}`;
 		if (seenSteps.has(opKey)) continue;
 		seen.add(key);
 		seenSteps.add(opKey);
@@ -453,8 +517,16 @@ export function buildDiagnosticSuggestions(
 			whyVi = `Cột ngày "${colName}" có ${d.count} dòng sai lịch hoặc trộn DMY/MDY — chuẩn hóa về ISO YYYY-MM-DD (giữ & gắn cờ dòng lỗi).`;
 			whyEn = `Date column "${colName}" has ${d.count} invalid or ambiguous values — normalize to ISO YYYY-MM-DD (keep & flag invalid).`;
 		} else if (d.family === "DOM02") {
-			whyVi = `Cột định lượng "${colName}" có ${d.count} giá trị âm bất thường — cân nhắc lọc ≥ 0 sau khi xem trước.`;
-			whyEn = `Metric column "${colName}" contains ${d.count} negative values — consider filtering ≥ 0 after preview.`;
+			if (d.reason === "prompt_injection_detected") {
+				whyVi = `Cảnh báo bảo mật: Cột "${colName}" có ${d.count} ô/tiêu đề chứa chuỗi Prompt Injection hoặc ký tự ẩn BiDi — lọc bỏ ngay để an toàn.`;
+				whyEn = `Security alert: Column "${colName}" has ${d.count} cell(s)/header containing prompt injection or BiDi smuggling — filter out immediately.`;
+			} else if (d.reason === "formula_injection_detected") {
+				whyVi = `Cảnh báo bảo mật: Cột "${colName}" có ${d.count} chuỗi kích hoạt công thức (=CMD, +...) — lọc bỏ trước khi xuất.`;
+				whyEn = `Security alert: Column "${colName}" has ${d.count} formula-injection cell(s) (=CMD, +...) — filter out before export.`;
+			} else {
+				whyVi = `Cột định lượng "${colName}" có ${d.count} giá trị âm bất thường — cân nhắc lọc ≥ 0 sau khi xem trước.`;
+				whyEn = `Metric column "${colName}" contains ${d.count} negative values — consider filtering ≥ 0 after preview.`;
+			}
 		}
 
 		out.push({
@@ -1205,6 +1277,26 @@ export function parseNaturalIntentRich(
 			disambiguations: [],
 			summaryVi: "Chưa có dữ liệu hoặc nội dung mô tả trống.",
 			summaryEn: "No dataset loaded or empty description.",
+		};
+	}
+
+	const piThreat = scanTextForPromptInjection(trimmed);
+	if (piThreat) {
+		return {
+			suggestions: [],
+			steps: [],
+			unmatchedClauses: [
+				{
+					clause: piThreat.excerpt,
+					hintVi: `Đã chặn yêu cầu vì chứa mẫu ${piThreat.kind} (${piThreat.patternId}). Hãy mô tả thao tác xử lý bảng thuần túy.`,
+					hintEn: `Request blocked due to ${piThreat.kind} pattern (${piThreat.patternId}). Use plain data-cleaning instructions only.`,
+				},
+			],
+			disambiguations: [],
+			summaryVi:
+				"Cảnh báo bảo mật: Phát hiện chuỗi Prompt Injection trong câu lệnh — đã từ chối thực thi.",
+			summaryEn:
+				"Security warning: Prompt injection pattern detected in prompt — execution blocked.",
 		};
 	}
 
@@ -2656,26 +2748,93 @@ export function parseNaturalIntentRich(
 		});
 	}
 
-	const steps = suggestions.map((s) => s.step);
+	// Dependency-aware topological fix: only hoist a type/text converter
+	// (trim_and_case, normalize_date, parse_currency) before an earlier step
+	// that directly reads its target column (e.g. "filter amount > 100 and parse currency amount").
+	const orderedSuggestions = [...suggestions];
+	const getConsumersColumnIds = (step: PlanStep): string[] => {
+		if (step.op === "filter_rows") {
+			const cols: string[] = [];
+			const walk = (p: FilterPredicate) => {
+				if (p.kind === "and" || p.kind === "or") {
+					for (const ch of p.children) walk(ch);
+				} else if (p.kind === "not") {
+					walk(p.child);
+				} else {
+					cols.push(p.columnId);
+				}
+			};
+			walk(step.predicate);
+			return cols;
+		}
+		if (step.op === "derive_formula_check" && step.mode === "create") {
+			const cols: string[] = [];
+			const walkExpr = (node: FormulaExprAst) => {
+				if (node.kind === "column") cols.push(node.columnId);
+				else if (node.kind === "unary") walkExpr(node.operand);
+				else if (node.kind === "binary") {
+					walkExpr(node.left);
+					walkExpr(node.right);
+				} else if (node.kind === "sum") {
+					for (const arg of node.args) walkExpr(arg);
+				}
+			};
+			walkExpr(step.expression);
+			return cols;
+		}
+		if (step.op === "aggregate_group") {
+			return [
+				...step.groupColumnIds,
+				...(step.measureColumnId ? [step.measureColumnId] : []),
+			];
+		}
+		return [];
+	};
+	for (let i = 1; i < orderedSuggestions.length; i++) {
+		const item = orderedSuggestions[i];
+		if (!item) continue;
+		const st = item.step;
+		if (
+			st.op !== "parse_currency" &&
+			st.op !== "normalize_date" &&
+			st.op !== "trim_and_case"
+		) {
+			continue;
+		}
+		const targetCol = st.columnId;
+		let insertAt = i;
+		for (let j = 0; j < i; j++) {
+			const earlier = orderedSuggestions[j];
+			if (earlier && getConsumersColumnIds(earlier.step).includes(targetCol)) {
+				insertAt = j;
+				break;
+			}
+		}
+		if (insertAt < i) {
+			orderedSuggestions.splice(i, 1);
+			orderedSuggestions.splice(insertAt, 0, item);
+		}
+	}
+	const steps = orderedSuggestions.map((s) => s.step);
 	const summaryVi =
-		suggestions.length > 0
+		orderedSuggestions.length > 0
 			? unmatchedClauses.length > 0 || disambiguations.length > 0
-				? `Đã phân tích ${suggestions.length} đề xuất rõ ràng (${unmatchedClauses.length + disambiguations.length} ý cần làm rõ thêm).`
-				: `Đã phân tích trọn vẹn ${suggestions.length} đề xuất từ mô tả của bạn — xem lý do & bấm Áp dụng bên dưới.`
+				? `Đã phân tích ${orderedSuggestions.length} đề xuất rõ ràng (${unmatchedClauses.length + disambiguations.length} ý cần làm rõ thêm).`
+				: `Đã phân tích trọn vẹn ${orderedSuggestions.length} đề xuất từ mô tả của bạn — xem lý do & bấm Áp dụng bên dưới.`
 			: disambiguations.length > 0
 				? `Cần làm rõ ${disambiguations.length} lựa chọn cột/biểu thức trước khi tạo bước.`
 				: "Chưa nhận diện được phép toán chuẩn từ mô tả. Hãy xem gợi ý cách viết hoặc dùng nút Hỏi AI.";
 	const summaryEn =
-		suggestions.length > 0
+		orderedSuggestions.length > 0
 			? unmatchedClauses.length > 0 || disambiguations.length > 0
-				? `Parsed ${suggestions.length} clear suggestion(s) (${unmatchedClauses.length + disambiguations.length} item(s) need clarification).`
-				: `Parsed all ${suggestions.length} suggestion(s) from your description — review details & apply below.`
+				? `Parsed ${orderedSuggestions.length} clear suggestion(s) (${unmatchedClauses.length + disambiguations.length} item(s) need clarification).`
+				: `Parsed all ${orderedSuggestions.length} suggestion(s) from your description — review details & apply below.`
 			: disambiguations.length > 0
 				? `${disambiguations.length} column/formula clarification(s) required before building steps.`
 				: "Could not map description to a safe operation. Check phrasing hints or use AI Assist.";
 
 	return {
-		suggestions,
+		suggestions: orderedSuggestions,
 		steps,
 		unmatchedClauses,
 		disambiguations,

@@ -11,7 +11,11 @@ import {
 	AiSuggestRequestSchema,
 	PlanChangeRecommendations,
 } from "../domain/ai-responses.ts";
-import { canonicalDigestHex, canonicalJsonStringify } from "../domain/index.ts";
+import {
+	canonicalDigestHex,
+	canonicalJsonStringify,
+	scanObjectDeepForPromptInjection,
+} from "../domain/index.ts";
 
 export {
 	type AiDashboardRequest,
@@ -248,6 +252,8 @@ export class AiGatewayService {
 	private readonly minFallbackRemainingMs: number;
 	private readonly totalDeadlineMs: number;
 	private readonly providerVersion: string;
+	private primaryConsecutiveFailures = 0;
+	private primaryCircuitOpenUntilMs = 0;
 
 	constructor(options: {
 		allowedOrigins: string[];
@@ -277,6 +283,16 @@ export class AiGatewayService {
 		);
 		this.providerVersion =
 			options.providerVersion ?? MODEL_ROUTING_POLICY.providerVersion;
+	}
+
+	getHealthStatus(): {
+		primaryCircuitOpen: boolean;
+		primaryConsecutiveFailures: number;
+	} {
+		return {
+			primaryCircuitOpen: this.now() < this.primaryCircuitOpenUntilMs,
+			primaryConsecutiveFailures: this.primaryConsecutiveFailures,
+		};
 	}
 
 	private getMinimalPlanCacheKey(req: AiPlanRequest): string | null {
@@ -471,6 +487,21 @@ export class AiGatewayService {
 			};
 		}
 
+		// Prompt-injection / BiDi smuggling gate BEFORE rate limit consumption or provider calls
+		const piHit = scanObjectDeepForPromptInjection(parsedJson);
+		if (piHit) {
+			return {
+				status: 400,
+				body: {
+					code: "AI_PROMPT_INJECTION_BLOCKED",
+					retryable: false,
+					patternId: piHit.patternId,
+				},
+				gatewayCalls: 1,
+				providerAttempts: 0,
+			};
+		}
+
 		// Strict DTO validation BEFORE rate limit consumption / provider call
 		if (params.endpoint === "/api/plan") {
 			const dto = AiPlanRequestSchema.safeParse(parsedJson);
@@ -603,11 +634,21 @@ export class AiGatewayService {
 		return this.dispatchSuggest(dto.data, params.requestId);
 	}
 
-	private async dispatchPlan(
-		req: AiPlanRequest,
-		requestId: string,
-		allowedAliases: Set<string>,
-		cacheKey: string | null,
+	private recordPrimaryFailure(): void {
+		this.primaryConsecutiveFailures += 1;
+		if (this.primaryConsecutiveFailures >= 2) {
+			this.primaryCircuitOpenUntilMs = this.now() + 60_000;
+		}
+	}
+
+	private async executeWithFallback<TBody extends Record<string, unknown>>(
+		invoke: (
+			provider: EdgeProviderAdapter,
+			origin: "primary" | "fallback",
+			attemptsSoFar: number,
+			signal: AbortSignal,
+		) => Promise<TBody | null>,
+		onSuccess?: (body: TBody) => void,
 	): Promise<AiGatewayHttpResult> {
 		const startMs = this.now();
 		let attempts = 0;
@@ -618,6 +659,9 @@ export class AiGatewayService {
 			timeoutMs: number,
 		): Promise<AiGatewayHttpResult | null> => {
 			if (!provider) return null;
+			if (origin === "primary" && this.now() < this.primaryCircuitOpenUntilMs) {
+				return null;
+			}
 			const elapsed = this.now() - startMs;
 			const remaining = this.totalDeadlineMs - elapsed;
 			if (remaining <= 0) return null;
@@ -625,12 +669,77 @@ export class AiGatewayService {
 				return null;
 			attempts += 1;
 			try {
-				const raw = await this.runWithTimeout(
-					(sig) => provider.callPlan(req, sig),
+				const validated = await this.runWithTimeout(
+					(sig) => invoke(provider, origin, attempts, sig),
 					Math.min(timeoutMs, remaining),
 				);
+				if (
+					!validated ||
+					scanObjectDeepForPromptInjection(validated) !== null
+				) {
+					if (origin === "primary") this.recordPrimaryFailure();
+					return null;
+				}
+				if (origin === "primary") {
+					this.primaryConsecutiveFailures = 0;
+					this.primaryCircuitOpenUntilMs = 0;
+				}
+				onSuccess?.(validated);
+				return {
+					status: 200,
+					body: validated,
+					gatewayCalls: 1,
+					providerAttempts: attempts,
+				};
+			} catch (error) {
+				if (error instanceof ProviderRateLimitError) {
+					return upstreamRateLimitResult(attempts);
+				}
+				if (origin === "primary") this.recordPrimaryFailure();
+				return null;
+			}
+		};
+
+		const primaryRes = await tryProvider(
+			this.primary,
+			"primary",
+			this.primaryTimeoutMs,
+		);
+		if (primaryRes) return primaryRes;
+
+		const fallbackRes = await tryProvider(
+			this.fallback,
+			"fallback",
+			this.fallbackTimeoutMs,
+		);
+		if (fallbackRes) return fallbackRes;
+
+		const timedOut = this.now() - startMs >= this.totalDeadlineMs;
+		return {
+			status: timedOut ? 504 : 503,
+			body: {
+				code: timedOut ? "AI_TIMEOUT" : "AI_UNAVAILABLE",
+				retryable: true,
+				providerAttempts: attempts,
+			},
+			gatewayCalls: 1,
+			providerAttempts: attempts,
+		};
+	}
+
+	private async dispatchPlan(
+		req: AiPlanRequest,
+		requestId: string,
+		allowedAliases: Set<string>,
+		cacheKey: string | null,
+	): Promise<AiGatewayHttpResult> {
+		return this.executeWithFallback(
+			async (provider, origin, attempts, sig) => {
+				const raw = await provider.callPlan(req, sig);
 				const unwrapped = this.unwrapProviderJson(raw);
-				if (!unwrapped) return null;
+				if (!unwrapped || scanObjectDeepForPromptInjection(unwrapped)) {
+					return null;
+				}
 				const validated = AiPlanResponseSchema.safeParse({
 					...unwrapped,
 					version: 1,
@@ -640,7 +749,6 @@ export class AiGatewayService {
 					providerAttempts: attempts,
 				});
 				if (!validated.success) return null;
-				// Ensure provider never hallucinated an alias outside sent columns
 				const allAliasesValid = validated.data.suggestions.every((s) => {
 					if (!allowedAliases.has(s.columnAlias)) return false;
 					if (s.formulaSpec) {
@@ -654,135 +762,48 @@ export class AiGatewayService {
 					}
 					return true;
 				});
-				if (!allAliasesValid) return null;
-				this.writeCache(cacheKey, validated.data);
-				return {
-					status: 200,
-					body: validated.data,
-					gatewayCalls: 1,
-					providerAttempts: attempts,
-				};
-			} catch (error) {
-				if (error instanceof ProviderRateLimitError)
-					return upstreamRateLimitResult(attempts);
-				return null;
-			}
-		};
-
-		const primaryRes = await tryProvider(
-			this.primary,
-			"primary",
-			this.primaryTimeoutMs,
-		);
-		if (primaryRes) return primaryRes;
-
-		const fallbackRes = await tryProvider(
-			this.fallback,
-			"fallback",
-			this.fallbackTimeoutMs,
-		);
-		if (fallbackRes) return fallbackRes;
-
-		const timedOut = this.now() - startMs >= this.totalDeadlineMs;
-		return {
-			status: timedOut ? 504 : 503,
-			body: {
-				code: timedOut ? "AI_TIMEOUT" : "AI_UNAVAILABLE",
-				retryable: true,
-				providerAttempts: attempts,
+				return allAliasesValid ? validated.data : null;
 			},
-			gatewayCalls: 1,
-			providerAttempts: attempts,
-		};
+			(body) => this.writeCache(cacheKey, body),
+		);
 	}
 
 	private async dispatchSuggest(
 		req: AiSuggestRequest,
 		requestId: string,
 	): Promise<AiGatewayHttpResult> {
-		const startMs = this.now();
-		let attempts = 0;
-
-		const tryProvider = async (
-			provider: EdgeProviderAdapter | undefined,
-			origin: "primary" | "fallback",
-			timeoutMs: number,
-		): Promise<AiGatewayHttpResult | null> => {
-			if (!provider) return null;
-			const elapsed = this.now() - startMs;
-			const remaining = this.totalDeadlineMs - elapsed;
-			if (remaining <= 0) return null;
-			if (origin === "fallback" && remaining < this.minFallbackRemainingMs)
-				return null;
-			attempts += 1;
-			try {
-				const raw = await this.runWithTimeout(
-					(sig) => provider.callSuggest(req, sig),
-					Math.min(timeoutMs, remaining),
-				);
-				const unwrapped = this.unwrapProviderJson(raw);
-				if (!unwrapped) return null;
-				const schema =
-					req.branch === "PLAN_CHANGE"
-						? AiSuggestChangeResponseSchema
-						: AiSuggestOutlierResponseSchema;
-				const validated = schema.safeParse({
-					...unwrapped,
-					version: 1,
-					requestId,
-					proposalId: `sug-${canonicalDigestHex(canonicalJsonStringify(unwrapped)).slice(0, 10)}`,
-					origin,
-					providerAttempts: attempts,
-				});
-				if (!validated.success) return null;
-				if (
-					req.branch === "PLAN_CHANGE" &&
-					"recommendations" in validated.data &&
-					validated.data.recommendations.some(
-						(r) =>
-							r.columnAlias &&
-							!req.deltas.some((d) => d.columnAlias === r.columnAlias),
-					)
-				)
-					return null;
-				return {
-					status: 200,
-					body: validated.data,
-					gatewayCalls: 1,
-					providerAttempts: attempts,
-				};
-			} catch (error) {
-				if (error instanceof ProviderRateLimitError)
-					return upstreamRateLimitResult(attempts);
+		const schema =
+			req.branch === "PLAN_CHANGE"
+				? AiSuggestChangeResponseSchema
+				: AiSuggestOutlierResponseSchema;
+		return this.executeWithFallback(async (provider, origin, attempts, sig) => {
+			const raw = await provider.callSuggest(req, sig);
+			const unwrapped = this.unwrapProviderJson(raw);
+			if (!unwrapped || scanObjectDeepForPromptInjection(unwrapped)) {
 				return null;
 			}
-		};
-
-		const primaryRes = await tryProvider(
-			this.primary,
-			"primary",
-			this.primaryTimeoutMs,
-		);
-		if (primaryRes) return primaryRes;
-
-		const fallbackRes = await tryProvider(
-			this.fallback,
-			"fallback",
-			this.fallbackTimeoutMs,
-		);
-		if (fallbackRes) return fallbackRes;
-
-		const timedOut = this.now() - startMs >= this.totalDeadlineMs;
-		return {
-			status: timedOut ? 504 : 503,
-			body: {
-				code: timedOut ? "AI_TIMEOUT" : "AI_UNAVAILABLE",
-				retryable: true,
+			const validated = schema.safeParse({
+				...unwrapped,
+				version: 1,
+				requestId,
+				proposalId: `sug-${canonicalDigestHex(canonicalJsonStringify(unwrapped)).slice(0, 10)}`,
+				origin,
 				providerAttempts: attempts,
-			},
-			gatewayCalls: 1,
-			providerAttempts: attempts,
-		};
+			});
+			if (!validated.success) return null;
+			if (
+				req.branch === "PLAN_CHANGE" &&
+				"recommendations" in validated.data &&
+				validated.data.recommendations.some(
+					(r) =>
+						r.columnAlias &&
+						!req.deltas.some((d) => d.columnAlias === r.columnAlias),
+				)
+			) {
+				return null;
+			}
+			return validated.data;
+		});
 	}
 
 	private async dispatchDashboard(
@@ -790,8 +811,6 @@ export class AiGatewayService {
 		requestId: string,
 		cacheKey: string,
 	): Promise<AiGatewayHttpResult> {
-		const startMs = this.now();
-		let attempts = 0;
 		const colMap = new Map(req.columns.map((c) => [c.id, c]));
 		const isNumeric = (id: string | undefined) => {
 			if (!id) return false;
@@ -804,27 +823,14 @@ export class AiGatewayService {
 			);
 		};
 
-		const tryProvider = async (
-			provider: EdgeProviderAdapter | undefined,
-			origin: "primary" | "fallback",
-			timeoutMs: number,
-		): Promise<AiGatewayHttpResult | null> => {
-			if (!provider?.callDashboard) return null;
-			const elapsed = this.now() - startMs;
-			const remaining = this.totalDeadlineMs - elapsed;
-			if (remaining <= 0) return null;
-			if (origin === "fallback" && remaining < this.minFallbackRemainingMs) {
-				return null;
-			}
-			attempts += 1;
-			try {
-				const callDashboard = provider.callDashboard;
-				const raw = await this.runWithTimeout(
-					(sig) => callDashboard(req, sig),
-					Math.min(timeoutMs, remaining),
-				);
+		return this.executeWithFallback(
+			async (provider, origin, attempts, sig) => {
+				if (!provider.callDashboard) return null;
+				const raw = await provider.callDashboard(req, sig);
 				const unwrapped = this.unwrapProviderJson(raw);
-				if (!unwrapped) return null;
+				if (!unwrapped || scanObjectDeepForPromptInjection(unwrapped)) {
+					return null;
+				}
 				const validated = AiDashboardResponseSchema.safeParse({
 					...unwrapped,
 					version: 1,
@@ -857,47 +863,10 @@ export class AiGatewayService {
 						return null;
 					}
 				}
-
-				this.writeCache(cacheKey, validated.data);
-				return {
-					status: 200,
-					body: validated.data,
-					gatewayCalls: 1,
-					providerAttempts: attempts,
-				};
-			} catch (error) {
-				if (error instanceof ProviderRateLimitError) {
-					return upstreamRateLimitResult(attempts);
-				}
-				return null;
-			}
-		};
-
-		const primaryRes = await tryProvider(
-			this.primary,
-			"primary",
-			this.primaryTimeoutMs,
-		);
-		if (primaryRes) return primaryRes;
-
-		const fallbackRes = await tryProvider(
-			this.fallback,
-			"fallback",
-			this.fallbackTimeoutMs,
-		);
-		if (fallbackRes) return fallbackRes;
-
-		const timedOut = this.now() - startMs >= this.totalDeadlineMs;
-		return {
-			status: timedOut ? 504 : 503,
-			body: {
-				code: timedOut ? "AI_TIMEOUT" : "AI_UNAVAILABLE",
-				retryable: true,
-				providerAttempts: attempts,
+				return validated.data;
 			},
-			gatewayCalls: 1,
-			providerAttempts: attempts,
-		};
+			(body) => this.writeCache(cacheKey, body),
+		);
 	}
 }
 

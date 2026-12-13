@@ -17,11 +17,13 @@ import {
 	X,
 } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
-import type {
-	ColumnDescriptor,
-	ColumnProfileStats,
-	DiagnosticRecord,
-	PreviewRowSample,
+import {
+	type ColumnDescriptor,
+	type ColumnProfileStats,
+	type DiagnosticRecord,
+	type PreviewRowSample,
+	scanTextForMarkupXss,
+	scanTextForPromptInjection,
 } from "../../domain/index.ts";
 import { formatDiagnosticTitle, type Locale, tr } from "../i18n.ts";
 
@@ -112,6 +114,21 @@ function detectCellAnomaly(
 	}
 
 	const tag = row.tags?.[col.columnId];
+	if (
+		rawVal &&
+		(scanTextForPromptInjection(rawVal) || scanTextForMarkupXss(rawVal))
+	) {
+		return {
+			code: "PI01",
+			severity: "error",
+			titleVi: "Phát hiện chuỗi Prompt Injection / XSS",
+			titleEn: "Prompt injection / XSS payload detected",
+			hintVi: `"${rawVal.slice(0, 60)}" chứa lệnh điều khiển AI hoặc mã kịch bản độc hại — nên lọc bỏ trước khi phân tích hoặc xuất.`,
+			hintEn: `"${rawVal.slice(0, 60)}" contains embedded prompt-injection or script instructions — filter before AI/export.`,
+			quickFixKind: "sanitize_formula",
+		};
+	}
+
 	if (tag === "text" && startsWithFormulaChar(rawVal)) {
 		return {
 			code: "SEC01",

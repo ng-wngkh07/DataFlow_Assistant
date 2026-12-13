@@ -118,6 +118,17 @@ export {
 	parseExtractedGenresCell,
 } from "./genres-extract.ts";
 export {
+	detectXmlXxePayload,
+	type InputThreatKind,
+	type InputThreatMatch,
+	sanitizeUntrustedString,
+	scanObjectDeepForPromptInjection,
+	scanTextForAnyThreat,
+	scanTextForFormulaInjection,
+	scanTextForMarkupXss,
+	scanTextForPromptInjection,
+} from "./input-security.ts";
+export {
 	type ColumnLineageSummary,
 	computePlanLineage,
 	describeStepHuman,

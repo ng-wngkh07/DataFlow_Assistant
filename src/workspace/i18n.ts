@@ -130,6 +130,23 @@ export function formatDiagnosticTitle(
 	diag: Pick<DiagnosticRecord, "family" | "reason">,
 	locale: Locale,
 ): string {
+	if (diag.family === "DOM02") {
+		if (diag.reason === "prompt_injection_detected") {
+			return locale === "vi"
+				? "Phát hiện chuỗi Prompt Injection / điều khiển AI"
+				: "Prompt injection / instruction hijack detected";
+		}
+		if (diag.reason === "formula_injection_detected") {
+			return locale === "vi"
+				? "Phát hiện chuỗi kích hoạt công thức (=CMD / DDE)"
+				: "Dangerous formula / CSV injection trigger";
+		}
+		if (diag.reason === "negative_quantity_or_price") {
+			return locale === "vi"
+				? "Số lượng hoặc đơn giá có giá trị âm bất thường"
+				: "Negative quantity or price detected";
+		}
+	}
 	const mapped = DIAGNOSTIC_TITLES[diag.family];
 	if (mapped) return mapped[locale];
 	return `${diag.family}: ${diag.reason.replace(/_/g, " ")}`;

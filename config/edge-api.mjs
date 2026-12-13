@@ -23,13 +23,33 @@ function expandAllowedOrigins(origin, hostedOrigin) {
 }
 
 export function createEdgeApi(origin, hostedOrigin) {
+	const primary = createGeminiProvider(process.env.DATAFLOW_GEMINI_API_KEY);
+	const fallback = createGroqProvider(process.env.DATAFLOW_GROQ_API_KEY);
 	const service = new AiGatewayService({
-		primary: createGeminiProvider(process.env.DATAFLOW_GEMINI_API_KEY),
-		fallback: createGroqProvider(process.env.DATAFLOW_GROQ_API_KEY),
+		primary,
+		fallback,
 		allowedOrigins: expandAllowedOrigins(origin, hostedOrigin),
 	});
 	return async (request, response) => {
 		const endpoint = new URL(request.url ?? "/", origin).pathname;
+		if (endpoint === "/healthz" && request.method === "GET") {
+			response.writeHead(200, {
+				"Content-Type": "application/json; charset=utf-8",
+				"Cache-Control": "no-store",
+			});
+			response.end(
+				JSON.stringify({
+					status: "ok",
+					uptimeSec: Math.round(process.uptime()),
+					providers: {
+						gemini: Boolean(primary),
+						groq: Boolean(fallback),
+					},
+					gateway: service.getHealthStatus(),
+				}),
+			);
+			return true;
+		}
 		if (
 			endpoint !== "/api/plan" &&
 			endpoint !== "/api/suggest" &&
