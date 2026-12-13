@@ -1,5 +1,10 @@
 import { importCsvBytes } from "../adapters/csv.ts";
-import { executePlanStep, type StageState } from "../compiler/transforms.ts";
+import { importUniversalBytes } from "../adapters/universal.ts";
+import {
+	executePlanStep,
+	type StageReferenceTable,
+	type StageState,
+} from "../compiler/transforms.ts";
 import {
 	type AiGoalEnum,
 	AiGoalEnumSchema,
@@ -15,6 +20,7 @@ import {
 	canonicalJsonStringify,
 	createFault,
 	DEFAULT_PUBLIC_STATUS_CATALOG,
+	detectUniversalFormat,
 	FaultSchema,
 	type Plan,
 	type PolicySnapshot,
@@ -48,7 +54,11 @@ import { DuckDbColumnarSession } from "./duckdb-columnar.ts";
 import { createDataFlowScheduler } from "./engine.ts";
 
 let generation = 1;
-let scheduler = createDataFlowScheduler({ generation });
+let activeReferenceTable: StageReferenceTable | null = null;
+let scheduler = createDataFlowScheduler({
+	generation,
+	getReferenceTable: () => activeReferenceTable,
+});
 let columnarSession: DuckDbColumnarSession | null = null;
 let columnarMode = false;
 let columnarRunCount = 0;
@@ -249,14 +259,156 @@ self.onmessage = (event: MessageEvent) => {
 async function handleMessage(msg: Record<string, unknown>) {
 	if (msg.type === "INIT_GENERATION") {
 		generation = Number(msg.generation ?? 1);
-		scheduler = createDataFlowScheduler({ generation });
+		activeReferenceTable = null;
+		scheduler = createDataFlowScheduler({
+			generation,
+			getReferenceTable: () => activeReferenceTable,
+		});
 		if (columnarSession) {
 			await columnarSession.reset();
+			columnarSession.setReferenceTable(null);
 		}
 		columnarMode = false;
 		clearColumnarState();
 		pinnedPrefixCache.clear();
 		self.postMessage({ type: "READY", generation });
+		return;
+	}
+
+	if (msg.type === "LOAD_REFERENCE_TABLE") {
+		const requestId = String(msg.requestId ?? "");
+		const wsKey = getCurrentWorkspaceKey();
+		const filename = String(msg.filename ?? "reference.csv");
+		const mimeType =
+			typeof msg.mimeType === "string" ? msg.mimeType : undefined;
+		const bytes = msg.bytes as Uint8Array;
+		const fmt = detectUniversalFormat(filename, mimeType);
+		const res = importUniversalBytes(
+			bytes,
+			filename,
+			fmt,
+			{},
+			{
+				generation,
+				epoch: wsKey?.epoch ?? 1,
+			},
+		);
+		if (res.kind !== "ok") {
+			self.postMessage({
+				type: "LOAD_REFERENCE_TABLE_RESULT",
+				requestId,
+				generation,
+				epoch: wsKey?.epoch,
+				revision: wsKey?.revision,
+				data: null,
+			});
+			return;
+		}
+		activeReferenceTable = {
+			name: filename,
+			columns: res.snapshot.descriptor.columns,
+			rows: res.snapshot.rows,
+		};
+		columnarSession?.setReferenceTable(activeReferenceTable);
+		const threatsDetected = res.snapshot.importDiagnostics.filter(
+			(d) =>
+				d.family === "DOM02" &&
+				(d.reason === "prompt_injection_detected" ||
+					d.reason === "formula_injection_detected"),
+		).length;
+		self.postMessage({
+			type: "LOAD_REFERENCE_TABLE_RESULT",
+			requestId,
+			generation,
+			epoch: wsKey?.epoch,
+			revision: wsKey?.revision,
+			data: {
+				name: filename,
+				format: res.snapshot.descriptor.format,
+				rowCount: res.snapshot.descriptor.rowCount,
+				columns: res.snapshot.descriptor.columns,
+				threatsDetected,
+			},
+		});
+		return;
+	}
+
+	if (msg.type === "SEARCH_PAGE") {
+		const requestId = String(msg.requestId ?? "");
+		const wsKey = getCurrentWorkspaceKey();
+		if (!isAuxRequestCurrent(msg)) {
+			self.postMessage({
+				type: "SEARCH_PAGE_RESULT",
+				requestId,
+				generation,
+				epoch: wsKey?.epoch,
+				revision: wsKey?.revision,
+				data: { total: 0, rows: [] },
+			});
+			return;
+		}
+		const source = msg.source === "verified" ? "verified" : "raw";
+		const query = String(msg.query ?? "");
+		const offset = Math.max(0, Number(msg.offset ?? 0));
+		const limit = Math.min(200, Math.max(1, Number(msg.limit ?? 100)));
+
+		if (columnarMode && columnarSession) {
+			const data = await columnarSession.searchColumnarPage(
+				source,
+				query,
+				offset,
+				limit,
+				columnarVerifiedManifest?.columns,
+			);
+			self.postMessage({
+				type: "SEARCH_PAGE_RESULT",
+				requestId,
+				generation,
+				epoch: wsKey?.epoch,
+				revision: wsKey?.revision,
+				data,
+			});
+			return;
+		}
+
+		const run =
+			source === "verified" && typeof msg.runId === "string"
+				? scheduler.getVerifiedRun(msg.runId)
+				: source === "verified"
+					? scheduler.getLatestVerifiedRun()
+					: null;
+		const snap = scheduler.getSnapshot();
+		const cols =
+			source === "verified" && run
+				? run.manifest.columns
+				: (snap?.descriptor.columns ?? []);
+		const allRows =
+			source === "verified" && run ? run.rows : (snap?.rows ?? []);
+		const needle = query.trim().toLowerCase();
+		const filtered = needle
+			? allRows.filter((row) =>
+					cols.some((c) =>
+						canonicalCellDisplay(row.cells[c.columnId])
+							.toLowerCase()
+							.includes(needle),
+					),
+				)
+			: allRows;
+		const slice = filtered.slice(offset, offset + limit);
+		self.postMessage({
+			type: "SEARCH_PAGE_RESULT",
+			requestId,
+			generation,
+			epoch: wsKey?.epoch,
+			revision: wsKey?.revision,
+			data: {
+				total: filtered.length,
+				rows: rowsToSamples(
+					slice,
+					cols.map((c) => c.columnId),
+				),
+			},
+		});
 		return;
 	}
 
@@ -483,6 +635,7 @@ async function handleMessage(msg: Record<string, unknown>) {
 			policy,
 			targetNodeId,
 			pinnedEntry,
+			activeReferenceTable,
 		);
 		if (res.ok) {
 			if (pinnedPrefixCache.size >= 16) {
@@ -564,7 +717,14 @@ async function handleMessage(msg: Record<string, unknown>) {
 			return;
 		}
 
-		const prev = buildPreviewReport(snap, partialPlan, policy, 0);
+		const prev = buildPreviewReport(
+			snap,
+			partialPlan,
+			policy,
+			0,
+			undefined,
+			activeReferenceTable,
+		);
 		self.postMessage({
 			type: "PREVIEW_AT_NODE_RESULT",
 			requestId,
@@ -765,6 +925,9 @@ async function handleMessage(msg: Record<string, unknown>) {
 					columns: snap.descriptor.columns.map((c) => ({ ...c })),
 					rows: snap.rows,
 					aggregateViews: {},
+					...(activeReferenceTable
+						? { referenceTable: activeReferenceTable }
+						: {}),
 				};
 				for (const step of latestPreview.plan.steps) {
 					if (!step.enabled) continue;
@@ -808,7 +971,10 @@ async function handleMessage(msg: Record<string, unknown>) {
 	const payload = (msg.payload as Record<string, unknown> | undefined) ?? {};
 
 	if (op === "RESET") {
-		if (columnarSession) await columnarSession.reset();
+		if (columnarSession) {
+			await columnarSession.reset();
+			columnarSession.setReferenceTable(activeReferenceTable);
+		}
 		pinnedPrefixCache.clear();
 		columnarMode = false;
 		clearColumnarState();
@@ -850,6 +1016,7 @@ async function handleMessage(msg: Record<string, unknown>) {
 				canonicalResponse = await scheduler.handleRawRequest({
 					...msg,
 					payload: {
+						filename: file.name,
 						format,
 						bytes: preReadCsvBytes,
 						options,
@@ -902,6 +1069,7 @@ async function handleMessage(msg: Record<string, unknown>) {
 			}
 
 			if (!columnarSession) columnarSession = new DuckDbColumnarSession();
+			columnarSession.setReferenceTable(activeReferenceTable);
 			columnarMode = true;
 			const epoch = Number(msg.epoch ?? 1);
 			const res = await columnarSession.importCsvFile(
@@ -953,6 +1121,7 @@ async function handleMessage(msg: Record<string, unknown>) {
 			const nextMsg = {
 				...msg,
 				payload: {
+					filename: file.name,
 					format,
 					bytes: new Uint8Array(buf),
 					options,

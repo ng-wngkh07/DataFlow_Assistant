@@ -10,7 +10,11 @@ import {
 	X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { BUDGET_LIMITS, buildDiagnosticQuickFix } from "../../domain/index.ts";
+import {
+	BUDGET_LIMITS,
+	buildDiagnosticQuickFix,
+	UNIVERSAL_FILE_ACCEPT,
+} from "../../domain/index.ts";
 import type { WorkspaceController } from "../controller/useDataFlowWorkspace.ts";
 import { formatDiagnosticTitle, tr } from "../i18n.ts";
 import { OFFLINE_SAMPLES } from "../samples.ts";
@@ -70,7 +74,7 @@ export function ImportStage({ ws }: ImportStageProps) {
 		<input
 			ref={fileInputRef}
 			type="file"
-			accept=".csv,.xlsx,.xls,.json"
+			accept={UNIVERSAL_FILE_ACCEPT}
 			className="hidden"
 			data-testid="file-upload-input"
 			onChange={(e) => {
@@ -241,8 +245,8 @@ export function ImportStage({ ws }: ImportStageProps) {
 							>
 								{tr(
 									ws.locale,
-									"Kéo thả file vào đây hoặc chọn từ máy. Hỗ trợ .CSV, .XLSX, .JSON — xử lý hoàn toàn tại máy.",
-									"Drag and drop a file here or browse locally. Supports .CSV, .XLSX, .JSON — processed 100% in your browser.",
+									"Kéo thả mọi định dạng (.CSV, .TSV, .XLSX, .ODS, .JSON, .NDJSON, .XML, .HTML, .MD, .YAML, .TXT/Log) — quét bảo mật & xử lý 100% tại máy.",
+									"Drag & drop any format (.CSV, .TSV, .XLSX, .ODS, .JSON, .NDJSON, .XML, .HTML, .MD, .YAML, .TXT/Log) — security-scanned & processed 100% locally.",
 								)}
 							</p>
 						</div>
@@ -614,6 +618,8 @@ export function ImportStage({ ws }: ImportStageProps) {
 						rows={ws.rawGrid.rows}
 						columnProfiles={ws.profileReport?.columnProfiles}
 						diagnostics={ws.allDiagnostics}
+						totalRowCount={ws.rawGrid.total}
+						onServerSearch={ws.searchRawRows}
 						locale={ws.locale}
 						maxHeight={380}
 						onQuickFixColumn={(columnId, kind, cellValue) => {
@@ -624,6 +630,98 @@ export function ImportStage({ ws }: ImportStageProps) {
 						}}
 					/>
 				</section>
+
+				{/* Batch Multi-File Runner */}
+				<details className="kn-surface p-4" data-testid="batch-runner-panel">
+					<summary className="cursor-pointer font-bold text-[13px] flex items-center justify-between gap-2 select-none">
+						<span>
+							{tr(
+								ws.locale,
+								"Chạy quy trình hàng loạt nhiều file cùng cấu trúc",
+								"Batch Multi-File Runner (Apply Current Pipeline)",
+							)}
+						</span>
+						<span
+							className="text-[11px] font-mono-code font-normal"
+							style={{ color: "var(--color-text-secondary)" }}
+						>
+							{ws.batchResults.length > 0
+								? `${ws.batchResults.length} files`
+								: tr(ws.locale, "Mở rộng", "Expand")}
+						</span>
+					</summary>
+					<div className="mt-3 flex flex-col gap-2.5">
+						<div className="flex items-center justify-between gap-2 flex-wrap">
+							<span
+								className="text-[12px]"
+								style={{ color: "var(--color-text-secondary)" }}
+							>
+								{tr(
+									ws.locale,
+									`Chọn nhiều tệp (.CSV, .XLSX, .NDJSON, .XML, .YAML...) để chạy theo quy trình ${ws.plan.steps.length} bước hiện tại.`,
+									`Select multiple files to process using the current ${ws.plan.steps.length}-step pipeline.`,
+								)}
+							</span>
+							<label className="kn-btn kn-btn-sm kn-btn-primary cursor-pointer">
+								<input
+									type="file"
+									multiple
+									accept={UNIVERSAL_FILE_ACCEPT}
+									data-testid="batch-files-input"
+									className="hidden"
+									disabled={ws.batchRunning}
+									onChange={(e) => {
+										const list = Array.from(e.target.files ?? []);
+										if (list.length > 0) void ws.runBatchFiles(list);
+										e.currentTarget.value = "";
+									}}
+								/>
+								{ws.batchRunning
+									? tr(ws.locale, "Đang chạy...", "Running...")
+									: tr(
+											ws.locale,
+											"Chọn nhiều file & Chạy",
+											"Select Files & Run",
+										)}
+							</label>
+						</div>
+
+						{ws.batchResults.length > 0 ? (
+							<div className="flex flex-col gap-1.5">
+								{ws.batchResults.map((item, idx) => (
+									<div
+										key={item.id}
+										className="kn-card-muted p-2 flex items-center justify-between gap-2 flex-wrap text-[12px]"
+									>
+										<div className="min-w-0">
+											<span className="font-semibold">{item.filename}</span>{" "}
+											<span className="kn-pill font-mono-code text-[10.5px]">
+												{item.format.toUpperCase()}
+											</span>
+											<div
+												className="text-[11px] font-mono-code"
+												style={{ color: "var(--color-text-secondary)" }}
+											>
+												{item.status === "ok"
+													? `${item.inputRows} → ${item.outputRows} rows · Health ${item.healthAfter ?? "—"} · Alerts ${item.threatsDetected}`
+													: `Error: ${item.error}`}
+											</div>
+										</div>
+										{item.cleanCsvBytes ? (
+											<button
+												type="button"
+												className="kn-btn kn-btn-sm kn-btn-mint"
+												onClick={() => ws.downloadBatchCsv(idx)}
+											>
+												CSV
+											</button>
+										) : null}
+									</div>
+								))}
+							</div>
+						) : null}
+					</div>
+				</details>
 			</div>
 		</div>
 	);

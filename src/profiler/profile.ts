@@ -18,6 +18,9 @@ import {
 	type PolicySnapshot,
 	type ProfileReport,
 	type SnapshotTable,
+	scanTextForFormulaInjection,
+	scanTextForMarkupXss,
+	scanTextForPromptInjection,
 	summarizeOutliers,
 } from "../domain/index.ts";
 import { profileDecision } from "../domain/normalization-warning.ts";
@@ -420,7 +423,13 @@ export function profileSnapshot(
 		const mismatchedRids: number[] = [];
 		const targetType = policy.columnTargetTypes[col.columnId];
 		const negativeMetricRids: number[] = [];
+		const promptInjectionRids: number[] = [];
+		const formulaInjectionRids: number[] = [];
 		const badContactRids: number[] = [];
+		const promptInjectionLabelHit = Boolean(
+			scanTextForPromptInjection(col.sourceLabel) ||
+				scanTextForPromptInjection(col.displayLabel),
+		);
 		const distinctSet = new Set<string>();
 		const samples: string[] = [];
 		let leadingZeroCount = 0;
@@ -530,6 +539,16 @@ export function profileSnapshot(
 				}
 				if (isPhoneCol && !/^\+?[0-9\s().-]{7,18}$/.test(v.trim())) {
 					badContactRids.push(row.rid);
+				}
+				if (scanTextForPromptInjection(v) || scanTextForMarkupXss(v)) {
+					if (promptInjectionRids.length < 500) {
+						promptInjectionRids.push(row.rid);
+					}
+				}
+				if (scanTextForFormulaInjection(v)) {
+					if (formulaInjectionRids.length < 500) {
+						formulaInjectionRids.push(row.rid);
+					}
 				}
 			}
 		}
@@ -838,6 +857,53 @@ export function profileSnapshot(
 				denominator: rows.length,
 				messageKey: "diag.dom02.negative",
 				safeArgs: { columnId: col.columnId, count: negativeMetricRids.length },
+				suggestedOp: "filter_rows",
+			});
+		}
+
+		if (promptInjectionRids.length > 0 || promptInjectionLabelHit) {
+			const count = Math.max(
+				promptInjectionRids.length,
+				promptInjectionLabelHit ? 1 : 0,
+			);
+			diagnostics.push({
+				id: `prof-dom02-pi-${col.columnId}`,
+				family: "DOM02",
+				reason: "prompt_injection_detected",
+				ruleVersion: 1,
+				status: "VIOLATION",
+				severity: "error",
+				scope: `column:${col.columnId}`,
+				columnId: col.columnId,
+				rid: promptInjectionRids[0],
+				affectedRids: promptInjectionRids.slice(0, 500),
+				count,
+				denominator: Math.max(1, rows.length),
+				messageKey: "diag.dom02.prompt_injection",
+				safeArgs: { columnId: col.columnId, count },
+				suggestedOp: "filter_rows",
+			});
+		}
+
+		if (formulaInjectionRids.length > 0) {
+			diagnostics.push({
+				id: `prof-dom02-fx-${col.columnId}`,
+				family: "DOM02",
+				reason: "formula_injection_detected",
+				ruleVersion: 1,
+				status: "VIOLATION",
+				severity: "error",
+				scope: `column:${col.columnId}`,
+				columnId: col.columnId,
+				rid: formulaInjectionRids[0],
+				affectedRids: formulaInjectionRids.slice(0, 500),
+				count: formulaInjectionRids.length,
+				denominator: rows.length,
+				messageKey: "diag.dom02.formula_injection",
+				safeArgs: {
+					columnId: col.columnId,
+					count: formulaInjectionRids.length,
+				},
 				suggestedOp: "filter_rows",
 			});
 		}

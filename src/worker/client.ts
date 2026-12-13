@@ -340,6 +340,37 @@ export class DataFlowWorkerClient {
 		});
 	}
 
+	searchPage(
+		source: "raw" | "verified",
+		query: string,
+		offset = 0,
+		limit = 200,
+		runId?: string,
+	) {
+		return this.sendAux<RawPageData>("SEARCH_PAGE", {
+			source,
+			query,
+			offset,
+			limit,
+			...(runId ? { runId } : {}),
+		});
+	}
+
+	async loadReferenceTable(file: File) {
+		const bytes = new Uint8Array(await file.arrayBuffer());
+		return this.sendAux<{
+			name: string;
+			format: string;
+			rowCount: number;
+			columns: ColumnDescriptor[];
+			threatsDetected: number;
+		}>("LOAD_REFERENCE_TABLE", {
+			filename: file.name,
+			mimeType: file.type,
+			bytes,
+		});
+	}
+
 	buildAiConsentPayload(params: {
 		language: "vi" | "en";
 		goals: AiGoalEnum[];

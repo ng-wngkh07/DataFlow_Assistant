@@ -1,4 +1,8 @@
-import { executePlanStep, type StageState } from "../compiler/transforms.ts";
+import {
+	executePlanStep,
+	type StageReferenceTable,
+	type StageState,
+} from "../compiler/transforms.ts";
 import {
 	type ApprovalGrant,
 	type CanonicalRow,
@@ -53,6 +57,7 @@ export function verifyStageReadback(
 	observedStage: StageReadback | null,
 	runId: string,
 	faultInjection?: VerifyFaultInjection,
+	referenceTable?: StageReferenceTable | null,
 ): VerificationOutcome {
 	if (faultInjection?.budgetExceeded) {
 		return {
@@ -105,6 +110,7 @@ export function verifyStageReadback(
 		columns: snapshot.descriptor.columns.map((c) => ({ ...c })),
 		rows: snapshot.rows,
 		aggregateViews: {},
+		...(referenceTable ? { referenceTable } : {}),
 	};
 	for (const step of validated.normalized.activeSteps) {
 		expectedState = executePlanStep(expectedState, step, policy).nextState;

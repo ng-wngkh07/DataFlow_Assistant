@@ -20,6 +20,10 @@ import {
 import { foldVi } from "./column-matcher.ts";
 import type { DiagnosticRecord } from "./diagnostics.ts";
 import { parseExtractedGenresCell } from "./genres-extract.ts";
+import {
+	scanTextForMarkupXss,
+	scanTextForPromptInjection,
+} from "./input-security.ts";
 import type { OutlierSummary } from "./outlier.ts";
 import type { BusinessOperation, PlanStep } from "./plan.ts";
 import type { ColumnDescriptor } from "./worker-protocol.ts";
@@ -111,9 +115,19 @@ export function computeAdaptiveCategorySample(
 
 		// Text '0' vs integer 0 stay distinct: only tag === 'text' matches text catalog tokens
 		if (cell.tag !== "text") continue;
+		if (
+			scanTextForPromptInjection(cell.value) ||
+			scanTextForMarkupXss(cell.value)
+		) {
+			continue;
+		}
 		const normalized = cell.value.normalize("NFC").trim().toLowerCase();
 		const mapped = catalog.aliasToToken[normalized];
-		if (mapped) {
+		if (
+			mapped &&
+			!scanTextForPromptInjection(mapped) &&
+			!scanTextForMarkupXss(mapped)
+		) {
 			tokenCounts.set(mapped, (tokenCounts.get(mapped) ?? 0) + 1);
 			if (normalized !== mapped.toLowerCase()) {
 				rareLocalAliases.add(cell.value.trim());
@@ -519,13 +533,17 @@ export function buildConsentDashboardPayload(params: {
 			case "parse_currency":
 				return "fix_data_type";
 			case "trim_and_case":
+			case "standardize_categories":
 				return "trim_and_case";
 			case "filter_rows":
+			case "winsorize_outliers":
 				return "filter_rows";
 			case "derive_formula_check":
 			case "rename_column":
+			case "lookup_join":
 				return "create_calculated_column";
 			case "extract_code_pattern":
+			case "split_column":
 				return "extract_code_pattern";
 			case "aggregate_group":
 				return "group_and_aggregate";

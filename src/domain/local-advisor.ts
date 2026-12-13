@@ -15,10 +15,16 @@ import {
 	extractDictArrayGenres,
 	looksLikeDictArrayColumn,
 } from "./genres-extract.ts";
+import {
+	scanTextForFormulaInjection,
+	scanTextForMarkupXss,
+	scanTextForPromptInjection,
+} from "./input-security.ts";
 import { describeStepHuman } from "./lineage.ts";
-import type { OutlierSummary } from "./outlier.ts";
+import { type OutlierSummary, summarizeOutliers } from "./outlier.ts";
 import type {
 	FilterPredicate,
+	FormulaExprAst,
 	PlanStep,
 	PolicySnapshot,
 	TypedLiteral,
@@ -92,6 +98,45 @@ export interface RichIntentParseResult {
 
 function isNumericCol(col: ColumnDescriptor): boolean {
 	return col.inferredType === "integer" || col.inferredType === "decimal";
+}
+
+/**
+ * Infers ISO / DMY / MDY date format from column sample values instead of relying solely on locale defaults.
+ * Any value with part1 > 12 proves DMY; part2 > 12 proves MDY; YYYY-MM-DD proves ISO.
+ */
+export function inferDateFormatFromSamples(
+	sampleRows: readonly PreviewRowSample[],
+	columnId: string,
+	defaultLocale: "vi-VN" | "en-US",
+): "ISO" | "DMY" | "MDY" {
+	let isoCount = 0;
+	let dmyEvidence = 0;
+	let mdyEvidence = 0;
+	let ambiguousSlash = 0;
+
+	for (const r of sampleRows) {
+		const raw = (r.values[columnId] ?? "").trim();
+		if (!raw) continue;
+		if (/^\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:[T\s].*)?$/.test(raw)) {
+			isoCount++;
+			continue;
+		}
+		const m = /^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})$/.exec(raw);
+		if (!m) continue;
+		const a = Number(m[1]);
+		const b = Number(m[2]);
+		if (a > 12 && b >= 1 && b <= 12) dmyEvidence++;
+		else if (b > 12 && a >= 1 && a <= 12) mdyEvidence++;
+		else if (a >= 1 && a <= 12 && b >= 1 && b <= 12) ambiguousSlash++;
+	}
+
+	if (isoCount > 0 && dmyEvidence === 0 && mdyEvidence === 0) return "ISO";
+	if (dmyEvidence > 0 && mdyEvidence === 0) return "DMY";
+	if (mdyEvidence > 0 && dmyEvidence === 0) return "MDY";
+	if (dmyEvidence !== mdyEvidence)
+		return dmyEvidence > mdyEvidence ? "DMY" : "MDY";
+	if (isoCount > ambiguousSlash) return "ISO";
+	return defaultLocale === "en-US" ? "MDY" : "DMY";
 }
 
 function sampleBeforeAfterForStep(
@@ -187,6 +232,35 @@ function sampleBeforeAfterForStep(
 			const digits = raw.replace(/[^0-9.,-]/g, "");
 			if (digits && digits !== raw) {
 				return { before: raw, after: digits };
+			}
+		}
+	}
+
+	if (step.op === "standardize_categories") {
+		for (const r of sampleRows) {
+			const raw = (r.values[step.columnId] ?? "").trim();
+			if (!raw) continue;
+			const mapped = step.mappings?.[raw];
+			if (mapped && mapped !== raw) return { before: raw, after: mapped };
+		}
+		return { before: "hà nôi / HA NOI", after: "Hà Nội" };
+	}
+
+	if (step.op === "winsorize_outliers") {
+		return {
+			before: "Giá trị vượt biên",
+			after: `Clamped [${step.lowerBound ?? "-∞"}, ${step.upperBound ?? "+∞"}]`,
+		};
+	}
+
+	if (step.op === "split_column") {
+		for (const r of sampleRows) {
+			const raw = (r.values[step.sourceColumnId] ?? "").trim();
+			if (!raw) continue;
+			if (raw.includes(step.delimiter)) {
+				const rawPart = raw.split(step.delimiter)[step.partIndex] ?? "";
+				const part = step.trimParts ? rawPart.trim() : rawPart;
+				return { before: raw, after: part };
 			}
 		}
 	}
@@ -315,7 +389,11 @@ export function buildDiagnosticQuickFix(
 			enabled: true,
 			op: "normalize_date",
 			columnId: col.columnId,
-			inputFormat: policy.locale === "en-US" ? "MDY" : "DMY",
+			inputFormat: inferDateFormatFromSamples(
+				sampleRows,
+				col.columnId,
+				policy.locale,
+			),
 			onInvalid: "keep_and_flag",
 		};
 	}
@@ -344,6 +422,62 @@ export function buildDiagnosticQuickFix(
 		};
 	}
 	if (diag.family === "DOM02" && col) {
+		if (diag.reason === "prompt_injection_detected") {
+			const piSample = sampleRows
+				.map((r) => r.values[col.columnId] ?? "")
+				.find(
+					(v) =>
+						v.trim().length > 0 &&
+						(scanTextForPromptInjection(v) !== null ||
+							scanTextForMarkupXss(v) !== null),
+				);
+			if (piSample) {
+				return {
+					id: `fix_pi_${col.columnId}_${seqBase}`,
+					enabled: true,
+					op: "filter_rows",
+					predicate: {
+						kind: "compare",
+						columnId: col.columnId,
+						op: "neq",
+						value: { tag: "text", value: piSample },
+					},
+					unknownPolicy: "keep",
+				};
+			}
+			return {
+				id: `fix_pi_trim_${col.columnId}_${seqBase}`,
+				enabled: true,
+				op: "trim_and_case",
+				columnId: col.columnId,
+				nfc: true,
+				trim: true,
+				collapseSpaces: true,
+				casing: "none",
+				locale: policy.locale,
+			};
+		}
+		if (diag.reason === "formula_injection_detected") {
+			const fxSample = sampleRows
+				.map((r) => r.values[col.columnId] ?? "")
+				.find(
+					(v) => v.trim().length > 0 && scanTextForFormulaInjection(v) !== null,
+				);
+			if (fxSample) {
+				return {
+					id: `fix_fx_${col.columnId}_${seqBase}`,
+					enabled: true,
+					op: "filter_rows",
+					predicate: {
+						kind: "compare",
+						columnId: col.columnId,
+						op: "neq",
+						value: { tag: "text", value: fxSample },
+					},
+					unknownPolicy: "keep",
+				};
+			}
+		}
 		return {
 			id: `fix_nonneg_${col.columnId}_${seqBase}`,
 			enabled: true,
@@ -413,7 +547,9 @@ export function buildDiagnosticSuggestions(
 		const opKey =
 			step.op === "deduplicate"
 				? `deduplicate:${step.mode}:${(step.columnIds ?? []).join(",")}`
-				: `${step.op}:${"columnId" in step ? step.columnId : "table"}`;
+				: step.op === "filter_rows"
+					? `filter:${d.reason}:${d.columnId ?? "table"}`
+					: `${step.op}:${"columnId" in step ? step.columnId : "table"}`;
 		if (seenSteps.has(opKey)) continue;
 		seen.add(key);
 		seenSteps.add(opKey);
@@ -453,8 +589,16 @@ export function buildDiagnosticSuggestions(
 			whyVi = `Cột ngày "${colName}" có ${d.count} dòng sai lịch hoặc trộn DMY/MDY — chuẩn hóa về ISO YYYY-MM-DD (giữ & gắn cờ dòng lỗi).`;
 			whyEn = `Date column "${colName}" has ${d.count} invalid or ambiguous values — normalize to ISO YYYY-MM-DD (keep & flag invalid).`;
 		} else if (d.family === "DOM02") {
-			whyVi = `Cột định lượng "${colName}" có ${d.count} giá trị âm bất thường — cân nhắc lọc ≥ 0 sau khi xem trước.`;
-			whyEn = `Metric column "${colName}" contains ${d.count} negative values — consider filtering ≥ 0 after preview.`;
+			if (d.reason === "prompt_injection_detected") {
+				whyVi = `Cảnh báo bảo mật: Cột "${colName}" có ${d.count} ô/tiêu đề chứa chuỗi Prompt Injection hoặc ký tự ẩn BiDi — lọc bỏ ngay để an toàn.`;
+				whyEn = `Security alert: Column "${colName}" has ${d.count} cell(s)/header containing prompt injection or BiDi smuggling — filter out immediately.`;
+			} else if (d.reason === "formula_injection_detected") {
+				whyVi = `Cảnh báo bảo mật: Cột "${colName}" có ${d.count} chuỗi kích hoạt công thức (=CMD, +...) — lọc bỏ trước khi xuất.`;
+				whyEn = `Security alert: Column "${colName}" has ${d.count} formula-injection cell(s) (=CMD, +...) — filter out before export.`;
+			} else {
+				whyVi = `Cột định lượng "${colName}" có ${d.count} giá trị âm bất thường — cân nhắc lọc ≥ 0 sau khi xem trước.`;
+				whyEn = `Metric column "${colName}" contains ${d.count} negative values — consider filtering ≥ 0 after preview.`;
+			}
 		}
 
 		out.push({
@@ -1208,6 +1352,26 @@ export function parseNaturalIntentRich(
 		};
 	}
 
+	const piThreat = scanTextForPromptInjection(trimmed);
+	if (piThreat) {
+		return {
+			suggestions: [],
+			steps: [],
+			unmatchedClauses: [
+				{
+					clause: piThreat.excerpt,
+					hintVi: `Đã chặn yêu cầu vì chứa mẫu ${piThreat.kind} (${piThreat.patternId}). Hãy mô tả thao tác xử lý bảng thuần túy.`,
+					hintEn: `Request blocked due to ${piThreat.kind} pattern (${piThreat.patternId}). Use plain data-cleaning instructions only.`,
+				},
+			],
+			disambiguations: [],
+			summaryVi:
+				"Cảnh báo bảo mật: Phát hiện chuỗi Prompt Injection trong câu lệnh — đã từ chối thực thi.",
+			summaryEn:
+				"Security warning: Prompt injection pattern detected in prompt — execution blocked.",
+		};
+	}
+
 	// Seed virtual columns & reserved column IDs from base columns + existingSteps
 	const virtualColumns: ColumnDescriptor[] = columns.map((c) => ({ ...c }));
 	const reservedColIds = new Set<string>(columns.map((c) => c.columnId));
@@ -1287,6 +1451,18 @@ export function parseNaturalIntentRich(
 		} else if (step.op === "rename_column") {
 			const target = virtualColumns.find((c) => c.columnId === step.columnId);
 			if (target) target.displayLabel = step.newLabel;
+		} else if (step.op === "split_column") {
+			reservedColIds.add(step.targetColumnId);
+			virtualColumns.push({
+				columnId: step.targetColumnId,
+				ordinal: virtualColumns.length,
+				sourceLabel: step.targetLabel ?? step.targetColumnId,
+				displayLabel: step.targetLabel ?? step.targetColumnId,
+				inferredType: "text",
+				inferredRole: "text",
+				hasLeadingZeroEvidence: false,
+				derivedFromStepId: step.id,
+			});
 		}
 	};
 
@@ -1878,9 +2054,23 @@ export function parseNaturalIntentRich(
 				folded,
 			)
 		) {
+			const useFuzzy = /(?:fuzzy|gan dung|xap xi|typo|chinh ta)/.test(folded);
+			const keepMode: "first_source" | "most_complete" =
+				/(?:day du|nhieu thong tin|it trong|most.?complete|richest)/.test(
+					folded,
+				)
+					? "most_complete"
+					: "first_source";
+
 			const byKeyMatch = /(?:theo|by|key|khoa)\s+(.+)$/i.exec(clause);
 			if (byKeyMatch) {
-				const keyHint = (byKeyMatch[1] ?? "").trim();
+				const rawKeyHint = (byKeyMatch[1] ?? "")
+					.replace(
+						/\s*(?:giữ|giu|keep|dòng|dong|bản|ban)\s+(?:đầy đủ|day du|most.?complete|ít trống|it trong).*$/i,
+						"",
+					)
+					.trim();
+				const keyHint = rawKeyHint || (byKeyMatch[1] ?? "").trim();
 				const res = resolveColumnPhrase(keyHint, virtualColumns);
 				if (res.status === "resolved") {
 					const step: PlanStep = {
@@ -1889,8 +2079,9 @@ export function parseNaturalIntentRich(
 						op: "deduplicate",
 						mode: "key",
 						columnIds: [res.column.columnId],
-						keep: "first_source",
+						keep: keepMode,
 						incompleteKey: "keep",
+						...(useFuzzy ? { fuzzy: true } : {}),
 					};
 					pushStep(step, clause);
 					continue;
@@ -1901,8 +2092,9 @@ export function parseNaturalIntentRich(
 					op: "deduplicate",
 					mode: "key",
 					columnIds: [c.columnId],
-					keep: "first_source",
+					keep: keepMode,
 					incompleteKey: "keep",
+					...(useFuzzy ? { fuzzy: true } : {}),
 				});
 				disambiguations.push({
 					clause,
@@ -1931,8 +2123,9 @@ export function parseNaturalIntentRich(
 				enabled: true,
 				op: "deduplicate",
 				mode: "whole_row",
-				keep: "first_source",
+				keep: keepMode,
 				incompleteKey: "keep",
+				...(useFuzzy ? { fuzzy: true } : {}),
 			};
 			pushStep(step, clause);
 			continue;
@@ -2098,16 +2291,22 @@ export function parseNaturalIntentRich(
 
 		// 7. Normalize date
 		if (/(ngay|date|dmy|mdy|iso|yyyy-mm-dd|dd\/mm|mm\/dd)/.test(folded)) {
-			const fmt: Extract<PlanStep, { op: "normalize_date" }>["inputFormat"] =
-				/excel.?1904/.test(folded)
-					? "EXCEL_1904"
-					: /excel.?1900/.test(folded)
-						? "EXCEL_1900"
-						: /mdy|mm\/dd/.test(folded)
-							? "MDY"
+			const explicitFmt:
+				| Extract<PlanStep, { op: "normalize_date" }>["inputFormat"]
+				| null = /excel.?1904/.test(folded)
+				? "EXCEL_1904"
+				: /excel.?1900/.test(folded)
+					? "EXCEL_1900"
+					: /mdy|mm\/dd/.test(folded)
+						? "MDY"
+						: /dmy|dd\/mm/.test(folded)
+							? "DMY"
 							: /iso|yyyy/.test(folded)
 								? "ISO"
-								: "DMY";
+								: null;
+			const fmtFor = (c: ColumnDescriptor) =>
+				explicitFmt ??
+				inferDateFormatFromSamples(sampleRows, c.columnId, policy.locale);
 
 			const mentions = findClauseColumnMentions(clause, virtualColumns);
 			const topScore = mentions[0]?.score ?? 0;
@@ -2122,7 +2321,7 @@ export function parseNaturalIntentRich(
 					enabled: true,
 					op: "normalize_date",
 					columnId: c.columnId,
-					inputFormat: fmt,
+					inputFormat: fmtFor(c),
 					onInvalid: "keep_and_flag",
 				});
 				disambiguations.push({
@@ -2152,7 +2351,7 @@ export function parseNaturalIntentRich(
 						enabled: true,
 						op: "normalize_date",
 						columnId: c.columnId,
-						inputFormat: fmt,
+						inputFormat: fmtFor(c),
 						onInvalid: "keep_and_flag",
 					});
 					disambiguations.push({
@@ -2182,7 +2381,7 @@ export function parseNaturalIntentRich(
 					enabled: true,
 					op: "normalize_date",
 					columnId: col.columnId,
-					inputFormat: fmt,
+					inputFormat: fmtFor(col),
 					onInvalid: "keep_and_flag",
 				};
 				pushStep(step, clause);
@@ -2646,6 +2845,112 @@ export function parseNaturalIntentRich(
 			}
 		}
 
+		// 11. Standardize categories / Winsorize outliers / Multi-column Split
+		if (
+			/(gom nhom|chuan hoa.*danh muc|standardize.*categor|gop.*bien the|gop.*typo)/.test(
+				folded,
+			)
+		) {
+			const mentions = findClauseColumnMentions(clause, virtualColumns);
+			const catCols = virtualColumns.filter(
+				(c) => c.inferredRole === "category" || c.inferredType === "text",
+			);
+			const target =
+				mentions[0]?.column ?? (catCols.length === 1 ? catCols[0] : undefined);
+			if (target) {
+				pushStep(
+					{
+						id: `nl_stdcat_${seq++}`,
+						enabled: true,
+						op: "standardize_categories",
+						columnId: target.columnId,
+						mode: "key_collision",
+						canonicalChoice: /dau tien|first/.test(folded)
+							? "first_seen"
+							: "most_frequent",
+					},
+					clause,
+				);
+				continue;
+			}
+		}
+
+		if (
+			/(winsorize|chan bien|cat ngon|keo bien|clamp.*outlier|gioi han ngoai le)/.test(
+				folded,
+			)
+		) {
+			const mentions = findClauseColumnMentions(clause, virtualColumns);
+			const numCols = virtualColumns.filter(isNumericCol);
+			const target =
+				mentions.find((m) => isNumericCol(m.column))?.column ??
+				mentions[0]?.column ??
+				(numCols.length === 1 ? numCols[0] : undefined);
+			if (target) {
+				const preferIqr = /iqr|tukey/.test(folded);
+				const nums = sampleRows
+					.map((r) =>
+						Number((r.values[target.columnId] ?? "").replace(/[^0-9.-]/g, "")),
+					)
+					.filter((v) => Number.isFinite(v));
+				const summary = summarizeOutliers(nums);
+				const lo = preferIqr
+					? summary.tukeyLower
+					: (summary.madLower ?? summary.tukeyLower);
+				const hi = preferIqr
+					? summary.tukeyUpper
+					: (summary.madUpper ?? summary.tukeyUpper);
+				pushStep(
+					{
+						id: `nl_win_${seq++}`,
+						enabled: true,
+						op: "winsorize_outliers",
+						columnId: target.columnId,
+						...(lo !== null && Number.isFinite(lo)
+							? { lowerBound: lo }
+							: hi === null
+								? { lowerBound: 0 }
+								: {}),
+						...(hi !== null && Number.isFinite(hi) ? { upperBound: hi } : {}),
+						scale: 2,
+					},
+					clause,
+				);
+				continue;
+			}
+		}
+
+		if (/(chia cot|tach.*thanh|split.*into|split_column)/.test(folded)) {
+			const mentions = findClauseColumnMentions(clause, virtualColumns);
+			const target = mentions[0]?.column;
+			if (target) {
+				const delimMatch = /['"]([^'"]{1,5})['"]/.exec(clause);
+				const delim = delimMatch?.[1] ?? (/theo\s+@/.test(folded) ? "@" : ",");
+				const col1 = allocateDerivedColumnId(
+					`${target.displayLabel}_part1`,
+					virtualColumns,
+					undefined,
+					reservedColIds,
+					"d_code",
+				);
+				pushStep(
+					{
+						id: `nl_split_${seq++}`,
+						enabled: true,
+						op: "split_column",
+						sourceColumnId: target.columnId,
+						delimiter: delim,
+						targetColumnId: col1,
+						targetLabel: col1,
+						partIndex: 0,
+						trimParts: true,
+					},
+					clause,
+				);
+				continue;
+			}
+		}
+
 		// Unmatched fallback (non-data instruction or unrecognized syntax)
 		unmatchedClauses.push({
 			clause,
@@ -2656,26 +2961,95 @@ export function parseNaturalIntentRich(
 		});
 	}
 
-	const steps = suggestions.map((s) => s.step);
+	// Dependency-aware topological fix: only hoist a type/text converter
+	// (trim_and_case, normalize_date, parse_currency) before an earlier step
+	// that directly reads its target column (e.g. "filter amount > 100 and parse currency amount").
+	const orderedSuggestions = [...suggestions];
+	const getConsumersColumnIds = (step: PlanStep): string[] => {
+		if (step.op === "filter_rows") {
+			const cols: string[] = [];
+			const walk = (p: FilterPredicate) => {
+				if (p.kind === "and" || p.kind === "or") {
+					for (const ch of p.children) walk(ch);
+				} else if (p.kind === "not") {
+					walk(p.child);
+				} else {
+					cols.push(p.columnId);
+				}
+			};
+			walk(step.predicate);
+			return cols;
+		}
+		if (step.op === "derive_formula_check" && step.mode === "create") {
+			const cols: string[] = [];
+			const walkExpr = (node: FormulaExprAst) => {
+				if (node.kind === "column") cols.push(node.columnId);
+				else if (node.kind === "unary") walkExpr(node.operand);
+				else if (node.kind === "binary") {
+					walkExpr(node.left);
+					walkExpr(node.right);
+				} else if (node.kind === "sum") {
+					for (const arg of node.args) walkExpr(arg);
+				}
+			};
+			walkExpr(step.expression);
+			return cols;
+		}
+		if (step.op === "aggregate_group") {
+			return [
+				...step.groupColumnIds,
+				...(step.measureColumnId ? [step.measureColumnId] : []),
+			];
+		}
+		return [];
+	};
+	for (let i = 1; i < orderedSuggestions.length; i++) {
+		const item = orderedSuggestions[i];
+		if (!item) continue;
+		const st = item.step;
+		if (
+			st.op !== "parse_currency" &&
+			st.op !== "normalize_date" &&
+			st.op !== "trim_and_case" &&
+			st.op !== "standardize_categories" &&
+			st.op !== "winsorize_outliers"
+		) {
+			continue;
+		}
+		const targetCol = st.columnId;
+		let insertAt = i;
+		for (let j = 0; j < i; j++) {
+			const earlier = orderedSuggestions[j];
+			if (earlier && getConsumersColumnIds(earlier.step).includes(targetCol)) {
+				insertAt = j;
+				break;
+			}
+		}
+		if (insertAt < i) {
+			orderedSuggestions.splice(i, 1);
+			orderedSuggestions.splice(insertAt, 0, item);
+		}
+	}
+	const steps = orderedSuggestions.map((s) => s.step);
 	const summaryVi =
-		suggestions.length > 0
+		orderedSuggestions.length > 0
 			? unmatchedClauses.length > 0 || disambiguations.length > 0
-				? `Đã phân tích ${suggestions.length} đề xuất rõ ràng (${unmatchedClauses.length + disambiguations.length} ý cần làm rõ thêm).`
-				: `Đã phân tích trọn vẹn ${suggestions.length} đề xuất từ mô tả của bạn — xem lý do & bấm Áp dụng bên dưới.`
+				? `Đã phân tích ${orderedSuggestions.length} đề xuất rõ ràng (${unmatchedClauses.length + disambiguations.length} ý cần làm rõ thêm).`
+				: `Đã phân tích trọn vẹn ${orderedSuggestions.length} đề xuất từ mô tả của bạn — xem lý do & bấm Áp dụng bên dưới.`
 			: disambiguations.length > 0
 				? `Cần làm rõ ${disambiguations.length} lựa chọn cột/biểu thức trước khi tạo bước.`
 				: "Chưa nhận diện được phép toán chuẩn từ mô tả. Hãy xem gợi ý cách viết hoặc dùng nút Hỏi AI.";
 	const summaryEn =
-		suggestions.length > 0
+		orderedSuggestions.length > 0
 			? unmatchedClauses.length > 0 || disambiguations.length > 0
-				? `Parsed ${suggestions.length} clear suggestion(s) (${unmatchedClauses.length + disambiguations.length} item(s) need clarification).`
-				: `Parsed all ${suggestions.length} suggestion(s) from your description — review details & apply below.`
+				? `Parsed ${orderedSuggestions.length} clear suggestion(s) (${unmatchedClauses.length + disambiguations.length} item(s) need clarification).`
+				: `Parsed all ${orderedSuggestions.length} suggestion(s) from your description — review details & apply below.`
 			: disambiguations.length > 0
 				? `${disambiguations.length} column/formula clarification(s) required before building steps.`
 				: "Could not map description to a safe operation. Check phrasing hints or use AI Assist.";
 
 	return {
-		suggestions,
+		suggestions: orderedSuggestions,
 		steps,
 		unmatchedClauses,
 		disambiguations,

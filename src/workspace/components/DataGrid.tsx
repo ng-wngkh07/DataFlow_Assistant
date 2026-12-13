@@ -16,12 +16,14 @@ import {
 	Wand2,
 	X,
 } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
-import type {
-	ColumnDescriptor,
-	ColumnProfileStats,
-	DiagnosticRecord,
-	PreviewRowSample,
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+	type ColumnDescriptor,
+	type ColumnProfileStats,
+	type DiagnosticRecord,
+	type PreviewRowSample,
+	scanTextForMarkupXss,
+	scanTextForPromptInjection,
 } from "../../domain/index.ts";
 import { formatDiagnosticTitle, type Locale, tr } from "../i18n.ts";
 
@@ -53,6 +55,10 @@ export interface DataGridProps {
 	onlyAnomalousRows?: boolean;
 	enableSearch?: boolean;
 	enableSort?: boolean;
+	totalRowCount?: number;
+	onServerSearch?: (
+		query: string,
+	) => Promise<{ total: number; rows: PreviewRowSample[] } | null>;
 	locale: Locale;
 	reducedMotion?: boolean;
 	maxHeight?: number | string;
@@ -112,6 +118,21 @@ function detectCellAnomaly(
 	}
 
 	const tag = row.tags?.[col.columnId];
+	if (
+		rawVal &&
+		(scanTextForPromptInjection(rawVal) || scanTextForMarkupXss(rawVal))
+	) {
+		return {
+			code: "PI01",
+			severity: "error",
+			titleVi: "Phát hiện chuỗi Prompt Injection / XSS",
+			titleEn: "Prompt injection / XSS payload detected",
+			hintVi: `"${rawVal.slice(0, 60)}" chứa lệnh điều khiển AI hoặc mã kịch bản độc hại — nên lọc bỏ trước khi phân tích hoặc xuất.`,
+			hintEn: `"${rawVal.slice(0, 60)}" contains embedded prompt-injection or script instructions — filter before AI/export.`,
+			quickFixKind: "sanitize_formula",
+		};
+	}
+
 	if (tag === "text" && startsWithFormulaChar(rawVal)) {
 		return {
 			code: "SEC01",
@@ -218,6 +239,8 @@ export function DataGrid({
 	onlyAnomalousRows = false,
 	enableSearch = true,
 	enableSort = true,
+	totalRowCount,
+	onServerSearch,
 	locale,
 	maxHeight = 360,
 	onQuickFixColumn,
@@ -225,6 +248,40 @@ export function DataGrid({
 }: DataGridProps) {
 	const scrollParentRef = useRef<HTMLDivElement | null>(null);
 	const [searchQuery, setSearchQuery] = useState("");
+	const [serverSearchState, setServerSearchState] = useState<{
+		query: string;
+		total: number;
+		rows: PreviewRowSample[];
+	} | null>(null);
+	const useServerSearch =
+		enableSearch &&
+		Boolean(onServerSearch) &&
+		typeof totalRowCount === "number" &&
+		totalRowCount > rows.length;
+
+	useEffect(() => {
+		const trimmed = searchQuery.trim();
+		if (!useServerSearch || !trimmed || !onServerSearch) {
+			setServerSearchState(null);
+			return;
+		}
+		let cancelled = false;
+		const timer = window.setTimeout(() => {
+			void onServerSearch(trimmed).then((res) => {
+				if (!cancelled && res) {
+					setServerSearchState({
+						query: trimmed,
+						total: res.total,
+						rows: res.rows,
+					});
+				}
+			});
+		}, 200);
+		return () => {
+			cancelled = true;
+			window.clearTimeout(timer);
+		};
+	}, [searchQuery, useServerSearch, onServerSearch]);
 	const [sortState, setSortState] = useState<{
 		columnId: string;
 		dir: "asc" | "desc";
@@ -262,6 +319,16 @@ export function DataGrid({
 	}, [columns, visibleColumnIds]);
 
 	const filteredRows = useMemo(() => {
+		const q = enableSearch ? searchQuery.trim().toLowerCase() : "";
+		if (
+			q &&
+			useServerSearch &&
+			serverSearchState &&
+			serverSearchState.query.toLowerCase() === q
+		) {
+			return [...serverSearchState.rows];
+		}
+
 		let base = onlyAnomalousRows
 			? rows.filter((row) =>
 					activeCols.some(
@@ -276,7 +343,6 @@ export function DataGrid({
 				)
 			: [...rows];
 
-		const q = enableSearch ? searchQuery.trim().toLowerCase() : "";
 		if (q) {
 			base = base.filter(
 				(row) =>
@@ -320,6 +386,8 @@ export function DataGrid({
 		searchQuery,
 		enableSort,
 		sortState,
+		useServerSearch,
+		serverSearchState,
 	]);
 
 	const tableColumns = useMemo<LegacyColumnDef<PreviewRowSample>[]>(() => {
@@ -545,7 +613,12 @@ export function DataGrid({
 								className="kn-pill"
 								style={{ color: "var(--color-text-secondary)" }}
 							>
-								{filteredRows.length}/{rows.length} {tr(locale, "dòng", "rows")}
+								{serverSearchState &&
+								serverSearchState.query.toLowerCase() ===
+									searchQuery.trim().toLowerCase()
+									? `${serverSearchState.total.toLocaleString()} / ${(totalRowCount ?? rows.length).toLocaleString()}`
+									: `${filteredRows.length}/${rows.length}`}{" "}
+								{tr(locale, "dòng", "rows")}
 							</span>
 						) : null}
 						{sortState ? (

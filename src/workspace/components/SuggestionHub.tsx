@@ -28,6 +28,7 @@ import {
 	type PlanStep,
 	parseFormulaExpression,
 	type RecipeDomainCategory,
+	UNIVERSAL_FILE_ACCEPT,
 } from "../../domain/index.ts";
 import type { AdvisorTabId } from "../controller/types.ts";
 import type { WorkspaceController } from "../controller/useDataFlowWorkspace.ts";
@@ -76,7 +77,25 @@ export function SuggestionHub({
 		| "filter_compare"
 		| "extract_genres"
 		| "derive_formula"
+		| "standardize_categories"
+		| "winsorize_outliers"
+		| "split_column"
+		| "lookup_join"
 	>("trim_and_case");
+	const [dedupFuzzy, setDedupFuzzy] = useState(false);
+	const [dedupKeep, setDedupKeep] = useState<"first_source" | "most_complete">(
+		"first_source",
+	);
+	const [stdCatChoice, setStdCatChoice] = useState<
+		"most_frequent" | "first_seen"
+	>("most_frequent");
+	const [winsorizeMode, setWinsorizeMode] = useState<"mad" | "iqr">("mad");
+	const [splitDelimiter, setSplitDelimiter] = useState<string>(",");
+	const [splitTargetLabel, setSplitTargetLabel] = useState<string>("part_1");
+	const [splitPartIndex, setSplitPartIndex] = useState<number>(0);
+	const [refRightKey, setRefRightKey] = useState<string>("");
+	const [refBringCol, setRefBringCol] = useState<string>("");
+	const [refPrefix, setRefPrefix] = useState<string>("ref_");
 	const [manualColId, setManualColId] = useState<string>(
 		() => columns[0]?.columnId ?? "c1",
 	);
@@ -379,8 +398,60 @@ export function SuggestionHub({
 					op: "deduplicate",
 					mode: "key",
 					columnIds: [manualColId],
-					keep: "first_source",
+					keep: dedupKeep,
 					incompleteKey: "keep",
+					...(dedupFuzzy ? { fuzzy: true } : {}),
+				},
+			]);
+		} else if (manualOp === "standardize_categories") {
+			await ws.appendSteps([
+				{
+					id: uid,
+					enabled: true,
+					op: "standardize_categories",
+					columnId: manualColId,
+					mode: "key_collision",
+					canonicalChoice: stdCatChoice,
+				},
+			]);
+		} else if (manualOp === "winsorize_outliers") {
+			await ws.applyWinsorizeStep(manualColId, winsorizeMode);
+		} else if (manualOp === "split_column") {
+			const cleanLabel =
+				splitTargetLabel.trim() || `${manualColId}_part${splitPartIndex + 1}`;
+			const targetColId = allocateDerivedColumnId(cleanLabel, columns);
+			await ws.appendSteps([
+				{
+					id: uid,
+					enabled: true,
+					op: "split_column",
+					sourceColumnId: manualColId,
+					delimiter: splitDelimiter || ",",
+					targetColumnId: targetColId,
+					targetLabel: cleanLabel,
+					partIndex: splitPartIndex,
+					trimParts: true,
+				},
+			]);
+		} else if (manualOp === "lookup_join") {
+			const rk =
+				refRightKey || ws.referenceTableMeta?.columns[0]?.displayLabel || "";
+			const bk =
+				refBringCol ||
+				ws.referenceTableMeta?.columns[1]?.displayLabel ||
+				ws.referenceTableMeta?.columns[0]?.displayLabel ||
+				"";
+			if (!rk || !bk) return;
+			await ws.appendSteps([
+				{
+					id: uid,
+					enabled: true,
+					op: "lookup_join",
+					leftKeyColumnId: manualColId,
+					rightKeyColumn: rk,
+					bringColumns: [bk],
+					prefix: refPrefix.trim() || "ref_",
+					flagOrphans: true,
 				},
 			]);
 		} else if (manualOp === "filter_null") {
@@ -964,6 +1035,34 @@ export function SuggestionHub({
 											"Derived Formula Column",
 										)}
 									</option>
+									<option value="standardize_categories">
+										{tr(
+											ws.locale,
+											"Gom nhóm biến thể / chuẩn hóa danh mục",
+											"Standardize Categories (Fuzzy Cluster)",
+										)}
+									</option>
+									<option value="winsorize_outliers">
+										{tr(
+											ws.locale,
+											"Chặn biên ngoại lệ (Winsorize MAD / IQR)",
+											"Winsorize Outliers (Clamp Bounds)",
+										)}
+									</option>
+									<option value="split_column">
+										{tr(
+											ws.locale,
+											"Tách cột thành nhiều cột mới",
+											"Split Column into Multiple Columns",
+										)}
+									</option>
+									<option value="lookup_join">
+										{tr(
+											ws.locale,
+											"Nối bảng tham chiếu (Lookup Join)",
+											"Lookup Join (Reference Table)",
+										)}
+									</option>
 								</select>
 							</label>
 
@@ -1177,10 +1276,208 @@ export function SuggestionHub({
 								</div>
 							) : null}
 
+							{manualOp === "deduplicate" ? (
+								<div className="flex flex-col gap-2 text-[12px]">
+									<label className="flex items-center gap-2 cursor-pointer">
+										<input
+											type="checkbox"
+											checked={dedupFuzzy}
+											onChange={(e) => setDedupFuzzy(e.target.checked)}
+										/>
+										<span>
+											{tr(
+												ws.locale,
+												"Khớp gần đúng (Fuzzy Levenshtein ≤ 2)",
+												"Fuzzy match (Levenshtein ≤ 2)",
+											)}
+										</span>
+									</label>
+									<select
+										value={dedupKeep}
+										onChange={(e) =>
+											setDedupKeep(
+												e.target.value as "first_source" | "most_complete",
+											)
+										}
+										className="kn-select text-[12.5px]"
+									>
+										<option value="first_source">
+											{tr(
+												ws.locale,
+												"Giữ dòng xuất hiện đầu tiên",
+												"Keep first source row",
+											)}
+										</option>
+										<option value="most_complete">
+											{tr(
+												ws.locale,
+												"Giữ bản đầy đủ thông tin nhất",
+												"Keep most complete row",
+											)}
+										</option>
+									</select>
+								</div>
+							) : null}
+
+							{manualOp === "standardize_categories" ? (
+								<select
+									value={stdCatChoice}
+									onChange={(e) =>
+										setStdCatChoice(
+											e.target.value as "most_frequent" | "first_seen",
+										)
+									}
+									className="kn-select text-[12.5px]"
+								>
+									<option value="most_frequent">
+										{tr(
+											ws.locale,
+											"Chuẩn hóa theo nhãn phổ biến nhất",
+											"Canonical: Most frequent spelling",
+										)}
+									</option>
+									<option value="first_seen">
+										{tr(
+											ws.locale,
+											"Chuẩn hóa theo nhãn xuất hiện đầu",
+											"Canonical: First seen spelling",
+										)}
+									</option>
+								</select>
+							) : null}
+
+							{manualOp === "winsorize_outliers" ? (
+								<select
+									value={winsorizeMode}
+									onChange={(e) =>
+										setWinsorizeMode(e.target.value as "mad" | "iqr")
+									}
+									className="kn-select text-[12.5px]"
+								>
+									<option value="mad">
+										{tr(
+											ws.locale,
+											"Ngưỡng MAD (3.5× Modified Z)",
+											"MAD Bounds (3.5× Modified Z)",
+										)}
+									</option>
+									<option value="iqr">
+										{tr(ws.locale, "Ngưỡng Tukey IQR", "Tukey IQR Bounds")}
+									</option>
+								</select>
+							) : null}
+
+							{manualOp === "split_column" ? (
+								<div className="flex flex-col gap-1.5">
+									<input
+										type="text"
+										value={splitDelimiter}
+										onChange={(e) => setSplitDelimiter(e.target.value)}
+										placeholder={tr(
+											ws.locale,
+											"Ký tự tách (VD: , hoặc -)",
+											"Delimiter (e.g. , or -)",
+										)}
+										className="kn-input font-mono-code text-[12.5px]"
+									/>
+									<div className="grid grid-cols-2 gap-1.5">
+										<input
+											type="text"
+											value={splitTargetLabel}
+											onChange={(e) => setSplitTargetLabel(e.target.value)}
+											placeholder="part_1"
+											className="kn-input text-[12px]"
+										/>
+										<input
+											type="number"
+											min={0}
+											max={32}
+											value={splitPartIndex}
+											onChange={(e) =>
+												setSplitPartIndex(Math.max(0, Number(e.target.value)))
+											}
+											placeholder="Index (0)"
+											className="kn-input text-[12px]"
+										/>
+									</div>
+								</div>
+							) : null}
+
+							{manualOp === "lookup_join" ? (
+								<div className="flex flex-col gap-2 text-[12px]">
+									<label className="kn-btn kn-btn-sm cursor-pointer">
+										<input
+											type="file"
+											accept={UNIVERSAL_FILE_ACCEPT}
+											data-testid="ref-table-input"
+											className="hidden"
+											onChange={(e) => {
+												const f = e.target.files?.[0];
+												if (f) {
+													void ws.loadReferenceTable(f).then((meta) => {
+														if (meta && meta.columns.length > 0) {
+															setRefRightKey(meta.columns[0]!.displayLabel);
+															setRefBringCol(
+																meta.columns[1]?.displayLabel ??
+																	meta.columns[0]!.displayLabel,
+															);
+														}
+													});
+												}
+												e.currentTarget.value = "";
+											}}
+										/>
+										{ws.referenceTableMeta
+											? `${ws.referenceTableMeta.name} (${ws.referenceTableMeta.rowCount})`
+											: tr(
+													ws.locale,
+													"Nạp bảng tham chiếu (.CSV/.XLSX/.JSON/...)",
+													"Load Reference Table",
+												)}
+									</label>
+									{ws.referenceTableMeta ? (
+										<div className="grid grid-cols-2 gap-1.5">
+											<select
+												value={refRightKey}
+												onChange={(e) => setRefRightKey(e.target.value)}
+												className="kn-select text-[12px]"
+											>
+												{ws.referenceTableMeta.columns.map((c) => (
+													<option key={c.columnId} value={c.displayLabel}>
+														Key: {c.displayLabel}
+													</option>
+												))}
+											</select>
+											<select
+												value={refBringCol}
+												onChange={(e) => setRefBringCol(e.target.value)}
+												className="kn-select text-[12px]"
+											>
+												{ws.referenceTableMeta.columns.map((c) => (
+													<option key={c.columnId} value={c.displayLabel}>
+														Add: {c.displayLabel}
+													</option>
+												))}
+											</select>
+										</div>
+									) : null}
+									<input
+										type="text"
+										value={refPrefix}
+										onChange={(e) => setRefPrefix(e.target.value)}
+										placeholder="Prefix (ref_)"
+										className="kn-input font-mono-code text-[12px]"
+									/>
+								</div>
+							) : null}
+
 							<button
 								type="button"
 								className="kn-btn kn-btn-primary w-full"
-								disabled={manualOp === "derive_formula" && !formulaPreview?.ok}
+								disabled={
+									(manualOp === "derive_formula" && !formulaPreview?.ok) ||
+									(manualOp === "lookup_join" && !ws.referenceTableMeta)
+								}
 								onClick={() => void addManualStep()}
 							>
 								<Plus size={14} />
@@ -1373,6 +1670,41 @@ export function SuggestionHub({
 									{tr(ws.locale, "Lưu", "Save")}
 								</button>
 							</div>
+							<div className="flex items-center justify-between gap-2 flex-wrap pt-1">
+								<label className="kn-btn kn-btn-sm cursor-pointer">
+									<input
+										type="file"
+										accept=".json,.kndf.json"
+										data-testid="import-recipe-file-input"
+										className="hidden"
+										onChange={(e) => {
+											const f = e.target.files?.[0];
+											if (f) void ws.importRecipeFile(f);
+											e.currentTarget.value = "";
+										}}
+									/>
+									{tr(
+										ws.locale,
+										"Nhập file mẫu (.kndf.json)",
+										"Import .kndf.json",
+									)}
+								</label>
+							</div>
+							{ws.recipeDriftWarning ? (
+								<div
+									className="p-2 rounded-lg border text-[11.5px]"
+									style={{
+										background: "var(--color-warning-soft)",
+										color: "var(--color-warning-ink)",
+									}}
+								>
+									{tr(
+										ws.locale,
+										`Schema drift khi áp dụng "${ws.recipeDriftWarning.recipeName}": ${ws.recipeDriftWarning.ambiguousCount} cột mơ hồ, ${ws.recipeDriftWarning.missingSlots.length} cột thiếu.`,
+										`Schema drift on "${ws.recipeDriftWarning.recipeName}": ${ws.recipeDriftWarning.ambiguousCount} ambiguous, ${ws.recipeDriftWarning.missingSlots.length} missing.`,
+									)}
+								</div>
+							) : null}
 							{ws.recipes.map((rcp) => (
 								<div
 									key={rcp.recipeId}
@@ -1383,6 +1715,13 @@ export function SuggestionHub({
 										{rcp.name} ({rcp.steps.length})
 									</span>
 									<div className="flex gap-1">
+										<button
+											type="button"
+											className="kn-btn kn-btn-sm"
+											onClick={() => ws.exportRecipeFile(rcp)}
+										>
+											.kndf
+										</button>
 										<button
 											type="button"
 											className="kn-btn kn-btn-sm kn-btn-mint"
@@ -1503,10 +1842,18 @@ export function SuggestionHub({
 									<div>
 										Tukey High: {activeOutlierSummary.tukeyUpper ?? "—"}
 									</div>
+									{activeOutlierSummary.madAvailable ? (
+										<>
+											<div>MAD Low: {activeOutlierSummary.madLower ?? "—"}</div>
+											<div>
+												MAD High: {activeOutlierSummary.madUpper ?? "—"}
+											</div>
+										</>
+									) : null}
 								</div>
 
 								<div className="flex flex-wrap gap-1.5 pt-2 border-t">
-									{(["KEEP", "TUKEY_IQR", "P99"] as OutlierMethod[]).map(
+									{(["KEEP", "TUKEY_IQR", "MAD", "P99"] as OutlierMethod[]).map(
 										(method) => (
 											<button
 												key={method}
@@ -1524,6 +1871,23 @@ export function SuggestionHub({
 											</button>
 										),
 									)}
+									<button
+										type="button"
+										className="kn-btn kn-btn-sm kn-btn-mint"
+										data-testid="apply-winsorize-btn"
+										onClick={() =>
+											void ws.applyWinsorizeStep(
+												outlierColId,
+												activeOutlierSummary.madAvailable ? "mad" : "iqr",
+											)
+										}
+									>
+										{tr(
+											ws.locale,
+											"Chặn biên (Winsorize)",
+											"Clamp Bounds (Winsorize)",
+										)}
+									</button>
 								</div>
 
 								<div className="flex gap-1.5 items-center pt-1">

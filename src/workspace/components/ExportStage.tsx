@@ -73,7 +73,11 @@ function FormatIcon({ format }: { format: ExportFormatId }) {
 
 export function ExportStage({ ws }: ExportStageProps) {
 	const manifest = ws.manifest;
-	const sourceFormat: ExportFormatId = ws.descriptor?.format ?? "csv";
+	const rawFmt = ws.descriptor?.format;
+	const sourceFormat: ExportFormatId =
+		rawFmt === "xlsx" || rawFmt === "json" || rawFmt === "html"
+			? rawFmt
+			: "csv";
 
 	if (!manifest) {
 		return (

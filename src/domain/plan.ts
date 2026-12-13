@@ -190,7 +190,8 @@ export const PlanStepSchema = z.discriminatedUnion("op", [
 			op: z.literal("deduplicate"),
 			mode: z.enum(["whole_row", "key"]),
 			columnIds: z.array(AsciiIdSchema).max(32).optional(),
-			keep: z.literal("first_source"),
+			fuzzy: z.boolean().optional(),
+			keep: z.enum(["first_source", "most_complete"]).default("first_source"),
 			incompleteKey: z.literal("keep"),
 		})
 		.strict(),
@@ -348,7 +349,67 @@ export const PlanStepSchema = z.discriminatedUnion("op", [
 			newLabel: z.string().min(1).max(128),
 		})
 		.strict(),
+	z
+		.object({
+			id: AsciiIdSchema,
+			enabled: z.boolean().default(true),
+			op: z.literal("standardize_categories"),
+			columnId: AsciiIdSchema,
+			mode: z.enum(["key_collision", "explicit_map"]).default("key_collision"),
+			mappings: z.record(z.string().max(128), z.string().max(128)).optional(),
+			canonicalChoice: z
+				.enum(["most_frequent", "first_seen"])
+				.default("most_frequent"),
+		})
+		.strict(),
+	z
+		.object({
+			id: AsciiIdSchema,
+			enabled: z.boolean().default(true),
+			op: z.literal("winsorize_outliers"),
+			columnId: AsciiIdSchema,
+			lowerBound: z.number().finite().optional(),
+			upperBound: z.number().finite().optional(),
+			scale: z.number().int().min(0).max(6).default(2),
+		})
+		.strict(),
+	z
+		.object({
+			id: AsciiIdSchema,
+			enabled: z.boolean().default(true),
+			op: z.literal("split_column"),
+			sourceColumnId: AsciiIdSchema,
+			delimiter: z.string().min(1).max(16),
+			targetColumnId: AsciiIdSchema,
+			targetLabel: z.string().min(1).max(128).optional(),
+			partIndex: z.number().int().min(0).max(32).default(0),
+			trimParts: z.boolean().default(true),
+		})
+		.strict(),
+	z
+		.object({
+			id: AsciiIdSchema,
+			enabled: z.boolean().default(true),
+			op: z.literal("lookup_join"),
+			leftKeyColumnId: AsciiIdSchema,
+			rightKeyColumn: z.string().min(1).max(128),
+			bringColumns: z.array(z.string().min(1).max(128)).min(1).max(16),
+			prefix: z.string().max(32).default("ref_"),
+			flagOrphans: z.boolean().default(true),
+		})
+		.strict(),
 ]);
+
+export function lookupJoinDerivedColId(
+	prefix: string,
+	colName: string,
+): string {
+	const raw = `${prefix}${colName}`
+		.replace(/[^A-Za-z0-9_]+/g, "_")
+		.replace(/^_+|_+$/g, "");
+	const safe = /^[A-Za-z]/.test(raw) ? raw : `ref_${raw || "col"}`;
+	return safe.slice(0, 64);
+}
 
 export type PlanStep = z.infer<typeof PlanStepSchema>;
 

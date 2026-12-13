@@ -8,8 +8,10 @@ import {
 	createDefaultPolicy,
 	createFault,
 	type DiagnosticRecord,
+	detectUniversalFormat,
 	type Fault,
 	inferAiGoalsFromIntentAndDiagnostics,
+	inferDateFormatFromSamples,
 	looksLikeDictArrayColumn,
 	type OutlierMethod,
 	type Plan,
@@ -26,8 +28,10 @@ import type { NodeBundleReport } from "../../planner/planner.ts";
 import {
 	createRecipeStore,
 	extractRecipeFromPlan,
+	parseRecipeFile,
 	type Recipe,
 	rebindRecipeToColumns,
+	serializeRecipeFile,
 } from "../../storage/recipes.ts";
 import {
 	buildDashboardSeries,
@@ -134,11 +138,8 @@ export async function queryDashboardSeries(
 	return null;
 }
 
-function detectFileFormat(file: File): "csv" | "xlsx" | "json" {
-	const name = file.name.toLowerCase();
-	if (name.endsWith(".xlsx") || name.endsWith(".xls")) return "xlsx";
-	if (name.endsWith(".json")) return "json";
-	return "csv";
+function detectFileFormat(file: File) {
+	return detectUniversalFormat(file.name, file.type);
 }
 
 function triggerBrowserDownload(
@@ -313,6 +314,33 @@ export function useDataFlowWorkspace() {
 	});
 	const [recipes, setRecipes] = useState<Recipe[]>([]);
 	const [recipeWarning, setRecipeWarning] = useState<Fault | null>(null);
+	const [recipeDriftWarning, setRecipeDriftWarning] = useState<{
+		recipeName: string;
+		ambiguousCount: number;
+		missingSlots: string[];
+	} | null>(null);
+	const [referenceTableMeta, setReferenceTableMeta] = useState<{
+		name: string;
+		format: string;
+		rowCount: number;
+		columns: ColumnDescriptor[];
+		threatsDetected: number;
+	} | null>(null);
+	const [batchRunning, setBatchRunning] = useState(false);
+	const [batchResults, setBatchResults] = useState<
+		Array<{
+			id: string;
+			filename: string;
+			format: string;
+			status: "ok" | "error";
+			inputRows: number;
+			outputRows: number;
+			healthAfter: number | null;
+			threatsDetected: number;
+			cleanCsvBytes?: Uint8Array;
+			error?: string;
+		}>
+	>([]);
 
 	// Analytics Dashboard
 	const [activeChartSeries, setActiveChartSeries] = useState<{
@@ -576,6 +604,7 @@ export function useDataFlowWorkspace() {
 				const buf = new Uint8Array(await file.arrayBuffer());
 				const res = await client.send("IMPORT", {
 					file,
+					filename: file.name,
 					format,
 					bytes: buf,
 					options,
@@ -879,13 +908,17 @@ export function useDataFlowWorkspace() {
 					? (customLow ?? null)
 					: method === "TUKEY_IQR"
 						? (entry?.summary.tukeyLower ?? null)
-						: null;
+						: method === "MAD"
+							? (entry?.summary.madLower ?? null)
+							: null;
 			const hi =
 				method === "CUSTOM"
 					? (customHigh ?? null)
 					: method === "TUKEY_IQR"
 						? (entry?.summary.tukeyUpper ?? null)
-						: (entry?.summary.p99 ?? null);
+						: method === "MAD"
+							? (entry?.summary.madUpper ?? null)
+							: (entry?.summary.p99 ?? null);
 			const children: Array<{
 				kind: "compare";
 				columnId: string;
@@ -921,6 +954,41 @@ export function useDataFlowWorkspace() {
 			]);
 		},
 		[outliers.byColumn, appendSteps],
+	);
+
+	const applyWinsorizeStep = useCallback(
+		async (
+			columnId: string,
+			mode: "mad" | "iqr" | "fixed" = "mad",
+			lower?: number,
+			upper?: number,
+		) => {
+			const entry = outliers.byColumn[columnId];
+			const lo =
+				mode === "fixed"
+					? (lower ?? null)
+					: mode === "mad"
+						? (entry?.summary.madLower ?? entry?.summary.tukeyLower ?? null)
+						: (entry?.summary.tukeyLower ?? null);
+			const hi =
+				mode === "fixed"
+					? (upper ?? null)
+					: mode === "mad"
+						? (entry?.summary.madUpper ?? entry?.summary.tukeyUpper ?? null)
+						: (entry?.summary.tukeyUpper ?? null);
+			await appendSteps([
+				{
+					id: `winsorize_${mode}_${columnId}_${Date.now().toString().slice(-3)}`,
+					enabled: true,
+					op: "winsorize_outliers",
+					columnId,
+					...(lo !== null && Number.isFinite(lo) ? { lowerBound: lo } : {}),
+					...(hi !== null && Number.isFinite(hi) ? { upperBound: hi } : {}),
+					scale: 2,
+				},
+			]);
+		},
+		[appendSteps, outliers.byColumn],
 	);
 
 	const inspectNode = useCallback(
@@ -1759,9 +1827,309 @@ export function useDataFlowWorkspace() {
 		async (recipe: Recipe) => {
 			if (!descriptor) return;
 			const rebound = rebindRecipeToColumns(recipe, descriptor.columns);
+			if (
+				rebound.ambiguousDecisions.length > 0 ||
+				rebound.missingSlots.length > 0
+			) {
+				setRecipeDriftWarning({
+					recipeName: recipe.name,
+					ambiguousCount: rebound.ambiguousDecisions.length,
+					missingSlots: rebound.missingSlots,
+				});
+			} else {
+				setRecipeDriftWarning(null);
+			}
 			await commitPlanSteps(rebound.plan.steps, true);
 		},
 		[descriptor, commitPlanSteps],
+	);
+
+	const exportRecipeFile = useCallback((recipe: Recipe) => {
+		const jsonText = serializeRecipeFile(recipe);
+		const bytes = new TextEncoder().encode(jsonText);
+		const safeName =
+			recipe.name.replace(/[^a-z0-9_-]+/gi, "_") || "kndataflow_recipe";
+		triggerBrowserDownload(
+			bytes,
+			`${safeName}.kndf.json`,
+			"application/json;charset=utf-8",
+		);
+	}, []);
+
+	const importRecipeFile = useCallback(
+		async (file: File) => {
+			const text = await file.text();
+			const parsed = parseRecipeFile(text);
+			if (!parsed.ok) {
+				setStatusBanner({
+					kind: "error",
+					text: formatFaultMessage(parsed.fault, locale),
+				});
+				return false;
+			}
+			const saved = await recipeStoreRef.current.save(parsed.recipe);
+			if (saved.ok) {
+				const list = await recipeStoreRef.current.list();
+				setRecipes(list.recipes);
+				setRecipeWarning(list.warning ?? null);
+				if (descriptorRef.current) {
+					const rebound = rebindRecipeToColumns(
+						parsed.recipe,
+						descriptorRef.current.columns,
+					);
+					if (
+						rebound.ambiguousDecisions.length > 0 ||
+						rebound.missingSlots.length > 0
+					) {
+						setRecipeDriftWarning({
+							recipeName: parsed.recipe.name,
+							ambiguousCount: rebound.ambiguousDecisions.length,
+							missingSlots: rebound.missingSlots,
+						});
+					} else {
+						setRecipeDriftWarning(null);
+					}
+					await commitPlanSteps(rebound.plan.steps, true);
+				}
+				setStatusBanner({
+					kind: "success",
+					text:
+						locale === "vi"
+							? `Đã nhập công thức "${parsed.recipe.name}".`
+							: `Imported recipe "${parsed.recipe.name}".`,
+				});
+				return true;
+			}
+			return false;
+		},
+		[locale, commitPlanSteps],
+	);
+
+	const loadReferenceTable = useCallback(
+		async (file: File) => {
+			const client = clientRef.current;
+			if (!client) return null;
+			const meta = await client.loadReferenceTable(file);
+			if (!meta) {
+				setStatusBanner({
+					kind: "error",
+					text:
+						locale === "vi"
+							? `Không thể đọc bảng tham chiếu ${file.name}.`
+							: `Could not load reference table ${file.name}.`,
+				});
+				return null;
+			}
+			setReferenceTableMeta(meta);
+			setStatusBanner({
+				kind: meta.threatsDetected > 0 ? "warning" : "success",
+				text:
+					locale === "vi"
+						? `Đã nạp bảng tham chiếu ${meta.name} (${meta.rowCount.toLocaleString()} dòng${meta.threatsDetected > 0 ? `, cảnh báo ${meta.threatsDetected} chuỗi nghi vấn` : ""}).`
+						: `Loaded reference table ${meta.name} (${meta.rowCount.toLocaleString()} rows${meta.threatsDetected > 0 ? `, ${meta.threatsDetected} security alert(s)` : ""}).`,
+			});
+			return meta;
+		},
+		[locale],
+	);
+
+	const searchRawRows = useCallback(async (query: string) => {
+		const client = clientRef.current;
+		if (!client) return null;
+		const res = await client.searchPage("raw", query, 0, 200);
+		return res ? { total: res.total, rows: res.rows } : null;
+	}, []);
+
+	const searchVerifiedRows = useCallback(async (query: string) => {
+		const client = clientRef.current;
+		if (!client) return null;
+		const runId = manifestRef.current?.runId;
+		const res = await client.searchPage("verified", query, 0, 200, runId);
+		return res ? { total: res.total, rows: res.rows } : null;
+	}, []);
+
+	const runBatchFiles = useCallback(
+		async (files: File[]) => {
+			const client = clientRef.current;
+			if (!client || files.length === 0) return;
+			setBatchRunning(true);
+			const baseRecipe =
+				descriptorRef.current && plan.steps.length > 0
+					? extractRecipeFromPlan(
+							plan,
+							descriptorRef.current.columns,
+							"BatchRun",
+						)
+					: null;
+			const results: Array<{
+				id: string;
+				filename: string;
+				format: string;
+				status: "ok" | "error";
+				inputRows: number;
+				outputRows: number;
+				healthAfter: number | null;
+				threatsDetected: number;
+				cleanCsvBytes?: Uint8Array;
+				error?: string;
+			}> = [];
+
+			for (const file of files) {
+				const fmt = detectFileFormat(file);
+				const itemId = `${file.name}-${file.size}-${results.length}`;
+				try {
+					const bytes = new Uint8Array(await file.arrayBuffer());
+					const imp = await client.send("IMPORT", {
+						file,
+						filename: file.name,
+						format: fmt,
+						bytes,
+						options: {},
+					});
+					if (imp.status !== "OK" || !imp.data) {
+						results.push({
+							id: itemId,
+							filename: file.name,
+							format: fmt,
+							status: "error",
+							inputRows: 0,
+							outputRows: 0,
+							healthAfter: null,
+							threatsDetected: 0,
+							error: imp.error?.reason ?? imp.status,
+						});
+						continue;
+					}
+					const impData = imp.data as {
+						descriptor: SnapshotDescriptor;
+						importDiagnostics?: DiagnosticRecord[];
+					};
+					const threats = (impData.importDiagnostics ?? []).filter(
+						(d) =>
+							d.family === "DOM02" &&
+							(d.reason === "prompt_injection_detected" ||
+								d.reason === "formula_injection_detected"),
+					).length;
+					const targetSteps = baseRecipe
+						? rebindRecipeToColumns(baseRecipe, impData.descriptor.columns).plan
+								.steps
+						: [];
+					const batchPlan: Plan = { schemaVersion: 1, steps: targetSteps };
+					const prev = await client.send("PREVIEW", {
+						plan: batchPlan,
+						policy,
+						draftSeq: 1,
+					});
+					if (prev.status !== "OK") {
+						results.push({
+							id: itemId,
+							filename: file.name,
+							format: fmt,
+							status: "error",
+							inputRows: impData.descriptor.rowCount,
+							outputRows: impData.descriptor.rowCount,
+							healthAfter: null,
+							threatsDetected: threats,
+							error: prev.error?.reason ?? "preview_failed",
+						});
+						continue;
+					}
+					const app = await client.send("APPROVE", {
+						plan: batchPlan,
+						policy,
+						draftSeq: 1,
+						emptyResultConfirmed: true,
+					});
+					if (app.status !== "OK" || !app.data) {
+						results.push({
+							id: itemId,
+							filename: file.name,
+							format: fmt,
+							status: "error",
+							inputRows: impData.descriptor.rowCount,
+							outputRows: 0,
+							healthAfter: null,
+							threatsDetected: threats,
+							error: app.error?.reason ?? "approve_failed",
+						});
+						continue;
+					}
+					const grant = (app.data as { grant: ApprovalGrant }).grant;
+					const run = await client.send("RUN", {
+						plan: batchPlan,
+						policy,
+						grant,
+					});
+					if (run.status !== "OK" || !run.data) {
+						results.push({
+							id: itemId,
+							filename: file.name,
+							format: fmt,
+							status: "error",
+							inputRows: impData.descriptor.rowCount,
+							outputRows: 0,
+							healthAfter: null,
+							threatsDetected: threats,
+							error: run.error?.reason ?? "run_failed",
+						});
+						continue;
+					}
+					const runManifest = (run.data as { manifest: VerifiedRunManifest })
+						.manifest;
+					const exp = await client.send("EXPORT", {
+						runId: runManifest.runId,
+						format: "csv",
+						options: {},
+					});
+					const csvBytes =
+						exp.status === "OK" && exp.data
+							? (exp.data as { artifact?: { bytes?: Uint8Array } }).artifact
+									?.bytes
+							: undefined;
+					results.push({
+						id: itemId,
+						filename: file.name,
+						format: impData.descriptor.format,
+						status: "ok",
+						inputRows: impData.descriptor.rowCount,
+						outputRows: runManifest.verifiedRowCount,
+						healthAfter: runManifest.healthAfterRetained.score,
+						threatsDetected: threats,
+						cleanCsvBytes: csvBytes,
+					});
+				} catch (err) {
+					results.push({
+						id: itemId,
+						filename: file.name,
+						format: fmt,
+						status: "error",
+						inputRows: 0,
+						outputRows: 0,
+						healthAfter: null,
+						threatsDetected: 0,
+						error: err instanceof Error ? err.message : "batch_failed",
+					});
+				}
+			}
+
+			setBatchResults(results);
+			setBatchRunning(false);
+		},
+		[plan, policy],
+	);
+
+	const downloadBatchCsv = useCallback(
+		(idx: number) => {
+			const item = batchResults[idx];
+			if (!item?.cleanCsvBytes) return;
+			const base = item.filename.replace(/\.[^.]+$/, "");
+			triggerBrowserDownload(
+				item.cleanCsvBytes,
+				`${base}_cleaned.csv`,
+				"text/csv;charset=utf-8",
+			);
+		},
+		[batchResults],
 	);
 
 	const deleteSavedRecipe = useCallback(async (recipeId: string) => {
@@ -1801,6 +2169,7 @@ export function useDataFlowWorkspace() {
 		setIntentResult(null);
 		setAiResult(null);
 		setExportDashboard(null);
+		setRecipeDriftWarning(null);
 		setStage("import");
 	}, [abortPendingAiRequests, setStage]);
 
@@ -1864,7 +2233,11 @@ export function useDataFlowWorkspace() {
 							enabled: true,
 							op: "normalize_date",
 							columnId,
-							inputFormat: policy.locale === "en-US" ? "MDY" : "DMY",
+							inputFormat: inferDateFormatFromSamples(
+								samples,
+								columnId,
+								policy.locale,
+							),
 							onInvalid: "keep_and_flag",
 						},
 					],
@@ -2024,6 +2397,7 @@ export function useDataFlowWorkspace() {
 		moveStep,
 		updateBoundRules,
 		applyOutlierFilter,
+		applyWinsorizeStep,
 		inspectNode,
 		loadOutlierForColumn,
 		analyzePromptLocal,
@@ -2037,6 +2411,17 @@ export function useDataFlowWorkspace() {
 		saveCurrentPlanAsRecipe,
 		applySavedRecipe,
 		deleteSavedRecipe,
+		recipeDriftWarning,
+		exportRecipeFile,
+		importRecipeFile,
+		referenceTableMeta,
+		loadReferenceTable,
+		batchResults,
+		batchRunning,
+		runBatchFiles,
+		downloadBatchCsv,
+		searchRawRows,
+		searchVerifiedRows,
 		resetWorkspace,
 	};
 }

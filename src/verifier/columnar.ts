@@ -1,4 +1,8 @@
-import { executePlanStep, type StageState } from "../compiler/transforms.ts";
+import {
+	executePlanStep,
+	type StageReferenceTable,
+	type StageState,
+} from "../compiler/transforms.ts";
 import {
 	type CanonicalCell,
 	type CanonicalRow,
@@ -64,6 +68,7 @@ export async function verifyColumnarReadback(
 	policy: PolicySnapshot,
 	stage: ColumnarReadback,
 	checkCancelled: () => void,
+	referenceTable?: StageReferenceTable | null,
 ): Promise<Fault | null> {
 	const mismatch = (reason: string, safeArgs: Fault["safeArgs"] = {}) =>
 		createFault({ code: "VERIFY_FAILED", phase: "VERIFY", reason, safeArgs });
@@ -74,6 +79,7 @@ export async function verifyColumnarReadback(
 		columns: snapshot.columns,
 		rows: [],
 		aggregateViews: {},
+		...(referenceTable ? { referenceTable } : {}),
 	};
 	const expectedSchema = steps.reduce(
 		(state, step) => executePlanStep(state, step, policy).nextState,
@@ -92,7 +98,11 @@ export async function verifyColumnarReadback(
 	const globalStep = steps.some(
 		(s) =>
 			s.op === "aggregate_group" ||
-			(s.op === "fill_missing" && s.source.kind === "statistic"),
+			s.op === "lookup_join" ||
+			(s.op === "fill_missing" && s.source.kind === "statistic") ||
+			(s.op === "standardize_categories" && s.mode === "key_collision") ||
+			(s.op === "deduplicate" &&
+				(s.fuzzy === true || s.keep === "most_complete")),
 	);
 	const cells = snapshot.rowCount * expectedSchema.length;
 	if (

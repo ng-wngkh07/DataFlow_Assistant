@@ -118,6 +118,17 @@ export {
 	parseExtractedGenresCell,
 } from "./genres-extract.ts";
 export {
+	detectXmlXxePayload,
+	type InputThreatKind,
+	type InputThreatMatch,
+	sanitizeUntrustedString,
+	scanObjectDeepForPromptInjection,
+	scanTextForAnyThreat,
+	scanTextForFormulaInjection,
+	scanTextForMarkupXss,
+	scanTextForPromptInjection,
+} from "./input-security.ts";
+export {
 	type ColumnLineageSummary,
 	computePlanLineage,
 	describeStepHuman,
@@ -133,6 +144,7 @@ export {
 	buildDiagnosticSuggestions,
 	type DisambiguationCandidate,
 	type DisambiguationItem,
+	inferDateFormatFromSamples,
 	parseNaturalIntentRich,
 	parseNaturalIntentToSteps,
 	type RichIntentParseResult,
@@ -163,6 +175,7 @@ export {
 	FormulaExprAstSchema,
 	inspectFormulaAst,
 	inspectPredicateTree,
+	lookupJoinDerivedColId,
 	type Plan,
 	PlanSchema,
 	type PlanStep,
@@ -174,6 +187,13 @@ export {
 	type UnknownPolicy,
 	UnknownPolicySchema,
 } from "./plan.ts";
+export {
+	DEFAULT_QUALITY_GATE_POLICY,
+	evaluateQualityGate,
+	type QualityGateCheck,
+	type QualityGatePolicy,
+	type QualityGateResult,
+} from "./quality-gate.ts";
 export {
 	CURATED_RECIPE_CATALOG,
 	type CuratedRecipeTemplate,
@@ -191,6 +211,7 @@ export {
 	ColumnDescriptorSchema,
 	type ColumnProfileStats,
 	ColumnProfileStatsSchema,
+	detectUniversalFormat,
 	type FinalEnvelope,
 	FinalEnvelopeSchema,
 	type FinalStatus,
@@ -218,6 +239,9 @@ export {
 	type SnapshotTable,
 	type StepEffectSummary,
 	StepEffectSummarySchema,
+	UNIVERSAL_FILE_ACCEPT,
+	type UniversalFileFormat,
+	UniversalFileFormatSchema,
 	type VerifiedRunManifest,
 	VerifiedRunManifestSchema,
 	type WorkerCommandOp,

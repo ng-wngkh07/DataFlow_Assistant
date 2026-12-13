@@ -6,6 +6,7 @@ import {
 	type Fault,
 	type Plan,
 	type PlanStep,
+	scanObjectDeepForPromptInjection,
 } from "../domain/index.ts";
 
 /**
@@ -69,7 +70,9 @@ export function extractRecipeFromPlan(
 				step.op === "trim_and_case" ||
 				step.op === "normalize_date" ||
 				step.op === "parse_currency" ||
-				step.op === "fill_missing"
+				step.op === "fill_missing" ||
+				step.op === "standardize_categories" ||
+				step.op === "winsorize_outliers"
 			) {
 				slotRole = colById.get(step.columnId)?.inferredRole ?? "unknown";
 				if (step.op === "trim_and_case") {
@@ -91,12 +94,36 @@ export function extractRecipeFromPlan(
 						config.stat = step.source.stat;
 						config.scale = step.source.scale;
 					}
+				} else if (step.op === "standardize_categories") {
+					config.mode = step.mode;
+					config.canonicalChoice = step.canonicalChoice;
+					if (step.mappings) config.mappings = step.mappings;
+				} else if (step.op === "winsorize_outliers") {
+					if (step.lowerBound !== undefined)
+						config.lowerBound = step.lowerBound;
+					if (step.upperBound !== undefined)
+						config.upperBound = step.upperBound;
+					config.scale = step.scale;
 				}
 			} else if (step.op === "deduplicate") {
 				config.mode = step.mode;
+				config.fuzzy = step.fuzzy;
+				config.keep = step.keep;
 				if (step.mode === "key" && step.columnIds?.[0]) {
 					slotRole = colById.get(step.columnIds[0])?.inferredRole ?? "id";
 				}
+			} else if (step.op === "split_column") {
+				slotRole = colById.get(step.sourceColumnId)?.inferredRole ?? "text";
+				config.delimiter = step.delimiter;
+				config.partIndex = step.partIndex;
+				config.trimParts = step.trimParts;
+				if (step.targetLabel) config.targetLabel = step.targetLabel;
+			} else if (step.op === "lookup_join") {
+				slotRole = colById.get(step.leftKeyColumnId)?.inferredRole ?? "id";
+				config.rightKeyColumn = step.rightKeyColumn;
+				config.bringColumns = step.bringColumns;
+				config.prefix = step.prefix;
+				config.flagOrphans = step.flagOrphans;
 			}
 
 			return {
@@ -152,15 +179,82 @@ export function rebindRecipeToColumns(
 		if (tpl.op === "deduplicate") {
 			const mode =
 				tpl.config.mode === "key" && targetColId ? "key" : "whole_row";
+			const keep =
+				tpl.config.keep === "most_complete" ? "most_complete" : "first_source";
+			const fuzzy = Boolean(tpl.config.fuzzy);
 			steps.push({
 				id: tpl.stepId,
 				enabled: true,
 				op: "deduplicate",
 				mode,
 				...(mode === "key" && targetColId ? { columnIds: [targetColId] } : {}),
-				keep: "first_source",
+				keep,
 				incompleteKey: "keep",
+				...(fuzzy ? { fuzzy: true } : {}),
 			});
+		} else if (tpl.op === "standardize_categories" && targetColId) {
+			steps.push({
+				id: tpl.stepId,
+				enabled: true,
+				op: "standardize_categories",
+				columnId: targetColId,
+				mode:
+					tpl.config.mode === "explicit_map" ? "explicit_map" : "key_collision",
+				canonicalChoice:
+					tpl.config.canonicalChoice === "first_seen"
+						? "first_seen"
+						: "most_frequent",
+				...(tpl.config.mappings && typeof tpl.config.mappings === "object"
+					? { mappings: tpl.config.mappings as Record<string, string> }
+					: {}),
+			});
+		} else if (tpl.op === "winsorize_outliers" && targetColId) {
+			steps.push({
+				id: tpl.stepId,
+				enabled: true,
+				op: "winsorize_outliers",
+				columnId: targetColId,
+				...(typeof tpl.config.lowerBound === "number"
+					? { lowerBound: tpl.config.lowerBound }
+					: {}),
+				...(typeof tpl.config.upperBound === "number"
+					? { upperBound: tpl.config.upperBound }
+					: {}),
+				scale: Number(tpl.config.scale ?? 2),
+			});
+		} else if (tpl.op === "split_column" && targetColId) {
+			const partIndex = Number(tpl.config.partIndex ?? 0);
+			steps.push({
+				id: tpl.stepId,
+				enabled: true,
+				op: "split_column",
+				sourceColumnId: targetColId,
+				delimiter: String(tpl.config.delimiter ?? ","),
+				targetColumnId: `${targetColId}_part${partIndex + 1}`,
+				...(typeof tpl.config.targetLabel === "string"
+					? { targetLabel: tpl.config.targetLabel }
+					: {}),
+				partIndex,
+				trimParts: Boolean(tpl.config.trimParts ?? true),
+			});
+		} else if (tpl.op === "lookup_join" && targetColId) {
+			const bring = Array.isArray(tpl.config.bringColumns)
+				? tpl.config.bringColumns.filter(
+						(v): v is string => typeof v === "string",
+					)
+				: [];
+			if (bring.length > 0 && typeof tpl.config.rightKeyColumn === "string") {
+				steps.push({
+					id: tpl.stepId,
+					enabled: true,
+					op: "lookup_join",
+					leftKeyColumnId: targetColId,
+					rightKeyColumn: tpl.config.rightKeyColumn,
+					bringColumns: bring,
+					prefix: String(tpl.config.prefix ?? "ref_"),
+					flagOrphans: Boolean(tpl.config.flagOrphans ?? true),
+				});
+			}
 		} else if (tpl.op === "trim_and_case" && targetColId) {
 			steps.push({
 				id: tpl.stepId,
@@ -371,5 +465,81 @@ export function createRecipeStore(options?: {
 				mode = "memory_fallback";
 			}
 		},
+	};
+}
+
+export const PortableRecipeEnvelopeSchema = z
+	.object({
+		format: z.literal("kndataflow-recipe"),
+		version: z.literal(1),
+		recipe: RecipeSchema,
+	})
+	.strict();
+
+/**
+ * Serializes a Recipe into a portable `.kndf.json` file payload.
+ */
+export function serializeRecipeFile(recipe: Recipe): string {
+	return JSON.stringify(
+		{
+			format: "kndataflow-recipe",
+			version: 1,
+			recipe,
+		},
+		null,
+		2,
+	);
+}
+
+/**
+ * Parses and validates an untrusted `.kndf.json` recipe file, blocking prompt-injection strings
+ * before binding onto any user workspace.
+ */
+export function parseRecipeFile(
+	jsonText: string,
+): { ok: true; recipe: Recipe } | { ok: false; fault: Fault } {
+	let parsedJson: unknown;
+	try {
+		parsedJson = JSON.parse(jsonText);
+	} catch {
+		return {
+			ok: false,
+			fault: createFault({
+				code: "INPUT_MALFORMED",
+				reason: "invalid_recipe_json",
+				phase: "STORAGE",
+			}),
+		};
+	}
+
+	const threat = scanObjectDeepForPromptInjection(parsedJson);
+	if (threat) {
+		return {
+			ok: false,
+			fault: createFault({
+				code: "INPUT_MALFORMED",
+				reason: "recipe_prompt_injection_blocked",
+				phase: "STORAGE",
+				safeArgs: { rule: threat.patternId },
+			}),
+		};
+	}
+
+	const envParsed = PortableRecipeEnvelopeSchema.safeParse(parsedJson);
+	if (envParsed.success) {
+		return { ok: true, recipe: envParsed.data.recipe };
+	}
+	const rawParsed = RecipeSchema.safeParse(parsedJson);
+	if (rawParsed.success) {
+		return { ok: true, recipe: rawParsed.data };
+	}
+
+	return {
+		ok: false,
+		fault: createFault({
+			code: "RECIPE_INVALID",
+			reason: "invalid_portable_recipe_schema",
+			phase: "STORAGE",
+		}),
 	};
 }
