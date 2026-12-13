@@ -19,11 +19,12 @@ function edgeApiMiddlewarePlugin(): Plugin {
 		) => void;
 	}) => {
 		middlewares.use((req, res, next) => {
-			const urlPath = (req.url ?? "/").split("?")[0];
+			const urlPath = (req.url ?? "/").split("?")[0] ?? "/";
 			if (
 				urlPath !== "/api/plan" &&
 				urlPath !== "/api/suggest" &&
-				urlPath !== "/api/dashboard"
+				urlPath !== "/api/dashboard" &&
+				!urlPath.startsWith("/api/bridge/study-agent/")
 			) {
 				next();
 				return;
