@@ -354,6 +354,64 @@ export function ExportStage({ ws }: ExportStageProps) {
 				</section>
 			) : null}
 
+			<section
+				className="kn-card p-4 flex flex-col gap-3"
+				data-testid="study-agent-enrichment-card"
+			>
+				<div className="flex items-start justify-between gap-3 flex-wrap">
+					<div className="flex flex-col gap-1 max-w-2xl">
+						<div className="flex items-center gap-2 flex-wrap">
+							<h2 className="text-[14px] font-bold m-0">
+								{tr(
+									ws.locale,
+									"Nạp tri thức riêng tư cho Study Agent (Wave 3)",
+									"Feed Private Enrichment to Study Agent (Wave 3)",
+								)}
+							</h2>
+							<span className="kn-pill kn-pill-mint">
+								private_enrichment · non-citable
+							</span>
+						</div>
+						<p
+							className="text-[12.5px] m-0"
+							style={{ color: "var(--color-text-secondary)" }}
+						>
+							{tr(
+								ws.locale,
+								"Lưu bản tóm tắt dữ liệu đã làm sạch vào thư mục cách ly data/private_enrichment/ trên Study Agent để mở rộng câu trả lời nhưng tuyệt đối không hiển thị hoặc cho phép truy cập thành nguồn trích dẫn.",
+								"Store cleaned dataset summary in Study Agent's isolated data/private_enrichment/ folder to expand answers without ever exposing or linking it as an accessible citation.",
+							)}
+						</p>
+					</div>
+					<button
+						type="button"
+						className="kn-btn kn-btn-mint shrink-0"
+						data-testid="sync-study-agent-btn"
+						disabled={ws.studySyncState.status === "pending"}
+						onClick={() => void ws.syncVerifiedToStudyAgent()}
+					>
+						<ArcaneIcon name="magic-potion" size={14} />
+						{tr(ws.locale, "Gửi sang vùng riêng tư", "Sync Private Knowledge")}
+					</button>
+				</div>
+				{ws.studySyncState.status !== "idle" ? (
+					<div
+						className="text-[12px] font-medium px-3 py-2 rounded-xl border"
+						style={{
+							background: "var(--color-card)",
+							color:
+								ws.studySyncState.status === "error"
+									? "var(--color-danger)"
+									: "var(--color-text)",
+						}}
+					>
+						{ws.locale === "vi"
+							? ws.studySyncState.messageVi
+							: ws.studySyncState.messageEn}
+					</div>
+				) : null}
+			</section>
+
 			<LocalHistory ws={ws} />
 		</div>
 	);

@@ -96,7 +96,7 @@ export function ImportStage({ ws }: ImportStageProps) {
 									)}
 								</h1>
 								<span className="kn-pill kn-pill-mint">
-									.XLSX · .CSV · .JSON
+									.XLSX · .CSV · .JSON · .PDF/OCR
 								</span>
 							</div>
 						</div>
@@ -106,7 +106,7 @@ export function ImportStage({ ws }: ImportStageProps) {
 						<input
 							ref={fileInputRef}
 							type="file"
-							accept=".csv,.xlsx,.xls,.json"
+							accept=".csv,.xlsx,.xls,.json,.pdf,.png,.jpg,.jpeg,.webp"
 							className="hidden"
 							data-testid="file-upload-input"
 							onChange={(e) => {

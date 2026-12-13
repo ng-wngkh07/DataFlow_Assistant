@@ -116,3 +116,11 @@ export interface ExportArtifactDownload {
 }
 
 export type IntentFeedbackState = RichIntentParseResult;
+
+export interface StudySyncState {
+	status: "idle" | "pending" | "success" | "error";
+	recordId?: string;
+	chunkCount?: number;
+	messageVi?: string;
+	messageEn?: string;
+}

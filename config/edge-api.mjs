@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { AI_GATEWAY_LIMITS, AiGatewayService } from "../src/edge/gateway.ts";
 import { createGeminiProvider } from "./gemini.mjs";
 import { createGroqProvider } from "./groq.mjs";
+import { createStudyBridgeApi } from "./study-bridge.mjs";
 
 function expandAllowedOrigins(origin, hostedOrigin) {
 	const set = new Set();
@@ -28,8 +29,12 @@ export function createEdgeApi(origin, hostedOrigin) {
 		fallback: createGroqProvider(process.env.DATAFLOW_GROQ_API_KEY),
 		allowedOrigins: expandAllowedOrigins(origin, hostedOrigin),
 	});
+	const studyBridge = createStudyBridgeApi(origin);
 	return async (request, response) => {
 		const endpoint = new URL(request.url ?? "/", origin).pathname;
+		if (endpoint.startsWith("/api/bridge/study-agent/")) {
+			return studyBridge(request, response);
+		}
 		if (
 			endpoint !== "/api/plan" &&
 			endpoint !== "/api/suggest" &&
