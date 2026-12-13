@@ -39,8 +39,6 @@ import {
 import { DataFlowWorkerClient } from "../../worker/client.ts";
 import { formatFaultMessage, type Locale, type ThemeMode } from "../i18n.ts";
 import { buildOfflineSampleFile, type OfflineSampleId } from "../samples.ts";
-import { captureDarkUiSnapshot } from "../vfx/captureDomSnapshot.ts";
-import type { ThemeTransitionState } from "../vfx/ThemeTransitionOverlay.tsx";
 import {
 	executeConsentedAiPlanRequest,
 	executeConsentedDashboardRequest,
@@ -64,6 +62,7 @@ import type {
 const THEME_STORAGE_KEY = "kndataflow_theme_v2";
 const LOCALE_STORAGE_KEY = "kndataflow_locale_v2";
 const REDUCED_MOTION_STORAGE_KEY = "kndataflow_reduced_motion_v2";
+const ONBOARDING_SEEN_KEY = "kndataflow_onboarding_seen_v1";
 
 interface DashboardQuerySpec {
 	runId: string;
@@ -174,7 +173,7 @@ function stripExt(fileName: string): string {
 	return fileName.replace(/\.(csv|xlsx|xls|json)$/i, "") || "dataset";
 }
 
-export function useDataFlowWorkspace(onSlashVisual?: () => void) {
+export function useDataFlowWorkspace() {
 	const clientRef = useRef<DataFlowWorkerClient | null>(null);
 	if (!clientRef.current) {
 		clientRef.current = new DataFlowWorkerClient();
@@ -196,7 +195,7 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 		} catch {
 			// Ignore storage denial
 		}
-		return "exorcist";
+		return "daylight";
 	});
 	const [reducedMotion, setReducedMotionState] = useState<boolean>(() => {
 		try {
@@ -215,11 +214,14 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 		return false;
 	});
 
-	const [transition, setTransition] = useState<ThemeTransitionState | null>(
-		null,
-	);
-	const transitionCounterRef = useRef(0);
-	const commitTimerRef = useRef<number | null>(null);
+	const [onboardingOpen, setOnboardingOpen] = useState<boolean>(() => {
+		try {
+			return localStorage.getItem(ONBOARDING_SEEN_KEY) !== "true";
+		} catch {
+			return true;
+		}
+	});
+	const [showGuideStrip, setShowGuideStrip] = useState<boolean>(true);
 
 	const [stage, setStageState] = useState<StageId>("import");
 	const [exportEntranceFromResults, setExportEntranceFromResults] =
@@ -246,6 +248,11 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 		createDefaultPolicy({ timezone: "UTC" }),
 	);
 	const [plan, setPlan] = useState<Plan>({ schemaVersion: 1, steps: [] });
+	const planStepsRef = useRef<PlanStep[]>([]);
+	const pastStepsRef = useRef<PlanStep[][]>([]);
+	const futureStepsRef = useRef<PlanStep[][]>([]);
+	const [canUndo, setCanUndo] = useState(false);
+	const [canRedo, setCanRedo] = useState(false);
 	const [profileReport, setProfileReport] = useState<ProfileReport | null>(
 		null,
 	);
@@ -337,6 +344,10 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 
 	useEffect(() => {
 		document.documentElement.dataset.theme = theme;
+		const meta = document.querySelector('meta[name="color-scheme"]');
+		if (meta instanceof HTMLMetaElement) {
+			meta.content = theme === "exorcist" ? "dark" : "light";
+		}
 		try {
 			localStorage.setItem(THEME_STORAGE_KEY, theme);
 		} catch {
@@ -401,9 +412,6 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 			setRecipeWarning(res.warning ?? null);
 		});
 		return () => {
-			if (commitTimerRef.current !== null) {
-				window.clearTimeout(commitTimerRef.current);
-			}
 			aiPlanSeqRef.current += 1;
 			aiPlanAbortRef.current?.abort();
 			aiDashSeqRef.current += 1;
@@ -420,37 +428,24 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 	const requestThemeSwitch = useCallback(
 		(nextTheme: ThemeMode) => {
 			if (nextTheme === theme) return;
-			if (commitTimerRef.current !== null) {
-				window.clearTimeout(commitTimerRef.current);
-				commitTimerRef.current = null;
-			}
-			const direction = nextTheme === "exorcist" ? "to-dark" : "to-light";
-			const id = ++transitionCounterRef.current;
-
-			if (reducedMotion) {
-				setTransition({ id, direction, capturedSnapshot: null });
-				setThemeState(nextTheme);
-				return;
-			}
-
-			if (direction === "to-light") {
-				const capturedSnapshot = captureDarkUiSnapshot();
-				setTransition({ id, direction, capturedSnapshot });
-				setThemeState(nextTheme);
-				onSlashVisual?.();
-			} else {
-				setTransition({ id, direction });
-				commitTimerRef.current = window.setTimeout(() => {
-					setThemeState(nextTheme);
-					commitTimerRef.current = null;
-				}, 520);
-			}
+			setThemeState(nextTheme);
 		},
-		[theme, reducedMotion, onSlashVisual],
+		[theme],
 	);
 
-	const clearTransition = useCallback((id: number) => {
-		setTransition((prev) => (prev?.id === id ? null : prev));
+	const openOnboarding = useCallback(() => {
+		setOnboardingOpen(true);
+	}, []);
+
+	const closeOnboarding = useCallback((markSeen = true) => {
+		setOnboardingOpen(false);
+		if (markSeen) {
+			try {
+				localStorage.setItem(ONBOARDING_SEEN_KEY, "true");
+			} catch {
+				// Ignore storage denial
+			}
+		}
 	}, []);
 
 	const setLocale = useCallback((next: Locale) => setLocaleState(next), []);
@@ -543,6 +538,7 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 			if (res.status === "OK" && res.data) {
 				const rep = res.data as PreviewReport;
 				setPreviewReport(rep);
+				setOutliers({ byColumn: {}, loadingColumnId: null });
 				return rep;
 			}
 			if (res.status === "ERROR" && res.error) {
@@ -667,6 +663,12 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 				setActiveFileName(file.name);
 				setPolicy(freshPolicy);
 				draftSeqRef.current = 0;
+				pastStepsRef.current = [];
+				futureStepsRef.current = [];
+				planStepsRef.current = [];
+				setCanUndo(false);
+				setCanRedo(false);
+				setAdvisorTab("suggestions");
 				setPlan({ schemaVersion: 1, steps: [] });
 				setPreviewReport(null);
 				setApprovalGrant(null);
@@ -737,7 +739,17 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 	);
 
 	const commitPlanSteps = useCallback(
-		async (nextSteps: PlanStep[], goToPlan = false) => {
+		async (nextSteps: PlanStep[], goToPlan = false, recordHistory = true) => {
+			if (recordHistory) {
+				pastStepsRef.current = [
+					...pastStepsRef.current.slice(-29),
+					planStepsRef.current,
+				];
+				futureStepsRef.current = [];
+			}
+			planStepsRef.current = nextSteps;
+			setCanUndo(pastStepsRef.current.length > 0);
+			setCanRedo(futureStepsRef.current.length > 0);
 			const nextPlan: Plan = { schemaVersion: 1, steps: nextSteps };
 			setPlan(nextPlan);
 			if (goToPlan) setStage("plan");
@@ -746,6 +758,22 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 		},
 		[invalidateDraftFence, policy, runPreview, setStage],
 	);
+
+	const undoPlan = useCallback(async () => {
+		const prev = pastStepsRef.current.at(-1);
+		if (!prev) return;
+		pastStepsRef.current = pastStepsRef.current.slice(0, -1);
+		futureStepsRef.current = [...futureStepsRef.current, planStepsRef.current];
+		await commitPlanSteps(prev, false, false);
+	}, [commitPlanSteps]);
+
+	const redoPlan = useCallback(async () => {
+		const next = futureStepsRef.current.at(-1);
+		if (!next) return;
+		futureStepsRef.current = futureStepsRef.current.slice(0, -1);
+		pastStepsRef.current = [...pastStepsRef.current, planStepsRef.current];
+		await commitPlanSteps(next, false, false);
+	}, [commitPlanSteps]);
 
 	const appendSteps = useCallback(
 		async (stepsToAdd: PlanStep[], goToPlan = false) => {
@@ -1758,6 +1786,12 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 		setPreviewReport(null);
 		setApprovalGrant(null);
 		setManifest(null);
+		pastStepsRef.current = [];
+		futureStepsRef.current = [];
+		planStepsRef.current = [];
+		setCanUndo(false);
+		setCanRedo(false);
+		setAdvisorTab("suggestions");
 		setPlan({ schemaVersion: 1, steps: [] });
 		setRawGrid({ total: 0, rows: [], loading: false });
 		setVerifiedGrid({ total: 0, rows: [], loading: false });
@@ -1770,14 +1804,160 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 		setStage("import");
 	}, [abortPendingAiRequests, setStage]);
 
+	const applyGridQuickAction = useCallback(
+		async (
+			columnId: string,
+			action:
+				| "trim"
+				| "sanitize_formula"
+				| "normalize_date"
+				| "parse_currency"
+				| "dedup"
+				| "filter_null"
+				| "fill_missing",
+			cellValue?: string,
+			goToPlan = false,
+		) => {
+			const id = `fix_${action}_${Date.now().toString().slice(-4)}`;
+			const col = descriptor?.columns.find((c) => c.columnId === columnId);
+			const samples = previewReport?.sampleRows ?? rawGrid.rows;
+			if (action === "trim") {
+				await appendSteps(
+					[
+						{
+							id,
+							enabled: true,
+							op: "trim_and_case",
+							columnId,
+							nfc: true,
+							trim: true,
+							collapseSpaces: true,
+							casing: "none",
+							locale: policy.locale,
+						},
+					],
+					goToPlan,
+				);
+			} else if (action === "sanitize_formula") {
+				await appendSteps(
+					[
+						{
+							id,
+							enabled: true,
+							op: "filter_rows",
+							predicate: {
+								kind: "compare",
+								columnId,
+								op: "neq",
+								value: { tag: "text", value: cellValue ?? "=CMD()" },
+							},
+							unknownPolicy: "keep",
+						},
+					],
+					goToPlan,
+				);
+			} else if (action === "normalize_date") {
+				await appendSteps(
+					[
+						{
+							id,
+							enabled: true,
+							op: "normalize_date",
+							columnId,
+							inputFormat: policy.locale === "en-US" ? "MDY" : "DMY",
+							onInvalid: "keep_and_flag",
+						},
+					],
+					goToPlan,
+				);
+			} else if (action === "parse_currency") {
+				const vals = samples.map((r) => r.values[columnId] ?? "");
+				const isUsd = vals.some(
+					(v) =>
+						/\$|\bUSD\b/i.test(v) || /\d{1,3}(?:,\d{3})+\.\d{1,2}\b/.test(v),
+				);
+				const isEur = !isUsd && vals.some((v) => /€|\bEUR\b/i.test(v));
+				await appendSteps(
+					[
+						{
+							id,
+							enabled: true,
+							op: "parse_currency",
+							columnId,
+							locale: isUsd || isEur ? "en-US" : "vi-VN",
+							currency: isEur ? "EUR" : isUsd ? "USD" : "VND",
+							scale: isUsd || isEur ? 2 : 0,
+							rounding: "half_up",
+							onInvalid: "keep_and_flag",
+						},
+					],
+					goToPlan,
+				);
+			} else if (action === "dedup") {
+				await appendSteps(
+					[
+						{
+							id,
+							enabled: true,
+							op: "deduplicate",
+							mode: "key",
+							columnIds: [columnId],
+							keep: "first_source",
+							incompleteKey: "keep",
+						},
+					],
+					goToPlan,
+				);
+			} else if (action === "filter_null") {
+				await appendSteps(
+					[
+						{
+							id,
+							enabled: true,
+							op: "filter_rows",
+							predicate: {
+								kind: "null_check",
+								columnId,
+								op: "not_null",
+							},
+							unknownPolicy: "drop",
+						},
+					],
+					goToPlan,
+				);
+			} else if (action === "fill_missing") {
+				const isNum =
+					col?.inferredType === "integer" || col?.inferredType === "decimal";
+				await appendSteps(
+					[
+						{
+							id,
+							enabled: true,
+							op: "fill_missing",
+							columnId,
+							source: isNum
+								? { kind: "statistic", stat: "median", scale: 2 }
+								: { kind: "literal", value: { tag: "text", value: "N/A" } },
+						},
+					],
+					goToPlan,
+				);
+			}
+		},
+		[appendSteps, descriptor, policy.locale, previewReport, rawGrid.rows],
+	);
+
 	return {
 		client: clientRef.current,
 		locale,
 		setLocale,
 		theme,
 		requestThemeSwitch,
-		transition,
-		clearTransition,
+		onboardingOpen,
+		openOnboarding,
+		closeOnboarding,
+		showGuideStrip,
+		setShowGuideStrip,
 		reducedMotion,
 		setReducedMotion,
 		stage,
@@ -1833,6 +2013,11 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 		runPreview,
 		appendSteps,
 		commitPlanSteps,
+		canUndo,
+		canRedo,
+		undoPlan,
+		redoPlan,
+		applyGridQuickAction,
 		toggleStepEnabled,
 		duplicateStep,
 		removeStep,

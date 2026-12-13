@@ -27,8 +27,8 @@ import {
 import { tr } from "../i18n.ts";
 
 const CHART_PALETTES = {
-	exorcist: ["#A855F7", "#2DD4BF", "#FBBF24", "#F472B6", "#38BDF8", "#A3E635"],
-	daylight: ["#7C3AED", "#0D9488", "#D97706", "#DB2777", "#0284C7", "#65A30D"],
+	daylight: ["#2563EB", "#0D9488", "#D97706", "#7C3AED", "#DB2777", "#0284C7"],
+	exorcist: ["#60A5FA", "#2DD4BF", "#FBBF24", "#A78BFA", "#F472B6", "#38BDF8"],
 } as const;
 
 export interface DashboardPanelProps {
@@ -39,8 +39,8 @@ export interface DashboardPanelProps {
 
 export function DashboardPanel({ ws, runId, columns }: DashboardPanelProps) {
 	const palette = CHART_PALETTES[ws.theme];
-	const axisTickColor = ws.theme === "exorcist" ? "#A39EC2" : "#5F577D";
-	const gridStrokeColor = ws.theme === "exorcist" ? "#2B2547" : "#DFD8F0";
+	const axisTickColor = ws.theme === "exorcist" ? "#94A3B8" : "#64748B";
+	const gridStrokeColor = ws.theme === "exorcist" ? "#334155" : "#E2E8F0";
 
 	const catColumns = useMemo(
 		() =>
@@ -180,7 +180,7 @@ export function DashboardPanel({ ws, runId, columns }: DashboardPanelProps) {
 	const tooltipStyle = {
 		backgroundColor: "var(--color-surface)",
 		borderColor: "var(--color-border-hover)",
-		borderRadius: 10,
+		borderRadius: 8,
 		color: "var(--color-text)",
 		fontSize: 12,
 	};
@@ -192,7 +192,7 @@ export function DashboardPanel({ ws, runId, columns }: DashboardPanelProps) {
 		>
 			{/* Chart Dimension Controls */}
 			<div className="kn-card p-3.5 flex items-center justify-between gap-3 flex-wrap">
-				<div className="flex items-center gap-2 flex-wrap">
+				<div className="flex items-center gap-2.5 flex-wrap">
 					<label className="flex items-center gap-1.5 text-[12px] font-semibold">
 						<span style={{ color: "var(--color-text-secondary)" }}>
 							{tr(ws.locale, "Nhóm / Trục X:", "Group / X:")}
@@ -205,8 +205,7 @@ export function DashboardPanel({ ws, runId, columns }: DashboardPanelProps) {
 								setXColId(nextX);
 								void refreshCustomCharts(nextX, yColId, agg);
 							}}
-							className="px-2.5 py-1 rounded-lg border text-[12px]"
-							style={{ background: "var(--color-surface)" }}
+							className="kn-select py-1 px-2.5 text-[12px]"
 						>
 							{columns.map((c) => (
 								<option key={c.columnId} value={c.columnId}>
@@ -228,8 +227,7 @@ export function DashboardPanel({ ws, runId, columns }: DashboardPanelProps) {
 								setYColId(nextY);
 								void refreshCustomCharts(xColId, nextY, agg);
 							}}
-							className="px-2.5 py-1 rounded-lg border text-[12px]"
-							style={{ background: "var(--color-surface)" }}
+							className="kn-select py-1 px-2.5 text-[12px]"
 						>
 							<option value="">{tr(ws.locale, "Đếm dòng", "Row count")}</option>
 							{numericColumns.map((c) => (
@@ -252,8 +250,7 @@ export function DashboardPanel({ ws, runId, columns }: DashboardPanelProps) {
 								setAgg(nextAgg);
 								void refreshCustomCharts(xColId, yColId, nextAgg, genreAttr);
 							}}
-							className="px-2.5 py-1 rounded-lg border text-[12px]"
-							style={{ background: "var(--color-surface)" }}
+							className="kn-select py-1 px-2.5 text-[12px]"
 						>
 							<option value="sum">SUM</option>
 							<option value="mean">AVG</option>
@@ -263,7 +260,7 @@ export function DashboardPanel({ ws, runId, columns }: DashboardPanelProps) {
 
 					<label className="flex items-center gap-1.5 text-[12px] font-semibold">
 						<span style={{ color: "var(--color-text-secondary)" }}>
-							{tr(ws.locale, "Phân bổ thể loại:", "Genre Attribution:")}
+							{tr(ws.locale, "Phân bổ:", "Attribution:")}
 						</span>
 						<select
 							value={genreAttr}
@@ -277,15 +274,14 @@ export function DashboardPanel({ ws, runId, columns }: DashboardPanelProps) {
 								setGenreAttr(nextAttr);
 								void refreshCustomCharts(xColId, yColId, agg, nextAttr);
 							}}
-							className="px-2.5 py-1 rounded-lg border text-[12px]"
-							style={{ background: "var(--color-surface)" }}
+							className="kn-select py-1 px-2.5 text-[12px]"
 						>
 							<option value="auto">Auto</option>
 							<option value="equal_split">
 								{tr(ws.locale, "Chia đều (equal_split)", "Equal split")}
 							</option>
 							<option value="primary">
-								{tr(ws.locale, "Thể loại chính (primary)", "Primary genre")}
+								{tr(ws.locale, "Giá trị chính (primary)", "Primary")}
 							</option>
 							<option value="none">
 								{tr(ws.locale, "Thô (none)", "None")}
@@ -312,7 +308,7 @@ export function DashboardPanel({ ws, runId, columns }: DashboardPanelProps) {
 				</div>
 			</div>
 
-			{/* 4-Chart Arcane Grid */}
+			{/* 4-Chart Grid */}
 			<div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
 				{/* 1. Bar Breakdown */}
 				<div
@@ -320,7 +316,7 @@ export function DashboardPanel({ ws, runId, columns }: DashboardPanelProps) {
 					data-testid="chart-card-bar"
 				>
 					<div className="flex items-center justify-between gap-2">
-						<h3 className="text-[13px] font-bold m-0">
+						<h3 className="text-[13.5px] font-bold m-0">
 							{tr(
 								ws.locale,
 								"Phân bổ theo danh mục (Bar)",
@@ -390,7 +386,7 @@ export function DashboardPanel({ ws, runId, columns }: DashboardPanelProps) {
 					data-testid="chart-card-area"
 				>
 					<div className="flex items-center justify-between gap-2">
-						<h3 className="text-[13px] font-bold m-0">
+						<h3 className="text-[13.5px] font-bold m-0">
 							{tr(ws.locale, "Xu hướng giá trị (Area)", "Value Trend (Area)")}
 						</h3>
 						{lineSeries ? (
@@ -405,7 +401,7 @@ export function DashboardPanel({ ws, runId, columns }: DashboardPanelProps) {
 								<AreaChart data={lineSeries.barOrLine}>
 									<defs>
 										<linearGradient
-											id="knArcaneAreaGrad"
+											id="knStudioAreaGrad"
 											x1="0"
 											y1="0"
 											x2="0"
@@ -414,7 +410,7 @@ export function DashboardPanel({ ws, runId, columns }: DashboardPanelProps) {
 											<stop
 												offset="5%"
 												stopColor={palette[1]}
-												stopOpacity={0.52}
+												stopOpacity={0.4}
 											/>
 											<stop
 												offset="95%"
@@ -437,8 +433,8 @@ export function DashboardPanel({ ws, runId, columns }: DashboardPanelProps) {
 										type="monotone"
 										dataKey="value"
 										stroke={palette[1]}
-										strokeWidth={2.4}
-										fill="url(#knArcaneAreaGrad)"
+										strokeWidth={2.2}
+										fill="url(#knStudioAreaGrad)"
 										isAnimationActive={false}
 									/>
 								</AreaChart>
@@ -464,7 +460,7 @@ export function DashboardPanel({ ws, runId, columns }: DashboardPanelProps) {
 					data-testid="chart-card-donut"
 				>
 					<div className="flex items-center justify-between gap-2">
-						<h3 className="text-[13px] font-bold m-0">
+						<h3 className="text-[13.5px] font-bold m-0">
 							{tr(
 								ws.locale,
 								"Tỷ trọng phân nhóm (Donut)",
@@ -557,7 +553,7 @@ export function DashboardPanel({ ws, runId, columns }: DashboardPanelProps) {
 					data-testid="chart-card-distribution"
 				>
 					<div className="flex items-center justify-between gap-2">
-						<h3 className="text-[13px] font-bold m-0">
+						<h3 className="text-[13.5px] font-bold m-0">
 							{histSeries?.histogram?.length
 								? tr(
 										ws.locale,

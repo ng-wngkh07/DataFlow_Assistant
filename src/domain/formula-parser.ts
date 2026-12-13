@@ -850,9 +850,12 @@ function tokenizeFormula(
 
 class AstParser {
 	private cursor = 0;
+	private readonly tokens: readonly FormulaToken[];
 	public readonly referencedCols = new Set<string>();
 
-	constructor(private readonly tokens: readonly FormulaToken[]) {}
+	constructor(tokens: readonly FormulaToken[]) {
+		this.tokens = tokens;
+	}
 
 	private peek(offset = 0): FormulaToken | undefined {
 		return this.tokens[this.cursor + offset];

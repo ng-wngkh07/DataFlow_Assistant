@@ -139,10 +139,10 @@ function buildXlsxAuditBytes(): Uint8Array {
 	const wb = XLSX.utils.book_new();
 	const ordersRows: unknown[][] = [
 		["order_id", "client", "created_at", "region", "revenue", "formula_note"],
-		["0001", "  Aura Studio ", "2026-03-01", "North", "$1,250.00", "ok"],
-		["0002", "Spectral Lab", "2026-03-02", "South", "$2,480.50", "=CMD()"],
-		["0003", "Moonlight Co  ", "03/03/2026", "Central", "$980.25", "ok"],
-		["0004", "Chibi Works", "2026-03-04", "North", "$4,120.00", "ok"],
+		["0001", "  Minh An Trading ", "2026-03-01", "North", "$1,250.00", "ok"],
+		["0002", "VietTech Co", "2026-03-02", "South", "$2,480.50", "=CMD()"],
+		["0003", "Hoa Sen Retail  ", "03/03/2026", "Central", "$980.25", "ok"],
+		["0004", "Pacific Logistics", "2026-03-04", "North", "$4,120.00", "ok"],
 	];
 	for (let i = 5; i <= 42; i += 1) {
 		ordersRows.push([
@@ -179,7 +179,7 @@ function buildJsonCustomersBytes(): Uint8Array {
 		return {
 			id: String(n).padStart(4, "0"),
 			trace_id: idx === 2 ? "9007199254740993" : String(9007199254740900 + n),
-			customer_name: n % 3 === 0 ? `   Arcane User ${n}  ` : `Arcane User ${n}`,
+			customer_name: n % 3 === 0 ? `   Khach Hang ${n}  ` : `Khach Hang ${n}`,
 			joined_date:
 				n % 5 === 0
 					? `${String((n % 26) + 1).padStart(2, "0")}/03/2026`
@@ -190,7 +190,7 @@ function buildJsonCustomersBytes(): Uint8Array {
 		};
 	});
 	const payload = {
-		source: "KNdataflow Offline Vault",
+		source: "KNdataflow Local Workspace",
 		records: rows,
 	};
 	return new TextEncoder().encode(JSON.stringify(payload, null, 2));

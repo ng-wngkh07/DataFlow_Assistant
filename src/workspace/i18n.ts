@@ -25,32 +25,92 @@ const DIAGNOSTIC_TITLES: Record<string, { vi: string; en: string }> = {
 		en: "Duplicate object keys or malformed JSON",
 	},
 	TXT01: {
+		vi: "Khoảng trắng thừa đầu/cuối hoặc nhiều dấu cách liên tiếp",
+		en: "Leading/trailing whitespace or repeated spaces",
+	},
+	TXT02: {
+		vi: "Chuỗi Unicode chưa chuẩn hóa NFC",
+		en: "Non-canonical Unicode string (needs NFC)",
+	},
+	TXT04: {
+		vi: "Ký tự điều khiển hoặc ký tự ẩn bất thường",
+		en: "Invisible or control characters detected",
+	},
+	TXT05: {
 		vi: "Chuỗi định danh có số 0 đứng đầu (giữ dạng văn bản)",
 		en: "Leading-zero identifier preserved as text",
 	},
-	TXT05: {
-		vi: "Khoảng trắng thừa / ký tự điều khiển ẩn",
-		en: "Extra whitespace or hidden control characters",
+	TXT07: {
+		vi: "Bản ghi trùng lặp toàn bộ dòng",
+		en: "Whole-row duplicate records detected",
+	},
+	TXT08: {
+		vi: "Trùng lặp khóa định danh (cùng ID nhiều dòng)",
+		en: "Duplicate key identifier values across rows",
 	},
 	NUM01: {
 		vi: "Số có dấu phân cách hàng nghìn hoặc đơn vị tiền tệ",
 		en: "Numeric values with thousand separators or currency",
 	},
+	NUM02: {
+		vi: "Chuỗi tiền tệ hoặc số sai định dạng",
+		en: "Malformed currency or numeric string",
+	},
 	NUM04: {
 		vi: "Giá trị ngoại lai đáng chú ý",
 		en: "Notable numeric outlier detected",
 	},
+	NUM09: {
+		vi: "Giá trị số ngoại lai thống kê (Tukey fences)",
+		en: "Statistical numeric outlier (Tukey fences)",
+	},
+	NUM10: {
+		vi: "Chưa đủ mẫu số để ước lượng ngưỡng ngoại lai",
+		en: "Insufficient numeric sample for outlier bounds",
+	},
 	DAT01: {
-		vi: "Cột ngày có định dạng chưa thống nhất",
-		en: "Inconsistent date formats across rows",
+		vi: "Chuỗi ngày sai định dạng hoặc không nhận diện được",
+		en: "Unparseable or invalid date format",
+	},
+	DAT02: {
+		vi: "Ngày không hợp lệ trên lịch",
+		en: "Invalid calendar date (e.g. Feb 30 or month 13)",
 	},
 	DAT03: {
-		vi: "Ngày không hợp lệ trên lịch",
-		en: "Calendar-invalid date value",
+		vi: "Cột ngày mơ hồ giữa DD/MM và MM/DD",
+		en: "Ambiguous DMY/MDY date values",
+	},
+	DAT04: {
+		vi: "Cột ngày trộn lẫn định dạng DMY và MDY",
+		en: "Mixed DMY and MDY date formats across rows",
 	},
 	DAT05: {
 		vi: "Ngày nối tiếp Excel lệch hệ mốc",
 		en: "Excel serial date system mismatch risk",
+	},
+	SCH03: {
+		vi: "Cột có giá trị trống hoặc thiếu dữ liệu",
+		en: "Column contains empty or missing values",
+	},
+	SCH04: {
+		vi: "Số lượng cột không đồng nhất giữa các dòng",
+		en: "Inconsistent column count across rows",
+	},
+	SCH05: {
+		vi: "Chuỗi biểu thị thiếu dữ liệu (N/A, null, -)",
+		en: "String sentinel for missing data (N/A, null, -)",
+	},
+	SCH06: {
+		vi: "Cột có kiểu dữ liệu pha trộn",
+		en: "Mixed data types within column",
+	},
+	DOM02: {
+		vi: "Phát hiện chuỗi kích hoạt công thức (=CMD / DDE)",
+		en: "Dangerous formula or CSV injection trigger",
+	},
+	DOM04: {
+		vi: "Phát hiện thông tin định danh nhạy cảm (PII)",
+		en: "Sensitive PII data detected",
 	},
 	KEY01: {
 		vi: "Khóa định danh bị trùng lặp",
@@ -109,5 +169,25 @@ export function formatFaultMessage(fault: Fault, locale: Locale): string {
 	};
 	const entry = map[reason];
 	if (entry) return entry[locale];
+	if (fault.code === "RESOURCE_LIMIT") {
+		const args = fault.safeArgs ?? {};
+		const actualMiB =
+			typeof args.actualMiB === "number"
+				? args.actualMiB
+				: typeof args.bytes === "number"
+					? Math.round(args.bytes / (1024 * 1024))
+					: null;
+		const limitMiB =
+			typeof args.limitMiB === "number"
+				? args.limitMiB
+				: typeof args.limit === "number"
+					? Math.round(args.limit / (1024 * 1024))
+					: null;
+		if (actualMiB !== null && limitMiB !== null) {
+			return locale === "vi"
+				? `Vượt giới hạn tài nguyên (${actualMiB} MiB > tối đa ${limitMiB} MiB): ${reason.replace(/_/g, " ")}.`
+				: `Resource limit exceeded (${actualMiB} MiB > max ${limitMiB} MiB): ${reason.replace(/_/g, " ")}.`;
+		}
+	}
 	return `[${fault.code}] ${reason.replace(/_/g, " ")}`;
 }

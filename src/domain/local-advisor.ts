@@ -197,11 +197,61 @@ function sampleBeforeAfterForStep(
 /**
  * Converts a DiagnosticRecord into a concrete, schema-valid PlanStep (1-click quick fix).
  */
+function detectCurrencySpecFromSamples(
+	sampleRows: readonly PreviewRowSample[],
+	columnId: string,
+	promptFolded = "",
+	defaultLocale: "vi-VN" | "en-US" = "vi-VN",
+): { locale: "en-US" | "vi-VN"; currency: string; scale: number } {
+	if (/\b(?:inr)\b|₹/.test(promptFolded)) {
+		return { locale: "en-US", currency: "INR", scale: 2 };
+	}
+	if (/\b(?:usd)\b|\$/.test(promptFolded)) {
+		return { locale: "en-US", currency: "USD", scale: 2 };
+	}
+	if (/\b(?:eur)\b|€/.test(promptFolded)) {
+		return { locale: "en-US", currency: "EUR", scale: 2 };
+	}
+	if (/\b(?:vnd|vndong|vnđ)\b|₫/.test(promptFolded)) {
+		return { locale: "vi-VN", currency: "VND", scale: 0 };
+	}
+
+	const vals = sampleRows
+		.map((r) => (r.values[columnId] ?? "").trim())
+		.filter((v) => v.length > 0);
+	if (vals.some((v) => /₹|\bINR\b/i.test(v))) {
+		return { locale: "en-US", currency: "INR", scale: 2 };
+	}
+	if (
+		vals.some(
+			(v) => /\$|\bUSD\b/i.test(v) || /\d{1,3}(?:,\d{3})+\.\d{1,2}\b/.test(v),
+		)
+	) {
+		return { locale: "en-US", currency: "USD", scale: 2 };
+	}
+	if (vals.some((v) => /€|\bEUR\b/i.test(v))) {
+		return { locale: "en-US", currency: "EUR", scale: 2 };
+	}
+	if (
+		vals.some(
+			(v) =>
+				/₫|\b(?:VND|VNĐ)\b|\d+\s*đ$/i.test(v) ||
+				/\d{1,3}(?:\.\d{3})+(?:,\d+)?/.test(v),
+		)
+	) {
+		return { locale: "vi-VN", currency: "VND", scale: 0 };
+	}
+	return defaultLocale === "en-US"
+		? { locale: "en-US", currency: "USD", scale: 2 }
+		: { locale: "vi-VN", currency: "VND", scale: 0 };
+}
+
 export function buildDiagnosticQuickFix(
 	diag: DiagnosticRecord,
 	columns: readonly ColumnDescriptor[],
 	policy: PolicySnapshot,
 	seqBase: number,
+	sampleRows: readonly PreviewRowSample[] = [],
 ): PlanStep | null {
 	const col = diag.columnId
 		? columns.find((c) => c.columnId === diag.columnId)
@@ -213,6 +263,17 @@ export function buildDiagnosticQuickFix(
 			enabled: true,
 			op: "deduplicate",
 			mode: "whole_row",
+			keep: "first_source",
+			incompleteKey: "keep",
+		};
+	}
+	if (diag.family === "TXT08" && col) {
+		return {
+			id: `fix_dedup_key_${col.columnId}_${seqBase}`,
+			enabled: true,
+			op: "deduplicate",
+			mode: "key",
+			columnIds: [col.columnId],
 			keep: "first_source",
 			incompleteKey: "keep",
 		};
@@ -242,7 +303,13 @@ export function buildDiagnosticQuickFix(
 				: { kind: "literal", value: { tag: "text", value: "N/A" } },
 		};
 	}
-	if ((diag.family === "DAT02" || diag.family === "DAT03") && col) {
+	if (
+		(diag.family === "DAT01" ||
+			diag.family === "DAT02" ||
+			diag.family === "DAT03" ||
+			diag.family === "DAT04") &&
+		col
+	) {
 		return {
 			id: `fix_date_${col.columnId}_${seqBase}`,
 			enabled: true,
@@ -252,15 +319,26 @@ export function buildDiagnosticQuickFix(
 			onInvalid: "keep_and_flag",
 		};
 	}
-	if ((diag.family === "NUM02" || diag.family === "NUM03") && col) {
+	if (
+		(diag.family === "NUM01" ||
+			diag.family === "NUM02" ||
+			diag.family === "NUM03") &&
+		col
+	) {
+		const spec = detectCurrencySpecFromSamples(
+			sampleRows,
+			col.columnId,
+			"",
+			policy.locale,
+		);
 		return {
 			id: `fix_curr_${col.columnId}_${seqBase}`,
 			enabled: true,
 			op: "parse_currency",
 			columnId: col.columnId,
-			locale: policy.locale,
-			currency: policy.locale === "vi-VN" ? "VND" : "USD",
-			scale: policy.locale === "vi-VN" ? 0 : 2,
+			locale: spec.locale,
+			currency: spec.currency,
+			scale: spec.scale,
 			rounding: "half_up",
 			onInvalid: "keep_and_flag",
 		};
@@ -305,16 +383,17 @@ export function buildDiagnosticSuggestions(
 	if (!profile || columns.length === 0) return [];
 	const out: RichSuggestion[] = [];
 	const seen = new Set<string>();
+	const seenSteps = new Set<string>();
 	let seq = seqStart;
 
 	const rank = (f: string) =>
 		f === "TXT01" || f === "TXT02"
 			? 1
-			: f === "TXT07"
+			: f === "TXT07" || f === "TXT08"
 				? 2
-				: f === "DAT02" || f === "DAT03"
+				: f === "DAT01" || f === "DAT02" || f === "DAT03" || f === "DAT04"
 					? 3
-					: f === "NUM02" || f === "NUM03"
+					: f === "NUM01" || f === "NUM02" || f === "NUM03"
 						? 4
 						: f === "SCH03" || f === "SCH05"
 							? 5
@@ -329,9 +408,15 @@ export function buildDiagnosticSuggestions(
 	for (const d of sorted) {
 		const key = `${d.family}:${d.columnId ?? "table"}`;
 		if (seen.has(key)) continue;
-		const step = buildDiagnosticQuickFix(d, columns, policy, seq);
+		const step = buildDiagnosticQuickFix(d, columns, policy, seq, sampleRows);
 		if (!step) continue;
+		const opKey =
+			step.op === "deduplicate"
+				? `deduplicate:${step.mode}:${(step.columnIds ?? []).join(",")}`
+				: `${step.op}:${"columnId" in step ? step.columnId : "table"}`;
+		if (seenSteps.has(opKey)) continue;
 		seen.add(key);
+		seenSteps.add(opKey);
 		seq += 1;
 
 		const colObj = d.columnId
@@ -350,11 +435,22 @@ export function buildDiagnosticSuggestions(
 		} else if (d.family === "TXT07") {
 			whyVi = `Phát hiện ${d.count} dòng trùng lặp hoàn toàn — cần loại bỏ để tránh tính đúp doanh thu/số lượng.`;
 			whyEn = `Found ${d.count} exact duplicate row(s) that would inflate counts or sums.`;
+		} else if (d.family === "TXT08") {
+			whyVi = `Cột khóa "${colName}" có ${d.count} mã định danh bị lặp lại — gộp theo khóa để mỗi mã chỉ giữ một bản ghi hợp lệ.`;
+			whyEn = `Key column "${colName}" has ${d.count} duplicate identifier(s) — deduplicate by key to preserve row uniqueness.`;
+		} else if (d.family === "NUM01" || d.family === "NUM02") {
+			whyVi = `Cột "${colName}" có ${d.count} chuỗi tiền tệ/số phân cách dấu — chuyển thành số thập phân để mở biểu đồ & tính toán ngoại lai.`;
+			whyEn = `Column "${colName}" has ${d.count} formatted currency/numeric string(s) — parse to numeric values to unlock analytics & outlier detection.`;
 		} else if (d.family === "SCH03" || d.family === "SCH05") {
 			whyVi = `Có ${d.count} ô trống/thiếu tại "${colName}" — điền giá trị chuẩn để biểu đồ & tổng hợp không bị khuyết.`;
 			whyEn = `Found ${d.count} missing cell(s) in "${colName}" — imputing keeps downstream calculations complete.`;
-		} else if (d.family === "DAT02" || d.family === "DAT03") {
-			whyVi = `Cột ngày "${colName}" có ${d.count} dòng sai lịch hoặc mơ hồ DMY/MDY — chuẩn hóa về ISO YYYY-MM-DD (giữ & gắn cờ dòng lỗi).`;
+		} else if (
+			d.family === "DAT01" ||
+			d.family === "DAT02" ||
+			d.family === "DAT03" ||
+			d.family === "DAT04"
+		) {
+			whyVi = `Cột ngày "${colName}" có ${d.count} dòng sai lịch hoặc trộn DMY/MDY — chuẩn hóa về ISO YYYY-MM-DD (giữ & gắn cờ dòng lỗi).`;
 			whyEn = `Date column "${colName}" has ${d.count} invalid or ambiguous values — normalize to ISO YYYY-MM-DD (keep & flag invalid).`;
 		} else if (d.family === "DOM02") {
 			whyVi = `Cột định lượng "${colName}" có ${d.count} giá trị âm bất thường — cân nhắc lọc ≥ 0 sau khi xem trước.`;
@@ -433,6 +529,46 @@ export function buildDiagnosticSuggestions(
 				exampleBefore: example.before,
 				exampleAfter: example.after,
 				step,
+			});
+		}
+
+		let formulaSecEmitted = false;
+		for (const col of columns) {
+			if (formulaSecEmitted || col.derivedFromStepId) continue;
+			const triggerVal = sampleRows
+				.map((r) => (r.values[col.columnId] ?? "").trim())
+				.find(
+					(v) =>
+						v.length > 0 && /^[=+@-]/.test(v) && !/^-\d+(?:[.,]\d+)?$/.test(v),
+				);
+			if (!triggerVal) continue;
+			formulaSecEmitted = true;
+			const secStep: PlanStep = {
+				id: `sugg_sec_formula_${col.columnId}_${seq++}`,
+				enabled: true,
+				op: "filter_rows",
+				predicate: {
+					kind: "compare",
+					columnId: col.columnId,
+					op: "neq",
+					value: { tag: "text", value: triggerVal },
+				},
+				unknownPolicy: "keep",
+			};
+			out.push({
+				id: `sugg-proactive-formula-${col.columnId}`,
+				source: "proactive",
+				confidence: "high",
+				titleVi: `Loại bỏ chuỗi kích hoạt công thức (${col.displayLabel})`,
+				titleEn: `Filter formula-injection payload (${col.displayLabel})`,
+				whyVi: `Phát hiện chuỗi "${triggerVal}" bắt đầu bằng ký tự công thức tại cột "${col.displayLabel}" — nên lọc bỏ trước khi xuất Excel/CSV.`,
+				whyEn: `Detected dangerous formula prefix "${triggerVal}" in "${col.displayLabel}" — filter it out before exporting to Excel/CSV.`,
+				impactVi: `Lọc các dòng có ${col.displayLabel} ≠ ${triggerVal}`,
+				impactEn: `Filter rows where ${col.displayLabel} ≠ ${triggerVal}`,
+				targetColumnLabels: [col.displayLabel],
+				exampleBefore: triggerVal,
+				exampleAfter: "(removed row)",
+				step: secStep,
 			});
 		}
 	}
@@ -1759,6 +1895,15 @@ export function parseNaturalIntentRich(
 					pushStep(step, clause);
 					continue;
 				}
+				const makeDedup = (c: ColumnDescriptor): PlanStep => ({
+					id: `nl_dedup_${seq}`,
+					enabled: true,
+					op: "deduplicate",
+					mode: "key",
+					columnIds: [c.columnId],
+					keep: "first_source",
+					incompleteKey: "keep",
+				});
 				disambiguations.push({
 					clause,
 					ambiguityType:
@@ -1770,8 +1915,13 @@ export function parseNaturalIntentRich(
 					messageEn: `Could not unambiguously resolve deduplication key "${keyHint}".`,
 					candidates:
 						res.status === "ambiguous"
-							? toDisambiguationCandidates(res.candidates)
-							: toAllColumnCandidates(virtualColumns),
+							? res.candidates.map((c) => ({
+									columnId: c.column.columnId,
+									displayLabel: c.column.displayLabel,
+									score: c.score,
+									suggestedStep: makeDedup(c.column),
+								}))
+							: toAllColumnCandidates(virtualColumns, makeDedup),
 				});
 				continue;
 			}
@@ -1830,6 +1980,15 @@ export function parseNaturalIntentRich(
 				if (tied.length === 1 && tied[0]) {
 					col = tied[0].column;
 				} else if (tied.length >= 2) {
+					const makeFill = (c: ColumnDescriptor): PlanStep => ({
+						id: `nl_fill_${seq}`,
+						enabled: true,
+						op: "fill_missing",
+						columnId: c.columnId,
+						source: isNumericCol(c)
+							? { kind: "statistic", stat: "median", scale: 2 }
+							: { kind: "literal", value: { tag: "text", value: "N/A" } },
+					});
 					fillAmbiguous = {
 						clause,
 						ambiguityType: "ambiguous_column",
@@ -1839,6 +1998,7 @@ export function parseNaturalIntentRich(
 							columnId: m.column.columnId,
 							displayLabel: m.column.displayLabel,
 							score: m.score,
+							suggestedStep: makeFill(m.column),
 						})),
 					};
 				} else {
@@ -1852,6 +2012,15 @@ export function parseNaturalIntentRich(
 					if (missDiagCols.length === 1) {
 						col = missDiagCols[0];
 					} else {
+						const makeFill = (c: ColumnDescriptor): PlanStep => ({
+							id: `nl_fill_${seq}`,
+							enabled: true,
+							op: "fill_missing",
+							columnId: c.columnId,
+							source: isNumericCol(c)
+								? { kind: "statistic", stat: "median", scale: 2 }
+								: { kind: "literal", value: { tag: "text", value: "N/A" } },
+						});
 						fillAmbiguous = {
 							clause,
 							ambiguityType:
@@ -1864,6 +2033,7 @@ export function parseNaturalIntentRich(
 								"Please select which column to fill missing values for.",
 							candidates: toAllColumnCandidates(
 								missDiagCols.length > 0 ? missDiagCols : virtualColumns,
+								makeFill,
 							),
 						};
 					}
@@ -2022,14 +2192,30 @@ export function parseNaturalIntentRich(
 
 		// 8. Parse currency
 		if (
-			/(tien|currency|vnd|usd|eur|chuyen.*so|parse.*currency|normalize.*currency)/.test(
+			/(tien|currency|vnd|usd|eur|chuyen.*so|doi.*tien|parse.*currency|normalize.*currency)/.test(
 				folded,
 			) &&
 			!/(tong hop|group|nhom|loc|filter|lon hon|nho hon|>|<|=)/.test(folded)
 		) {
-			const isUsd = /usd|\$/.test(folded);
-			const isEur = /eur|€/.test(folded);
-			const isInr = /\binr\b|₹/.test(folded);
+			const makeCurr = (c: ColumnDescriptor): PlanStep => {
+				const spec = detectCurrencySpecFromSamples(
+					sampleRows,
+					c.columnId,
+					folded,
+					policy.locale,
+				);
+				return {
+					id: `nl_curr_${seq}`,
+					enabled: true,
+					op: "parse_currency",
+					columnId: c.columnId,
+					locale: spec.locale,
+					currency: spec.currency,
+					scale: spec.scale,
+					rounding: "half_up",
+					onInvalid: "keep_and_flag",
+				};
+			};
 			const mentions = findClauseColumnMentions(clause, virtualColumns);
 			const topScore = mentions[0]?.score ?? 0;
 			const tied = mentions.filter((m) => topScore - m.score <= 5);
@@ -2047,12 +2233,22 @@ export function parseNaturalIntentRich(
 						columnId: m.column.columnId,
 						displayLabel: m.column.displayLabel,
 						score: m.score,
+						suggestedStep: makeCurr(m.column),
 					})),
 				});
 				continue;
 			} else {
 				const currCols = virtualColumns.filter(
-					(c) => c.inferredRole === "currency",
+					(c) =>
+						c.inferredRole === "currency" ||
+						diagnostics.some(
+							(d) =>
+								d.columnId === c.columnId &&
+								(d.family === "NUM01" || d.family === "NUM02"),
+						) ||
+						/(amount|revenue|price|cost|salary|total|tien|gia|doanh thu|don gia|chi phi)/.test(
+							foldVi(c.displayLabel),
+						),
 				);
 				if (currCols.length === 1) {
 					col = currCols[0];
@@ -2065,6 +2261,7 @@ export function parseNaturalIntentRich(
 						messageEn: "Please select which currency column to normalize.",
 						candidates: toAllColumnCandidates(
 							currCols.length > 0 ? currCols : virtualColumns,
+							makeCurr,
 						),
 					});
 					continue;
@@ -2072,17 +2269,7 @@ export function parseNaturalIntentRich(
 			}
 
 			if (col) {
-				const step: PlanStep = {
-					id: `nl_curr_${seq++}`,
-					enabled: true,
-					op: "parse_currency",
-					columnId: col.columnId,
-					locale: isUsd ? "en-US" : "vi-VN",
-					currency: isInr ? "INR" : isUsd ? "USD" : isEur ? "EUR" : "VND",
-					scale: isInr || isUsd || isEur ? 2 : 0,
-					rounding: "half_up",
-					onInvalid: "keep_and_flag",
-				};
+				const step = { ...makeCurr(col), id: `nl_curr_${seq++}` };
 				pushStep(step, clause);
 				continue;
 			}
@@ -2309,10 +2496,21 @@ export function parseNaturalIntentRich(
 		}
 
 		if (
-			/(bo dong (trong|rong|thieu|null)|xoa dong (trong|rong|thieu|null)|drop null|not null|khong rong|khong trong)/.test(
+			/(bo dong (trong|rong|thieu|null)|xoa dong (trong|rong|thieu|null)|loc gia tri rong|loc o rong|loc rong|loc bo.*(trong|rong|null)|filter (blank|empty|null)|remove (blank|empty)|drop null|not null|khong rong|khong trong)/.test(
 				folded,
 			)
 		) {
+			const makeNotNull = (c: ColumnDescriptor): PlanStep => ({
+				id: `nl_notnull_${seq}`,
+				enabled: true,
+				op: "filter_rows",
+				predicate: {
+					kind: "null_check",
+					columnId: c.columnId,
+					op: "not_null",
+				},
+				unknownPolicy: "drop",
+			});
 			const mentions = findClauseColumnMentions(clause, virtualColumns);
 			const topScore = mentions[0]?.score ?? 0;
 			const tied = mentions.filter((m) => topScore - m.score <= 5);
@@ -2330,35 +2528,40 @@ export function parseNaturalIntentRich(
 						columnId: m.column.columnId,
 						displayLabel: m.column.displayLabel,
 						score: m.score,
+						suggestedStep: makeNotNull(m.column),
 					})),
 				});
 				continue;
 			} else if (virtualColumns.length === 1) {
 				col = virtualColumns[0];
 			} else {
-				disambiguations.push({
-					clause,
-					ambiguityType: "unresolved_column",
-					messageVi: "Chưa rõ cột cần kiểm tra trống/null — vui lòng chọn cột.",
-					messageEn:
-						"Please select which column to filter out null/empty values.",
-					candidates: toAllColumnCandidates(virtualColumns),
-				});
-				continue;
+				const missingCols = virtualColumns.filter((c) =>
+					diagnostics.some(
+						(d) =>
+							d.columnId === c.columnId &&
+							(d.family === "SCH03" || d.family === "SCH05"),
+					),
+				);
+				if (missingCols.length === 1) {
+					col = missingCols[0];
+				} else {
+					const pool = missingCols.length > 0 ? missingCols : virtualColumns;
+					disambiguations.push({
+						clause,
+						ambiguityType:
+							missingCols.length > 1 ? "ambiguous_column" : "unresolved_column",
+						messageVi:
+							"Chưa rõ cột cần kiểm tra trống/null — vui lòng chọn cột.",
+						messageEn:
+							"Please select which column to filter out null/empty values.",
+						candidates: toAllColumnCandidates(pool, makeNotNull),
+					});
+					continue;
+				}
 			}
 
 			if (col) {
-				const step: PlanStep = {
-					id: `nl_notnull_${seq++}`,
-					enabled: true,
-					op: "filter_rows",
-					predicate: {
-						kind: "null_check",
-						columnId: col.columnId,
-						op: "not_null",
-					},
-					unknownPolicy: "drop",
-				};
+				const step = { ...makeNotNull(col), id: `nl_notnull_${seq++}` };
 				pushStep(step, clause);
 				continue;
 			}

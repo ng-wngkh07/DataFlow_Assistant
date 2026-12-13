@@ -425,6 +425,7 @@ export function profileSnapshot(
 		const samples: string[] = [];
 		let leadingZeroCount = 0;
 		const leadingZeroRids: number[] = [];
+		const formattedCurrencyRids: number[] = [];
 		let minStr: string | null = null;
 		let maxStr: string | null = null;
 		let minNum: number | null = null;
@@ -432,6 +433,7 @@ export function profileSnapshot(
 
 		const numericVals: (number | null)[] = [];
 		const role = policy.columnRoles[col.columnId] ?? col.inferredRole;
+		const idRowGroups = role === "id" ? new Map<string, number[]>() : null;
 		const lowerLabel = col.sourceLabel.toLowerCase();
 		const isEmailCol = /email/i.test(lowerLabel);
 		const isPhoneCol = /(phone|sdt|sđt|tel|mobile)/i.test(lowerLabel);
@@ -452,7 +454,13 @@ export function profileSnapshot(
 			if (targetType && cell && !matchesTarget(cell, targetType))
 				mismatchedRids.push(row.rid);
 			const display = canonicalCellDisplay(cell);
-			distinctSet.add(canonicalCellKey(cell));
+			const cellKey = canonicalCellKey(cell);
+			distinctSet.add(cellKey);
+			if (idRowGroups) {
+				const list = idRowGroups.get(cellKey);
+				if (list) list.push(row.rid);
+				else idRowGroups.set(cellKey, [row.rid]);
+			}
 			if (
 				samples.length < 6 &&
 				display.length > 0 &&
@@ -479,9 +487,24 @@ export function profileSnapshot(
 
 			if (cell?.tag === "text") {
 				const v = cell.value;
-				if (/^0\d+$/.test(v.trim())) {
+				const vt = v.trim();
+				if (/^0\d+$/.test(vt)) {
 					leadingZeroCount++;
 					if (leadingZeroRids.length < 500) leadingZeroRids.push(row.rid);
+				} else if (
+					col.inferredType === "text" &&
+					vt.length > 0 &&
+					!/^[=+@]/.test(vt) &&
+					classifyDateString(vt) === "unsupported" &&
+					/\d/.test(vt) &&
+					(/^(?:[$€£¥₫]\s*|(?:usd|vnd|vnđ|eur|jpy|gbp)\s+)?\(?[+-]?\d{1,3}(?:[.,\s]\d{3})+(?:[.,]\d+)?\)?(?:\s*(?:[$€£¥₫]|vnđ|vnd|usd|eur|đ))?$/i.test(
+						vt,
+					) ||
+						/^(?:(?:[$€£¥₫]|(?:usd|vnd|vnđ|eur)\b)\s*\(?[+-]?\d+(?:[.,]\d+)?\)?|\(?[+-]?\d+(?:[.,]\d+)?\)?\s*(?:[$€£¥₫]|vnđ|vnd|usd|eur|đ))$/i.test(
+							vt,
+						))
+				) {
+					formattedCurrencyRids.push(row.rid);
 				}
 				if (/^(?:n\/a|#n\/a|na|null|none|nan|-|--)$/i.test(v.trim()))
 					candidateTokenRids.push(row.rid);
@@ -525,6 +548,66 @@ export function profileSnapshot(
 				),
 				columnId: col.columnId,
 			});
+		if (idRowGroups) {
+			const dupKeyRids: number[] = [];
+			for (const rids of idRowGroups.values()) {
+				if (rids.length > 1) {
+					for (let i = 1; i < rids.length; i++) {
+						const rid = rids[i];
+						if (rid !== undefined) dupKeyRids.push(rid);
+					}
+				}
+			}
+			if (dupKeyRids.length > 0) {
+				diagnostics.push({
+					id: `prof-txt08-${col.columnId}`,
+					family: "TXT08",
+					reason: "duplicate_key_values",
+					ruleVersion: 1,
+					status: "VIOLATION",
+					severity: "warning",
+					scope: `column:${col.columnId}`,
+					columnId: col.columnId,
+					rid: dupKeyRids[0],
+					affectedRids: dupKeyRids.slice(0, 500),
+					count: dupKeyRids.length,
+					denominator: rows.length,
+					messageKey: "diag.txt08.duplicate_key", // gitleaks:allow (translation key)
+					safeArgs: { columnId: col.columnId, count: dupKeyRids.length },
+					suggestedOp: "remove_duplicates",
+				});
+			}
+		}
+		const nonMissingCount = Math.max(1, rows.length - missingRids.length);
+		const isCurrencyNamed =
+			/(amount|revenue|price|cost|salary|total|tien|gia|doanh thu|don gia|chi phi)/.test(
+				lowerLabel,
+			);
+		if (
+			formattedCurrencyRids.length > 0 &&
+			(formattedCurrencyRids.length / nonMissingCount >= 0.4 || isCurrencyNamed)
+		) {
+			diagnostics.push({
+				id: `prof-num01-${col.columnId}`,
+				family: "NUM01",
+				reason: "formatted_numeric_or_currency",
+				ruleVersion: 1,
+				status: "NEEDS_DECISION",
+				severity: "warning",
+				scope: `column:${col.columnId}`,
+				columnId: col.columnId,
+				rid: formattedCurrencyRids[0],
+				affectedRids: formattedCurrencyRids.slice(0, 500),
+				count: formattedCurrencyRids.length,
+				denominator: rows.length,
+				messageKey: "diag.num01.currency", // gitleaks:allow (translation key)
+				safeArgs: {
+					columnId: col.columnId,
+					count: formattedCurrencyRids.length,
+				},
+				suggestedOp: "parse_currency",
+			});
+		}
 		if (
 			!policy.columnRoles[col.columnId] &&
 			/^(?:field|value|column|cột)(?:[ _-]*\d+)?$/i.test(col.sourceLabel)

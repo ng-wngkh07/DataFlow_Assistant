@@ -8,11 +8,10 @@ import {
 
 interface FlowEdgeData extends Record<string, unknown> {
 	rowCountLabel?: string;
-	animatedEnergy?: boolean;
 	onQuickInsert?: () => void;
 }
 
-export type ArcaneFlowEdgeType = Edge<FlowEdgeData, "arcaneEdge">;
+export type FlowEdgeType = Edge<FlowEdgeData, "flowEdge">;
 
 export function FlowEdge({
 	id,
@@ -23,7 +22,7 @@ export function FlowEdge({
 	sourcePosition,
 	targetPosition,
 	data,
-}: EdgeProps<ArcaneFlowEdgeType>) {
+}: EdgeProps<FlowEdgeType>) {
 	const [edgePath, labelX, labelY] = getBezierPath({
 		sourceX,
 		sourceY,
@@ -39,21 +38,10 @@ export function FlowEdge({
 				id={id}
 				path={edgePath}
 				style={{
-					stroke: "var(--color-accent)",
-					strokeWidth: 2.2,
-					opacity: 0.72,
+					stroke: "var(--color-border-hover)",
+					strokeWidth: 2,
 				}}
 			/>
-			{data?.animatedEnergy ? (
-				<path
-					d={edgePath}
-					fill="none"
-					stroke="var(--color-secondary)"
-					strokeWidth={2.5}
-					className="kn-edge-energy"
-					style={{ pointerEvents: "none" }}
-				/>
-			) : null}
 
 			<EdgeLabelRenderer>
 				<div
@@ -69,7 +57,7 @@ export function FlowEdge({
 							className="kn-pill font-mono-code text-[10px]"
 							style={{
 								background: "var(--color-surface)",
-								borderColor: "var(--color-border-hover)",
+								borderColor: "var(--color-border)",
 								padding: "1px 7px",
 							}}
 						>
@@ -82,11 +70,11 @@ export function FlowEdge({
 							type="button"
 							onClick={data.onQuickInsert}
 							title="Chèn bước tại đây"
-							className="w-5 h-5 rounded-full flex items-center justify-center text-[12px] font-bold border shadow-sm hover:scale-110 transition-transform"
+							className="w-5 h-5 rounded-full flex items-center justify-center text-[12px] font-bold border shadow-sm hover:scale-105 transition-transform"
 							style={{
 								background: "var(--color-surface)",
-								borderColor: "var(--color-secondary)",
-								color: "var(--color-secondary-ink)",
+								borderColor: "var(--color-accent)",
+								color: "var(--color-accent-ink)",
 							}}
 						>
 							+

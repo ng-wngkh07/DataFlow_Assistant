@@ -1,3 +1,4 @@
+import { Download, Lock, Save, ShieldCheck, Unlock } from "lucide-react";
 import { useState } from "react";
 import {
 	type HistoryItem,
@@ -9,7 +10,6 @@ import {
 } from "../../storage/history.ts";
 import type { WorkspaceController } from "../controller/useDataFlowWorkspace.ts";
 import { tr } from "../i18n.ts";
-import { ArcaneIcon } from "../vfx/ArcaneIcon.tsx";
 
 export interface LocalHistoryProps {
 	ws: WorkspaceController;
@@ -68,35 +68,36 @@ export function LocalHistory({ ws }: LocalHistoryProps) {
 	return (
 		<section className="kn-card p-4 flex flex-col gap-3">
 			<div className="flex items-center justify-between gap-2 flex-wrap">
-				<div className="flex items-center gap-2">
-					<ArcaneIcon
-						name="magic-shield"
+				<div className="flex items-center gap-2.5">
+					<ShieldCheck
 						size={18}
 						style={{ color: "var(--color-secondary-ink)" }}
+						className="shrink-0"
 					/>
 					<div>
 						<h3 className="text-[13.5px] font-bold m-0">
 							{tr(
 								ws.locale,
-								"Kho Lưu Trữ Mã Hóa AES-256-GCM Tại Máy",
+								"Kho Lưu Trữ Mã Hóa Tại Máy (AES-256-GCM)",
 								"Encrypted Local Vault (AES-256-GCM)",
 							)}
 						</h3>
 						<p
-							className="text-[11.5px] m-0"
+							className="text-[12px] m-0"
 							style={{ color: "var(--color-text-secondary)" }}
 						>
 							{tr(
 								ws.locale,
-								"Lưu bản xuất sạch vào IndexedDB được mã hóa bằng mật khẩu riêng (PBKDF2 600k vòng).",
-								"Persist verified exports into IndexedDB sealed with PBKDF2 + AES-GCM.",
+								"Lưu bản xuất sạch vào trình duyệt, bảo vệ bằng mật khẩu riêng.",
+								"Store verified exports in browser IndexedDB sealed with PBKDF2 + AES-GCM.",
 							)}
 						</p>
 					</div>
 				</div>
 				{session ? (
 					<span className="kn-pill kn-pill-success">
-						✓ {tr(ws.locale, "Đã mở khóa", "Unlocked")}: {session.account}
+						<Unlock size={12} />
+						{tr(ws.locale, "Đã mở khóa", "Unlocked")}: {session.account}
 					</span>
 				) : null}
 			</div>
@@ -108,8 +109,7 @@ export function LocalHistory({ ws }: LocalHistoryProps) {
 						value={accountName}
 						onChange={(e) => setAccountName(e.target.value)}
 						placeholder="Vault ID"
-						className="px-3 py-1.5 rounded-lg border text-[12.5px]"
-						style={{ background: "var(--color-surface)" }}
+						className="kn-input text-[12.5px]"
 					/>
 					<input
 						type="password"
@@ -120,8 +120,7 @@ export function LocalHistory({ ws }: LocalHistoryProps) {
 							"Mật khẩu (>= 12 ký tự nếu tạo mới)",
 							"Passphrase (12+ chars to create)",
 						)}
-						className="px-3 py-1.5 rounded-lg border text-[12.5px] md:col-span-2"
-						style={{ background: "var(--color-surface)" }}
+						className="kn-input text-[12.5px] md:col-span-2"
 					/>
 					<div className="flex gap-2">
 						<button
@@ -129,6 +128,7 @@ export function LocalHistory({ ws }: LocalHistoryProps) {
 							className="kn-btn kn-btn-mint flex-1"
 							onClick={() => void handleUnlock(false)}
 						>
+							<Unlock size={13} />
 							{tr(ws.locale, "Mở khóa", "Unlock")}
 						</button>
 						<button
@@ -149,6 +149,7 @@ export function LocalHistory({ ws }: LocalHistoryProps) {
 							disabled={!ws.latestExportBytes}
 							onClick={() => void handleSaveLatest()}
 						>
+							<Save size={14} />
 							{tr(
 								ws.locale,
 								ws.latestExportBytes
@@ -168,6 +169,7 @@ export function LocalHistory({ ws }: LocalHistoryProps) {
 								setItems([]);
 							}}
 						>
+							<Lock size={13} />
 							{tr(ws.locale, "Khóa lại", "Lock Vault")}
 						</button>
 					</div>
@@ -177,8 +179,7 @@ export function LocalHistory({ ws }: LocalHistoryProps) {
 							{items.map((item) => (
 								<div
 									key={item.id}
-									className="p-2.5 rounded-xl border flex items-center justify-between gap-2"
-									style={{ background: "var(--color-surface)" }}
+									className="kn-card-muted p-2.5 flex items-center justify-between gap-2"
 								>
 									<div className="min-w-0">
 										<div className="font-mono-code font-bold text-[12px] truncate">
@@ -196,6 +197,7 @@ export function LocalHistory({ ws }: LocalHistoryProps) {
 										className="kn-btn kn-btn-sm kn-btn-mint"
 										onClick={() => void handleDownloadArchived(item)}
 									>
+										<Download size={12} />
 										{tr(ws.locale, "Tải", "Download")}
 									</button>
 								</div>

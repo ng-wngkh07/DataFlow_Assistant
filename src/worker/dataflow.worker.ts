@@ -1,5 +1,5 @@
 import { importCsvBytes } from "../adapters/csv.ts";
-import type { StageState } from "../compiler/transforms.ts";
+import { executePlanStep, type StageState } from "../compiler/transforms.ts";
 import {
 	type AiGoalEnum,
 	AiGoalEnumSchema,
@@ -757,10 +757,34 @@ async function handleMessage(msg: Record<string, unknown>) {
 			});
 			return;
 		}
+		let targetRows = snap.rows;
+		const latestPreview = scheduler.getLatestPreview();
+		if (latestPreview && latestPreview.plan.steps.some((s) => s.enabled)) {
+			try {
+				let state: StageState = {
+					columns: snap.descriptor.columns.map((c) => ({ ...c })),
+					rows: snap.rows,
+					aggregateViews: {},
+				};
+				for (const step of latestPreview.plan.steps) {
+					if (!step.enabled) continue;
+					state = executePlanStep(state, step, latestPreview.policy).nextState;
+				}
+				targetRows = state.rows;
+			} catch {
+				targetRows = snap.rows;
+			}
+		} else {
+			const latestRun = scheduler.getLatestVerifiedRun();
+			if (latestRun) {
+				targetRows = latestRun.rows;
+			}
+		}
+
 		const vals: (number | null)[] = [];
 		const sortedFinite: number[] = [];
 		let unknownCount = 0;
-		for (const row of snap.rows) {
+		for (const row of targetRows) {
 			const n = canonicalCellToNumber(row.cells[columnId]);
 			vals.push(n);
 			if (n !== null) sortedFinite.push(n);

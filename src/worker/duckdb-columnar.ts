@@ -731,6 +731,17 @@ export class DuckDbColumnarSession {
 							`count(*) FILTER (WHERE NOT ${missing} AND (${rule.predicate})) AS "${p}${rule.family}",
 							 min(_rid, 500) FILTER (WHERE NOT ${missing} AND (${rule.predicate})) AS "${p}${rule.family}_rids"`,
 					),
+					...(col.inferredType === "text"
+						? (() => {
+								const tExpr = `TRIM(COALESCE(CAST(${cid} AS VARCHAR), ''))`;
+								const ltExpr = `LOWER(${tExpr})`;
+								const num01Pred = `NOT ${missing} AND NOT ${leadingZero} AND NOT regexp_matches(${tExpr}, '^([0-9]{4}-[0-9]{1,2}-[0-9]{1,2}|[0-9]{1,2}[/-][0-9]{1,2}[/-][0-9]{2,4})$') AND (regexp_matches(${ltExpr}, '^([$€£¥₫] *|(usd|vnd|vnđ|eur|jpy|gbp) +)?[(]?[+-]?[0-9]{1,3}([., ][0-9]{3})+([.,][0-9]+)?[)]?( *([$€£¥₫]|vnđ|vnd|usd|eur|đ))?$') OR regexp_matches(${ltExpr}, '^(([$€£¥₫]|(usd|vnd|vnđ|eur) +) *[(]?[+-]?[0-9]+([.,][0-9]+)?[)]?|[(]?[+-]?[0-9]+([.,][0-9]+)?[)]? *([$€£¥₫]|vnđ|vnd|usd|eur|đ))$'))`;
+								return [
+									`COUNT(*) FILTER (WHERE ${num01Pred})::BIGINT AS "${p}num01_cnt"`,
+									`min(_rid, 500) FILTER (WHERE ${num01Pred}) AS "${p}num01_rids"`,
+								];
+							})()
+						: []),
 					...(isNumType
 						? [
 								`count(*) FILTER (WHERE isfinite(${finite})) AS "${p}finite_n"`,
@@ -745,6 +756,7 @@ export class DuckDbColumnarSession {
 					col,
 					cid,
 					p,
+					missing,
 					numeric,
 					rules,
 					date,
@@ -759,7 +771,7 @@ export class DuckDbColumnarSession {
 			const batchRow = batchRes.toArray()[0]?.toJSON() ?? {};
 
 			for (const meta of colMeta) {
-				const { col, cid, p, numeric, rules, date, finite } = meta;
+				const { col, cid, p, missing, numeric, rules, date, finite } = meta;
 				const ruleStats: Record<string, unknown> = {};
 				for (const rule of rules) {
 					ruleStats[rule.family] = batchRow[`${p}${rule.family}`];
@@ -986,6 +998,64 @@ export class DuckDbColumnarSession {
 						columnId: col.columnId,
 					});
 				}
+				const effectiveRole =
+					policy.columnRoles[col.columnId] ?? col.inferredRole;
+				const nonMissing = totalRows - missingCount;
+				if (
+					effectiveRole === "id" &&
+					nonMissing > 0 &&
+					distinctCount < nonMissing
+				) {
+					const dupKeyCount = nonMissing - distinctCount;
+					diagnostics.push({
+						id: `col-txt08-${col.columnId}`,
+						...(await sourceRows(
+							rt,
+							`SELECT _rid FROM ${tableName} WHERE NOT ${missing} QUALIFY row_number() OVER (PARTITION BY ${cid} ORDER BY _rid) > 1`,
+						)),
+						family: "TXT08",
+						reason: "duplicate_key_values",
+						ruleVersion: 1,
+						status: "VIOLATION",
+						severity: "warning",
+						scope: `column:${col.columnId}`,
+						columnId: col.columnId,
+						count: dupKeyCount,
+						denominator: totalRows,
+						messageKey: "diag.txt08.duplicate_key", // gitleaks:allow (translation key)
+						safeArgs: { columnId: col.columnId, count: dupKeyCount },
+						suggestedOp: "remove_duplicates",
+					});
+				}
+				const num01Count = Number(batchRow[`${p}num01_cnt`] ?? 0);
+				const isCurrencyNamed =
+					/(amount|revenue|price|cost|salary|total|tien|gia|doanh thu|don gia|chi phi)/.test(
+						col.sourceLabel.toLowerCase(),
+					);
+				if (
+					col.inferredType === "text" &&
+					num01Count > 0 &&
+					(num01Count / Math.max(1, nonMissing) >= 0.4 || isCurrencyNamed)
+				) {
+					const num01Rids = toRidList(batchRow[`${p}num01_rids`]);
+					diagnostics.push({
+						id: `col-num01-${col.columnId}`,
+						family: "NUM01",
+						reason: "formatted_numeric_or_currency",
+						ruleVersion: 1,
+						status: "NEEDS_DECISION",
+						severity: "warning",
+						scope: `column:${col.columnId}`,
+						columnId: col.columnId,
+						rid: num01Rids[0],
+						affectedRids: num01Rids,
+						count: num01Count,
+						denominator: totalRows,
+						messageKey: "diag.num01.currency", // gitleaks:allow (translation key)
+						safeArgs: { columnId: col.columnId, count: num01Count },
+						suggestedOp: "parse_currency",
+					});
+				}
 				if (
 					!policy.columnRoles[col.columnId] &&
 					/^(?:field|value|column|cột)(?:[ _-]*\d+)?$/i.test(col.sourceLabel)
@@ -1130,9 +1200,16 @@ export class DuckDbColumnarSession {
 	}> {
 		const rt = await this.ensureRuntime();
 		const cid = quoteIdent(columnId);
+		let tableName: "working_table" | "raw_table" = "raw_table";
+		try {
+			await rt.conn.query(`SELECT ${cid} FROM working_table LIMIT 1;`);
+			tableName = "working_table";
+		} catch {
+			tableName = "raw_table";
+		}
 		const res = await rt.conn.query(`
       WITH nums AS (
-        SELECT TRY_CAST(${cid} AS DOUBLE) AS raw_v FROM raw_table
+        SELECT TRY_CAST(${cid} AS DOUBLE) AS raw_v FROM ${tableName}
       ),
       finite AS (
         SELECT CASE WHEN isfinite(raw_v) THEN raw_v ELSE NULL END AS v FROM nums
@@ -1179,13 +1256,13 @@ export class DuckDbColumnarSession {
 			const sampleSql =
 				stride === 1
 					? `SELECT TRY_CAST(${cid} AS DOUBLE) AS v
-             FROM raw_table
+             FROM ${tableName}
              WHERE isfinite(TRY_CAST(${cid} AS DOUBLE))
              ORDER BY v;`
 					: `SELECT v FROM (
                SELECT TRY_CAST(${cid} AS DOUBLE) AS v,
                       row_number() OVER (ORDER BY TRY_CAST(${cid} AS DOUBLE)) AS rn
-               FROM raw_table
+               FROM ${tableName}
                WHERE isfinite(TRY_CAST(${cid} AS DOUBLE))
              )
              WHERE rn = 1 OR rn = ${n} OR ((rn - 1) % ${stride}) = 0
@@ -1766,6 +1843,8 @@ export class DuckDbColumnarSession {
 					});
 				}
 				await rt.conn.query("DROP TABLE IF EXISTS norm_date_tmp;");
+				column.inferredType = "date";
+				column.inferredRole = "date";
 				writtenColumns = [step.columnId];
 			} else if (step.op === "normalize_date" || step.op === "parse_currency") {
 				const column = columns.find((c) => c.columnId === step.columnId);
@@ -1848,6 +1927,13 @@ export class DuckDbColumnarSession {
 								: `diag.${family.toLowerCase()}.invalid_date`,
 						safeArgs: { columnId: step.columnId, rid: stat.rid },
 					});
+				}
+				if (step.op === "normalize_date") {
+					column.inferredType = "date";
+					column.inferredRole = "date";
+				} else {
+					column.inferredType = "decimal";
+					column.inferredRole = "currency";
 				}
 				writtenColumns = [step.columnId];
 			} else if (step.op === "deduplicate") {

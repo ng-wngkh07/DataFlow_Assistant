@@ -1,10 +1,22 @@
-import { type ReactNode, useState } from "react";
+import {
+	Check,
+	Download,
+	FileSpreadsheet,
+	HelpCircle,
+	Info,
+	Moon,
+	Play,
+	ShieldCheck,
+	SlidersHorizontal,
+	Sun,
+	Table2,
+	UploadCloud,
+	X,
+} from "lucide-react";
+import type { ReactNode } from "react";
 import type { StageId } from "../controller/types.ts";
 import type { WorkspaceController } from "../controller/useDataFlowWorkspace.ts";
 import { tr } from "../i18n.ts";
-import { ArcaneIcon } from "../vfx/ArcaneIcon.tsx";
-import { BookmarkZombieParade } from "../vfx/BookmarkZombieParade.tsx";
-import { ChibiGhostAvatar } from "../vfx/ChibiGhostAvatar.tsx";
 
 export interface WorkspaceShellProps {
 	ws: WorkspaceController;
@@ -13,39 +25,73 @@ export interface WorkspaceShellProps {
 
 const NAV_ITEMS: Array<{
 	id: StageId;
-	icon: "cauldron" | "crystal-wand" | "crystal-ball" | "magic-potion";
+	stepNum: number;
 	labelVi: string;
 	labelEn: string;
 }> = [
 	{
 		id: "import",
-		icon: "cauldron",
-		labelVi: "Dữ liệu nguồn",
-		labelEn: "Source Data",
+		stepNum: 1,
+		labelVi: "Nhập dữ liệu",
+		labelEn: "Import",
 	},
 	{
 		id: "plan",
-		icon: "crystal-wand",
-		labelVi: "Quy trình",
-		labelEn: "Pipeline",
+		stepNum: 2,
+		labelVi: "Làm sạch",
+		labelEn: "Clean",
 	},
 	{
 		id: "results",
-		icon: "crystal-ball",
+		stepNum: 3,
 		labelVi: "Kết quả",
 		labelEn: "Results",
 	},
 	{
 		id: "export",
-		icon: "magic-potion",
-		labelVi: "Xuất dữ liệu",
+		stepNum: 4,
+		labelVi: "Xuất file",
 		labelEn: "Export",
 	},
 ];
 
-export function WorkspaceShell({ ws, children }: WorkspaceShellProps) {
-	const [sidebarCollapsed, setSidebarCollapsed] = useState(true);
+function getContextualHint(ws: WorkspaceController): string {
+	if (ws.stage === "import") {
+		if (!ws.descriptor) {
+			return tr(
+				ws.locale,
+				"Bước 1/4: Kéo thả tệp CSV, XLSX hoặc JSON vào khung bên dưới, hoặc chọn 1 bộ dữ liệu mẫu để trải nghiệm ngay.",
+				"Step 1/4: Drop a CSV, XLSX, or JSON file below, or pick a sample dataset to get started.",
+			);
+		}
+		return tr(
+			ws.locale,
+			"Bước 1/4 hoàn tất: Kiểm tra các cảnh báo được tô màu trong bảng, rồi nhấn 'Tiếp tục làm sạch'.",
+			"Step 1/4 ready: Review highlighted diagnostics below, then click 'Continue to Clean'.",
+		);
+	}
+	if (ws.stage === "plan") {
+		return tr(
+			ws.locale,
+			"Bước 2/4: Nhập yêu cầu hoặc chọn thao tác sửa ở cột trái, xem bảng cập nhật tức thì bên phải, rồi nhấn 'Duyệt & Chạy kiểm chứng'.",
+			"Step 2/4: Describe changes or add steps on the left, inspect the live preview table on the right, then click 'Approve & Run'.",
+		);
+	}
+	if (ws.stage === "results") {
+		return tr(
+			ws.locale,
+			"Bước 3/4: Đối chiếu điểm sức khỏe trước/sau, biểu đồ phân tích và bảng dữ liệu sạch, sau đó nhấn 'Xuất dữ liệu'.",
+			"Step 3/4: Review health score, analytics charts, and verified rows, then click 'Export Data'.",
+		);
+	}
+	return tr(
+		ws.locale,
+		"Bước 4/4: Chọn định dạng tệp muốn tải (.XLSX, .CSV, .JSON hoặc báo cáo .HTML ngoại tuyến).",
+		"Step 4/4: Pick a format to download 100% verified rows (.XLSX, .CSV, .JSON, or offline .HTML).",
+	);
+}
 
+export function WorkspaceShell({ ws, children }: WorkspaceShellProps) {
 	const hasData = Boolean(ws.descriptor);
 	const hasPreview = Boolean(ws.previewReport);
 	const hasVerified = Boolean(ws.manifest);
@@ -66,404 +112,382 @@ export function WorkspaceShell({ ws, children }: WorkspaceShellProps) {
 		return false;
 	};
 
+	const getDisabledTooltip = (id: StageId): string | undefined => {
+		if (id === "plan" && !hasData) {
+			return tr(
+				ws.locale,
+				"Hãy nhập một tệp dữ liệu trước",
+				"Import a dataset first",
+			);
+		}
+		if ((id === "results" || id === "export") && !hasVerified) {
+			return tr(
+				ws.locale,
+				"Hãy chạy 'Duyệt & Chạy kiểm chứng' ở bước Làm sạch trước",
+				"Run 'Approve & Run' on the Clean stage first",
+			);
+		}
+		return undefined;
+	};
+
 	const nextTheme = ws.theme === "exorcist" ? "daylight" : "exorcist";
 
 	return (
 		<div className="kn-app-shell">
-			<BookmarkZombieParade reducedMotion={ws.reducedMotion} />
-			<div className="kn-shell-columns">
-				<aside
-					aria-label={tr(ws.locale, "Điều hướng chính", "Primary navigation")}
-					className={`kn-sidebar ${sidebarCollapsed ? "is-collapsed" : ""}`}
-					data-testid="workspace-sidebar"
+			{/* Row 1: Primary Top Navigation Bar */}
+			<header className="kn-topbar">
+				<button
+					type="button"
+					className="order-1 flex items-center gap-2 bg-transparent border-0 p-1 rounded-lg hover:bg-[color:var(--color-card)] shrink-0"
+					onClick={() => ws.setStage("import")}
+					data-testid="brand-logo-button"
+					title="KNdataflow — Local-First Data Workspace"
 				>
-					<div className="flex flex-col gap-3">
-						<div
-							className={`flex ${sidebarCollapsed ? "flex-col items-center gap-2" : "items-center justify-between gap-2"}`}
-						>
+					<span
+						className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
+						style={{
+							background: "var(--color-accent)",
+							color: "#ffffff",
+						}}
+					>
+						<Table2 size={17} />
+					</span>
+					<span className="font-bold text-[15px] tracking-tight">
+						KNdataflow
+					</span>
+				</button>
+
+				<nav
+					className="kn-stepper order-3 md:order-2 w-full md:w-auto border-t md:border-t-0 pt-1.5 md:pt-0 justify-between md:justify-start"
+					aria-label={tr(ws.locale, "Các bước xử lý", "Workflow steps")}
+				>
+					{NAV_ITEMS.map((item) => {
+						const active = ws.stage === item.id;
+						const done = isStepDone(item.id);
+						const disabled = isStepDisabled(item.id);
+						return (
 							<button
+								key={item.id}
 								type="button"
-								className="kn-logo-btn flex-1 min-w-0"
-								onClick={() => ws.setStage("import")}
-								data-testid="brand-logo-button"
-								title="KNdataflow — Arcane Local-First Data Studio"
+								disabled={disabled}
+								onClick={() => ws.setStage(item.id)}
+								data-testid={`nav-stage-${item.id}`}
+								aria-current={active ? "step" : undefined}
+								title={getDisabledTooltip(item.id)}
+								className={`kn-step-tab ${active ? "is-active" : ""} ${done ? "is-done" : ""}`}
 							>
-								<ChibiGhostAvatar
-									variant="logo"
-									size={sidebarCollapsed ? 30 : 34}
-									reducedMotion={ws.reducedMotion}
-								/>
-								{!sidebarCollapsed ? (
-									<div className="kn-sidebar-text flex flex-col min-w-0">
-										<span className="font-bold text-[14.5px] tracking-tight truncate">
-											KNdataflow
-										</span>
-										<span
-											className="text-[10.5px] font-semibold truncate"
-											style={{ color: "var(--color-secondary-ink)" }}
-										>
-											Arcane Chibi Studio
-										</span>
-									</div>
-								) : null}
-							</button>
-
-							<button
-								type="button"
-								onClick={() => setSidebarCollapsed((v) => !v)}
-								className="kn-btn kn-btn-sm kn-sidebar-collapse-btn"
-								style={{ padding: "5px 7px" }}
-								aria-label={tr(
-									ws.locale,
-									sidebarCollapsed ? "Mở rộng thanh bên" : "Thu gọn thanh bên",
-									sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar",
-								)}
-								data-testid="sidebar-collapse-btn"
-							>
-								{sidebarCollapsed ? "»" : "«"}
-							</button>
-						</div>
-
-						<nav
-							className="flex flex-col gap-1.5 mt-1"
-							aria-label="Workflow steps"
-						>
-							{NAV_ITEMS.map((item, idx) => {
-								const active = ws.stage === item.id;
-								const done = isStepDone(item.id);
-								const disabled = isStepDisabled(item.id);
-								return (
-									<button
-										key={item.id}
-										type="button"
-										disabled={disabled}
-										onClick={() => ws.setStage(item.id)}
-										data-testid={`nav-stage-${item.id}`}
-										aria-current={active ? "step" : undefined}
-										className={`kn-nav-pill ${active ? "is-active" : ""}`}
-									>
-										<span
-											className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0"
-											style={{
-												background: active
-													? "var(--color-accent)"
-													: "var(--color-card)",
-												color: active ? "#FFFFFF" : "var(--color-accent-ink)",
-												border: "1px solid var(--color-border)",
-											}}
-										>
-											<ArcaneIcon name={item.icon} size={15} />
-										</span>
-
-										{!sidebarCollapsed ? (
-											<span className="kn-sidebar-text flex-1 flex items-center justify-between gap-1.5 min-w-0">
-												<span className="truncate">
-													{idx + 1}.{" "}
-													{ws.locale === "vi" ? item.labelVi : item.labelEn}
-												</span>
-												{done ? (
-													<span
-														className="text-[11px] font-bold px-1.5 py-0.5 rounded-full"
-														style={{
-															background: "var(--color-success-soft)",
-															color: "var(--color-success-ink)",
-														}}
-														title={tr(ws.locale, "Hoàn thành", "Completed")}
-													>
-														✓
-													</span>
-												) : null}
-											</span>
-										) : null}
-									</button>
-								);
-							})}
-						</nav>
-					</div>
-
-					<div className="flex flex-col gap-2.5 pt-3 border-t">
-						<button
-							type="button"
-							onClick={() => ws.requestThemeSwitch(nextTheme)}
-							data-testid="theme-toggle-btn"
-							className={`kn-btn w-full ${sidebarCollapsed ? "justify-center px-0" : "justify-start"}`}
-							title={tr(
-								ws.locale,
-								ws.theme === "exorcist"
-									? "Chém sang Spectral Daylight (Light)"
-									: "Hóa Midnight Ectoplasm (Dark)",
-								ws.theme === "exorcist"
-									? "Slash to Spectral Daylight"
-									: "Shift to Midnight Ectoplasm",
-							)}
-						>
-							<ArcaneIcon
-								name={ws.theme === "exorcist" ? "solar-sun" : "solar-moon"}
-								size={16}
-								style={{ color: "var(--color-warning-ink)" }}
-							/>
-							{!sidebarCollapsed ? (
-								<span className="kn-sidebar-text flex-1 text-left truncate">
-									{ws.theme === "exorcist"
-										? tr(ws.locale, "Sáng (Daylight)", "Daylight Mode")
-										: tr(ws.locale, "Tối (Midnight)", "Dark Mode")}
-								</span>
-							) : null}
-						</button>
-
-						<button
-							type="button"
-							onClick={() => ws.setReducedMotion(!ws.reducedMotion)}
-							aria-pressed={ws.reducedMotion}
-							data-testid="reduced-motion-toggle"
-							className={`kn-btn w-full ${sidebarCollapsed ? "justify-center px-0" : "justify-start"} ${ws.reducedMotion ? "kn-btn-mint" : ""}`}
-							title={tr(
-								ws.locale,
-								"Bật/tắt Tối giản hiệu ứng chuyển động & VFX",
-								"Toggle reduced motion & VFX",
-							)}
-						>
-							<ArcaneIcon
-								name="solar-sparkles"
-								size={16}
-								style={{
-									color: ws.reducedMotion
-										? "var(--color-secondary-ink)"
-										: "var(--color-tertiary-ink)",
-								}}
-							/>
-							{!sidebarCollapsed ? (
-								<span className="kn-sidebar-text flex-1 text-left truncate text-[12px]">
-									{tr(ws.locale, "Tối giản hiệu ứng", "Reduced Motion")}
-								</span>
-							) : null}
-						</button>
-
-						{!sidebarCollapsed ? (
-							<div className="kn-sidebar-text flex items-center justify-between gap-1.5 px-1">
 								<span
-									className="text-[11px] font-semibold"
-									style={{ color: "var(--color-text-secondary)" }}
-								>
-									{tr(ws.locale, "Ngôn ngữ", "Language")}
-								</span>
-								<div
-									className="inline-flex rounded-lg p-0.5 border"
-									style={{ background: "var(--color-card)" }}
-								>
-									{(["vi", "en"] as const).map((lang) => (
-										<button
-											key={lang}
-											type="button"
-											onClick={() => ws.setLocale(lang)}
-											data-testid={`locale-btn-${lang}`}
-											className="px-2 py-0.5 rounded-md text-[11px] font-bold"
-											style={{
-												background:
-													ws.locale === lang
-														? "var(--color-accent)"
-														: "transparent",
-												color:
-													ws.locale === lang
-														? "#FFFFFF"
-														: "var(--color-text-secondary)",
-											}}
-										>
-											{lang.toUpperCase()}
-										</button>
-									))}
-								</div>
-							</div>
-						) : (
-							<button
-								type="button"
-								onClick={() => ws.setLocale(ws.locale === "vi" ? "en" : "vi")}
-								data-testid="locale-toggle-compact"
-								className="kn-btn kn-btn-sm justify-center font-bold"
-								title={tr(ws.locale, "Đổi ngôn ngữ", "Switch language")}
-							>
-								{ws.locale.toUpperCase()}
-							</button>
-						)}
-
-						<div
-							className={`rounded-xl p-2 border flex items-center gap-2 ${sidebarCollapsed ? "justify-center" : ""}`}
-							data-testid="privacy-shield-badge"
-							style={{
-								background: "var(--color-secondary-soft)",
-								borderColor:
-									"color-mix(in srgb, var(--color-secondary) 40%, transparent)",
-								color: "var(--color-secondary-ink)",
-							}}
-							title={tr(
-								ws.locale,
-								"Tại máy · 0 dữ liệu thô qua mạng",
-								"Local · 0 raw data over network",
-							)}
-						>
-							<ArcaneIcon name="magic-shield" size={18} />
-							{!sidebarCollapsed ? (
-								<div className="kn-sidebar-text text-[11px] font-bold leading-tight">
-									<div>{tr(ws.locale, "Tại máy", "Local-first")}</div>
-									<div className="opacity-90 font-semibold">
-										{tr(
-											ws.locale,
-											"0 dữ liệu thô qua mạng",
-											"0 raw data over network",
-										)}
-									</div>
-								</div>
-							) : null}
-						</div>
-					</div>
-				</aside>
-
-				<div className="kn-stage-main">
-					<header className="kn-topbar">
-						<div className="flex items-center gap-2 min-w-0 flex-wrap">
-							{ws.descriptor ? (
-								<>
-									<span className="kn-pill kn-pill-accent font-mono-code truncate max-w-[240px]">
-										{ws.activeFileName || ws.descriptor.format.toUpperCase()}
-									</span>
-									<span className="kn-pill font-mono-code">
-										{ws.descriptor.rowCount.toLocaleString()}{" "}
-										{tr(ws.locale, "dòng", "rows")} ·{" "}
-										{ws.descriptor.columns.length}{" "}
-										{tr(ws.locale, "cột", "cols")}
-									</span>
-									{ws.profileReport ? (
-										<span
-											className={`kn-pill ${
-												(ws.profileReport.health.score ?? 0) >= 85
-													? "kn-pill-success"
-													: (ws.profileReport.health.score ?? 0) >= 65
-														? "kn-pill-warn"
-														: "kn-pill-error"
-											}`}
-											data-testid="topbar-health-pill"
-										>
-											{tr(ws.locale, "Sức khỏe", "Health")}:{" "}
-											{ws.profileReport.health.score !== null
-												? Math.round(ws.profileReport.health.score)
-												: "—"}
-											/100
-										</span>
-									) : null}
-									{ws.manifest ? (
-										<span
-											className="kn-pill kn-pill-mint"
-											data-testid="topbar-verified-pill"
-										>
-											✓ {tr(ws.locale, "Đã kiểm chứng", "Verified")}:{" "}
-											{ws.manifest.verifiedRowCount.toLocaleString()}
-										</span>
-									) : ws.previewReport ? (
-										<span
-											className="kn-pill kn-pill-warn"
-											data-testid="topbar-gate-pill"
-										>
-											GATE: APPROVE
-										</span>
-									) : null}
-								</>
-							) : null}
-						</div>
-
-						<div className="flex items-center gap-2">
-							{ws.busyLabel ? (
-								<span
-									className="kn-pill kn-pill-accent"
-									role="status"
-									aria-live="polite"
-								>
-									<span
-										className="inline-block w-2 h-2 rounded-full animate-pulse"
-										style={{ background: "var(--color-secondary)" }}
-									/>
-									{ws.busyLabel}
-								</span>
-							) : null}
-
-							{ws.descriptor && ws.stage === "import" ? (
-								<button
-									type="button"
-									className="kn-btn kn-btn-primary"
-									onClick={() => ws.setStage("plan")}
-									data-testid="goto-plan-btn"
-								>
-									<ArcaneIcon name="crystal-wand" size={14} />
-									{tr(ws.locale, "Vào Quy trình", "Open Pipeline")}
-								</button>
-							) : null}
-
-							{ws.descriptor && ws.stage === "plan" ? (
-								<button
-									type="button"
-									className="kn-btn kn-btn-primary"
-									onClick={() => void ws.approveAndRun(false)}
-									disabled={Boolean(ws.busyLabel)}
-									data-testid="run-verified-btn"
-								>
-									<ArcaneIcon name="power-lightning" size={14} />
-									{tr(ws.locale, "Duyệt & Chạy kiểm chứng", "Approve & Run")}
-								</button>
-							) : null}
-
-							{ws.manifest && ws.stage === "results" ? (
-								<button
-									type="button"
-									className="kn-btn kn-btn-primary"
-									onClick={() => ws.setStage("export")}
-									data-testid="goto-export-btn"
-								>
-									<ArcaneIcon name="magic-potion" size={14} />
-									{tr(ws.locale, "Sang Xuất dữ liệu", "Export Results")}
-								</button>
-							) : null}
-						</div>
-					</header>
-
-					{ws.statusBanner ? (
-						<div
-							role="status"
-							aria-live="polite"
-							data-testid="workspace-status-banner"
-							className="px-4 py-2 text-[12.5px] font-semibold flex items-center justify-between gap-3 border-b"
-							style={{
-								background:
-									ws.statusBanner.kind === "error"
-										? "var(--color-error-aura)"
-										: ws.statusBanner.kind === "warning"
-											? "var(--color-warning-soft)"
-											: ws.statusBanner.kind === "success"
+									className="w-5 h-5 rounded-full inline-flex items-center justify-center text-[11px] font-bold shrink-0"
+									style={{
+										background: active
+											? "var(--color-accent)"
+											: done
 												? "var(--color-success-soft)"
-												: "var(--color-accent-soft)",
-								color:
-									ws.statusBanner.kind === "error"
-										? "var(--color-error-ink)"
-										: ws.statusBanner.kind === "warning"
-											? "var(--color-warning-ink)"
-											: ws.statusBanner.kind === "success"
+												: "var(--color-card)",
+										color: active
+											? "#ffffff"
+											: done
 												? "var(--color-success-ink)"
-												: "var(--color-text)",
-							}}
-						>
-							<span>{ws.statusBanner.text}</span>
+												: "var(--color-text-secondary)",
+										border: active ? "none" : "1px solid var(--color-border)",
+									}}
+								>
+									{done && !active ? (
+										<Check size={12} strokeWidth={2.6} />
+									) : (
+										item.stepNum
+									)}
+								</span>
+								<span>{ws.locale === "vi" ? item.labelVi : item.labelEn}</span>
+							</button>
+						);
+					})}
+				</nav>
+
+				{/* Right Utility Group */}
+				<div className="order-2 md:order-3 flex items-center gap-1.5 sm:gap-2 shrink-0">
+					<button
+						type="button"
+						className="kn-btn kn-btn-sm"
+						onClick={ws.openOnboarding}
+						data-testid="open-guide-btn"
+						title={tr(
+							ws.locale,
+							"Mở hướng dẫn sử dụng nhanh",
+							"Open quick start guide",
+						)}
+					>
+						<HelpCircle size={14} />
+						<span className="hidden md:inline">
+							{tr(ws.locale, "Hướng dẫn", "Guide")}
+						</span>
+					</button>
+
+					<fieldset
+						className="inline-flex rounded-lg p-0.5 border m-0 min-w-0"
+						style={{ background: "var(--color-card)" }}
+						aria-label={tr(ws.locale, "Ngôn ngữ", "Language")}
+					>
+						{(["vi", "en"] as const).map((lang) => (
+							<button
+								key={lang}
+								type="button"
+								onClick={() => ws.setLocale(lang)}
+								data-testid={`locale-btn-${lang}`}
+								className="px-2 py-1 rounded-md text-[11px] font-bold"
+								style={{
+									background:
+										ws.locale === lang ? "var(--color-surface)" : "transparent",
+									color:
+										ws.locale === lang
+											? "var(--color-accent-ink)"
+											: "var(--color-text-secondary)",
+									boxShadow:
+										ws.locale === lang
+											? "0 1px 2px var(--color-shadow)"
+											: "none",
+								}}
+							>
+								{lang.toUpperCase()}
+							</button>
+						))}
+					</fieldset>
+
+					<button
+						type="button"
+						onClick={() => ws.requestThemeSwitch(nextTheme)}
+						data-testid="theme-toggle-btn"
+						className="kn-btn kn-btn-sm px-2"
+						aria-label={tr(
+							ws.locale,
+							ws.theme === "exorcist"
+								? "Chuyển sang giao diện Sáng"
+								: "Chuyển sang giao diện Tối",
+							ws.theme === "exorcist"
+								? "Switch to Light Mode"
+								: "Switch to Dark Mode",
+						)}
+						title={tr(
+							ws.locale,
+							ws.theme === "exorcist" ? "Giao diện Sáng" : "Giao diện Tối",
+							ws.theme === "exorcist" ? "Light Mode" : "Dark Mode",
+						)}
+					>
+						{ws.theme === "exorcist" ? <Sun size={15} /> : <Moon size={15} />}
+					</button>
+
+					<span
+						className="kn-pill kn-pill-mint hidden lg:inline-flex"
+						data-testid="privacy-shield-badge"
+						title={tr(
+							ws.locale,
+							"Xử lý tại máy · Không gửi dữ liệu thô ra ngoài",
+							"Local-first · 0 raw data sent over network",
+						)}
+					>
+						<ShieldCheck size={13} />
+						{tr(ws.locale, "Tại máy", "Local")}
+					</span>
+				</div>
+			</header>
+
+			{/* Row 2: Contextual Dataset Bar (only when dataset loaded) */}
+			{ws.descriptor ? (
+				<div className="kn-context-bar" data-testid="dataset-context-bar">
+					<div className="flex items-center gap-2 min-w-0 flex-wrap">
+						<span className="kn-pill kn-pill-accent font-mono-code max-w-[260px] truncate">
+							<FileSpreadsheet size={13} className="shrink-0" />
+							<span className="truncate">
+								{ws.activeFileName || ws.descriptor.format.toUpperCase()}
+							</span>
+						</span>
+						<span className="kn-pill font-mono-code">
+							{ws.descriptor.rowCount.toLocaleString()}{" "}
+							{tr(ws.locale, "dòng", "rows")} × {ws.descriptor.columns.length}{" "}
+							{tr(ws.locale, "cột", "cols")}
+						</span>
+						{ws.profileReport ? (
+							<span
+								className={`kn-pill ${
+									(ws.profileReport.health.score ?? 0) >= 85
+										? "kn-pill-success"
+										: (ws.profileReport.health.score ?? 0) >= 65
+											? "kn-pill-warn"
+											: "kn-pill-error"
+								}`}
+								data-testid="topbar-health-pill"
+							>
+								{tr(ws.locale, "Sức khỏe", "Health")}:{" "}
+								{ws.profileReport.health.score !== null
+									? Math.round(ws.profileReport.health.score)
+									: "—"}
+								/100
+							</span>
+						) : null}
+						{ws.manifest ? (
+							<span
+								className="kn-pill kn-pill-success"
+								data-testid="topbar-verified-pill"
+							>
+								<Check size={12} />
+								{tr(ws.locale, "Đã kiểm chứng", "Verified")}:{" "}
+								{ws.manifest.verifiedRowCount.toLocaleString()}
+							</span>
+						) : ws.previewReport ? (
+							<span
+								className="kn-pill kn-pill-warn"
+								data-testid="topbar-gate-pill"
+							>
+								{tr(ws.locale, "Chờ duyệt chạy", "Ready to run")}
+							</span>
+						) : null}
+						{ws.busyLabel ? (
+							<span
+								className="kn-pill kn-pill-accent"
+								role="status"
+								aria-live="polite"
+							>
+								<span
+									className="inline-block w-2 h-2 rounded-full animate-pulse"
+									style={{ background: "var(--color-accent)" }}
+								/>
+								{ws.busyLabel}
+							</span>
+						) : null}
+					</div>
+
+					<div className="flex items-center gap-2 shrink-0">
+						{ws.stage !== "import" ? (
 							<button
 								type="button"
-								onClick={() => ws.setStatusBanner(null)}
-								className="text-[11px] opacity-80 hover:opacity-100"
-								aria-label={tr(ws.locale, "Đóng thông báo", "Dismiss")}
+								className="kn-btn kn-btn-sm kn-btn-ghost"
+								onClick={() => ws.setStage("import")}
 							>
-								✕
+								<UploadCloud size={13} />
+								{tr(ws.locale, "Đổi tệp", "Change File")}
 							</button>
-						</div>
-					) : null}
+						) : null}
 
-					<main className="kn-workspace-body">{children}</main>
+						{ws.stage === "import" ? (
+							<button
+								type="button"
+								className="kn-btn kn-btn-primary"
+								onClick={() => ws.setStage("plan")}
+								data-testid="goto-plan-btn"
+							>
+								<SlidersHorizontal size={14} />
+								{tr(ws.locale, "Tiếp tục làm sạch", "Continue to Clean")}
+							</button>
+						) : null}
+
+						{ws.stage === "plan" ? (
+							<button
+								type="button"
+								className="kn-btn kn-btn-primary"
+								onClick={() => void ws.approveAndRun(false)}
+								disabled={Boolean(ws.busyLabel)}
+								data-testid="run-verified-btn"
+							>
+								<Play size={14} />
+								{tr(ws.locale, "Duyệt & Chạy kiểm chứng", "Approve & Run")}
+							</button>
+						) : null}
+
+						{ws.manifest && ws.stage === "results" ? (
+							<button
+								type="button"
+								className="kn-btn kn-btn-primary"
+								onClick={() => ws.setStage("export")}
+								data-testid="goto-export-btn"
+							>
+								<Download size={14} />
+								{tr(ws.locale, "Xuất dữ liệu", "Export Data")}
+							</button>
+						) : null}
+					</div>
 				</div>
-			</div>
+			) : null}
+
+			{/* Row 3: Slim Non-Blocking Contextual Guide Strip */}
+			{ws.showGuideStrip && !ws.onboardingOpen ? (
+				<div
+					className="px-4 py-1.5 text-[12px] flex items-center justify-between gap-3 border-b shrink-0"
+					style={{
+						background: "var(--color-accent-soft)",
+						color: "var(--color-accent-ink)",
+					}}
+					data-testid="contextual-guide-strip"
+				>
+					<div className="flex items-center gap-2 min-w-0">
+						<Info size={14} className="shrink-0" />
+						<span className="truncate font-medium">
+							{getContextualHint(ws)}
+						</span>
+					</div>
+					<div className="flex items-center gap-2 shrink-0">
+						<button
+							type="button"
+							onClick={ws.openOnboarding}
+							className="text-[11.5px] font-bold underline bg-transparent border-0 p-0"
+							style={{ color: "var(--color-accent-ink)" }}
+						>
+							{tr(ws.locale, "Xem hướng dẫn", "View guide")}
+						</button>
+						<button
+							type="button"
+							onClick={() => ws.setShowGuideStrip(false)}
+							className="p-0.5 rounded bg-transparent border-0 opacity-75 hover:opacity-100"
+							style={{ color: "var(--color-accent-ink)" }}
+							aria-label={tr(ws.locale, "Ẩn gợi ý", "Dismiss hint")}
+						>
+							<X size={13} />
+						</button>
+					</div>
+				</div>
+			) : null}
+
+			{/* Row 4: Status Notification Banner */}
+			{ws.statusBanner ? (
+				<div
+					role="status"
+					aria-live="polite"
+					data-testid="workspace-status-banner"
+					className="px-4 py-2 text-[12.5px] font-semibold flex items-center justify-between gap-3 border-b shrink-0"
+					style={{
+						background:
+							ws.statusBanner.kind === "error"
+								? "var(--color-error-soft)"
+								: ws.statusBanner.kind === "warning"
+									? "var(--color-warning-soft)"
+									: ws.statusBanner.kind === "success"
+										? "var(--color-success-soft)"
+										: "var(--color-accent-soft)",
+						color:
+							ws.statusBanner.kind === "error"
+								? "var(--color-error-ink)"
+								: ws.statusBanner.kind === "warning"
+									? "var(--color-warning-ink)"
+									: ws.statusBanner.kind === "success"
+										? "var(--color-success-ink)"
+										: "var(--color-text)",
+					}}
+				>
+					<span>{ws.statusBanner.text}</span>
+					<button
+						type="button"
+						onClick={() => ws.setStatusBanner(null)}
+						className="p-1 bg-transparent border-0 opacity-80 hover:opacity-100"
+						aria-label={tr(ws.locale, "Đóng thông báo", "Dismiss")}
+					>
+						<X size={14} />
+					</button>
+				</div>
+			) : null}
+
+			{/* Main Workspace Area */}
+			<main className="flex-1 min-h-0 flex flex-col overflow-hidden">
+				{children}
+			</main>
 		</div>
 	);
 }
