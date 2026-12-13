@@ -245,6 +245,7 @@ export class AiGatewayService {
 	private readonly exactDigestCache = new Map<string, CachedProposalEntry>();
 	private readonly primaryTimeoutMs: number;
 	private readonly fallbackTimeoutMs: number;
+	private readonly minFallbackRemainingMs: number;
 	private readonly totalDeadlineMs: number;
 	private readonly providerVersion: string;
 
@@ -255,6 +256,7 @@ export class AiGatewayService {
 		now?: () => number;
 		primaryTimeoutMs?: number;
 		fallbackTimeoutMs?: number;
+		minFallbackRemainingMs?: number;
 		totalDeadlineMs?: number;
 		providerVersion?: string;
 	}) {
@@ -268,6 +270,11 @@ export class AiGatewayService {
 			options.fallbackTimeoutMs ?? AI_GATEWAY_LIMITS.fallbackTimeoutMs;
 		this.totalDeadlineMs =
 			options.totalDeadlineMs ?? AI_GATEWAY_LIMITS.clientTotalDeadlineMs;
+		this.minFallbackRemainingMs = Math.min(
+			options.minFallbackRemainingMs ??
+				AI_GATEWAY_LIMITS.minFallbackRemainingMs,
+			Math.floor(this.totalDeadlineMs / 2),
+		);
 		this.providerVersion =
 			options.providerVersion ?? MODEL_ROUTING_POLICY.providerVersion;
 	}
@@ -614,10 +621,7 @@ export class AiGatewayService {
 			const elapsed = this.now() - startMs;
 			const remaining = this.totalDeadlineMs - elapsed;
 			if (remaining <= 0) return null;
-			if (
-				origin === "fallback" &&
-				remaining < AI_GATEWAY_LIMITS.minFallbackRemainingMs
-			)
+			if (origin === "fallback" && remaining < this.minFallbackRemainingMs)
 				return null;
 			attempts += 1;
 			try {
@@ -708,10 +712,7 @@ export class AiGatewayService {
 			const elapsed = this.now() - startMs;
 			const remaining = this.totalDeadlineMs - elapsed;
 			if (remaining <= 0) return null;
-			if (
-				origin === "fallback" &&
-				remaining < AI_GATEWAY_LIMITS.minFallbackRemainingMs
-			)
+			if (origin === "fallback" && remaining < this.minFallbackRemainingMs)
 				return null;
 			attempts += 1;
 			try {
@@ -812,10 +813,7 @@ export class AiGatewayService {
 			const elapsed = this.now() - startMs;
 			const remaining = this.totalDeadlineMs - elapsed;
 			if (remaining <= 0) return null;
-			if (
-				origin === "fallback" &&
-				remaining < AI_GATEWAY_LIMITS.minFallbackRemainingMs
-			) {
+			if (origin === "fallback" && remaining < this.minFallbackRemainingMs) {
 				return null;
 			}
 			attempts += 1;

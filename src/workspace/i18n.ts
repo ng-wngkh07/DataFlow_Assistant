@@ -169,5 +169,25 @@ export function formatFaultMessage(fault: Fault, locale: Locale): string {
 	};
 	const entry = map[reason];
 	if (entry) return entry[locale];
+	if (fault.code === "RESOURCE_LIMIT") {
+		const args = fault.safeArgs ?? {};
+		const actualMiB =
+			typeof args.actualMiB === "number"
+				? args.actualMiB
+				: typeof args.bytes === "number"
+					? Math.round(args.bytes / (1024 * 1024))
+					: null;
+		const limitMiB =
+			typeof args.limitMiB === "number"
+				? args.limitMiB
+				: typeof args.limit === "number"
+					? Math.round(args.limit / (1024 * 1024))
+					: null;
+		if (actualMiB !== null && limitMiB !== null) {
+			return locale === "vi"
+				? `Vượt giới hạn tài nguyên (${actualMiB} MiB > tối đa ${limitMiB} MiB): ${reason.replace(/_/g, " ")}.`
+				: `Resource limit exceeded (${actualMiB} MiB > max ${limitMiB} MiB): ${reason.replace(/_/g, " ")}.`;
+		}
+	}
 	return `[${fault.code}] ${reason.replace(/_/g, " ")}`;
 }
