@@ -23,26 +23,105 @@ export type UniversalImportResult =
 
 const MAX_SECURITY_SCAN_CELLS = 50_000;
 
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+	nbsp: " ",
+	amp: "&",
+	lt: "<",
+	gt: ">",
+	quot: '"',
+	"#39": "'",
+};
+
 function decodeHtmlEntities(text: string): string {
-	return text
-		.replace(/&nbsp;/gi, " ")
-		.replace(/&amp;/gi, "&")
-		.replace(/&lt;/gi, "<")
-		.replace(/&gt;/gi, ">")
-		.replace(/&quot;/gi, '"')
-		.replace(/&#39;/gi, "'")
-		.replace(/&#(\d+);/g, (_m, dec) => {
-			const code = Number(dec);
-			return Number.isFinite(code) && code > 0 && code <= 0x10ffff
-				? String.fromCodePoint(code)
-				: "";
-		});
+	return text.replace(
+		/&(nbsp|amp|lt|gt|quot|#39|#(\d+));/gi,
+		(_full, token: string, dec?: string) => {
+			const lower = token.toLowerCase();
+			if (NAMED_HTML_ENTITIES[lower] !== undefined) {
+				return NAMED_HTML_ENTITIES[lower];
+			}
+			if (dec) {
+				const code = Number(dec);
+				if (Number.isFinite(code) && code > 0 && code <= 0x10ffff) {
+					return String.fromCodePoint(code);
+				}
+			}
+			return "";
+		},
+	);
+}
+
+/**
+ * Character-scanner strip of XML/HTML comments and (when HTML) script/style containers.
+ * Avoids regex-based multi-character sanitization edge cases (nested tags or </script > spaces).
+ */
+function stripUnsafeMarkupBlocks(
+	input: string,
+	stripScriptsAndStyles: boolean,
+): string {
+	const out: string[] = [];
+	const lower = input.toLowerCase();
+	let i = 0;
+	while (i < input.length) {
+		if (input.startsWith("<!--", i)) {
+			const endComment = input.indexOf("-->", i + 4);
+			i = endComment === -1 ? input.length : endComment + 3;
+			continue;
+		}
+		if (stripScriptsAndStyles && lower[i] === "<") {
+			const matchTag = lower.startsWith("<script", i)
+				? "script"
+				: lower.startsWith("<style", i)
+					? "style"
+					: null;
+			if (matchTag) {
+				const nextCh = lower[i + 1 + matchTag.length];
+				if (
+					nextCh === undefined ||
+					nextCh === ">" ||
+					nextCh === "/" ||
+					/\s/.test(nextCh)
+				) {
+					const openEnd = input.indexOf(">", i + 1 + matchTag.length);
+					if (openEnd === -1) break;
+					const closeToken = `</${matchTag}`;
+					const searchFrom = openEnd + 1;
+					let closedAt = input.length;
+					while (searchFrom < input.length) {
+						const cand = lower.indexOf(closeToken, searchFrom);
+						if (cand === -1) break;
+						const afterClose = input.indexOf(">", cand + closeToken.length);
+						closedAt = afterClose === -1 ? input.length : afterClose + 1;
+						break;
+					}
+					i = closedAt;
+					continue;
+				}
+			}
+		}
+		out.push(input[i] ?? "");
+		i += 1;
+	}
+	return out.join("");
 }
 
 function stripTags(html: string): string {
-	return decodeHtmlEntities(html.replace(/<[^>]*>/g, " "))
-		.replace(/\s+/g, " ")
-		.trim();
+	const cleaned = stripUnsafeMarkupBlocks(html, true);
+	const out: string[] = [];
+	let inTag = false;
+	for (let i = 0; i < cleaned.length; i += 1) {
+		const ch = cleaned[i] ?? "";
+		if (ch === "<") {
+			inTag = true;
+			out.push(" ");
+		} else if (ch === ">") {
+			inTag = false;
+			out.push(" ");
+		} else if (!inTag) {
+			out.push(ch);
+		}
+	}
+	return decodeHtmlEntities(out.join("")).replace(/\s+/g, " ").trim();
 }
 
 function makeMalformedFault(reason: string): { kind: "error"; fault: Fault } {
@@ -62,11 +141,10 @@ function makeMalformedFault(reason: string): { kind: "error"; fault: Fault } {
  * flat records from the dominant repeating child element tag.
  */
 function parseXmlRecords(xmlText: string): Record<string, string>[] | null {
-	const cleaned = xmlText
-		.replace(/^\uFEFF/, "")
-		.replace(/<\?xml[\s\S]*?\?>/gi, "")
-		.replace(/<!--[\s\S]*?-->/g, "")
-		.trim();
+	const cleaned = stripUnsafeMarkupBlocks(
+		xmlText.replace(/^\uFEFF/, "").replace(/<\?xml[\s\S]*?\?>/gi, ""),
+		false,
+	).trim();
 	if (!cleaned.startsWith("<")) return null;
 
 	// Locate repeating parent->row tags (supports <root><row>...</row></root>)
@@ -159,10 +237,7 @@ function parseXmlRecords(xmlText: string): Record<string, string>[] | null {
 function parseHtmlTableRecords(
 	htmlText: string,
 ): Record<string, string>[] | null {
-	const sanitized = htmlText
-		.replace(/<!--[\s\S]*?-->/g, "")
-		.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
-		.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, "");
+	const sanitized = stripUnsafeMarkupBlocks(htmlText, true);
 	const tableMatch = /<table\b[^>]*>([\s\S]*?)<\/table>/i.exec(sanitized);
 	if (!tableMatch) return null;
 
