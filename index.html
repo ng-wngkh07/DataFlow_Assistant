@@ -4,6 +4,15 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light dark" />
+    <script>
+      try {
+        var savedTheme = localStorage.getItem("kndataflow_theme_v2");
+        var isDark = savedTheme === "exorcist";
+        document.documentElement.dataset.theme = isDark ? "exorcist" : "daylight";
+        var meta = document.querySelector('meta[name="color-scheme"]');
+        if (meta) meta.content = isDark ? "dark" : "light";
+      } catch (e) {}
+    </script>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>KNdataflow — DataFlow Assistant</title>
   </head>

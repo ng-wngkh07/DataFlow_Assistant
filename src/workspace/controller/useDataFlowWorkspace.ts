@@ -39,8 +39,6 @@ import {
 import { DataFlowWorkerClient } from "../../worker/client.ts";
 import { formatFaultMessage, type Locale, type ThemeMode } from "../i18n.ts";
 import { buildOfflineSampleFile, type OfflineSampleId } from "../samples.ts";
-import { captureDarkUiSnapshot } from "../vfx/captureDomSnapshot.ts";
-import type { ThemeTransitionState } from "../vfx/ThemeTransitionOverlay.tsx";
 import {
 	executeConsentedAiPlanRequest,
 	executeConsentedDashboardRequest,
@@ -64,6 +62,7 @@ import type {
 const THEME_STORAGE_KEY = "kndataflow_theme_v2";
 const LOCALE_STORAGE_KEY = "kndataflow_locale_v2";
 const REDUCED_MOTION_STORAGE_KEY = "kndataflow_reduced_motion_v2";
+const ONBOARDING_SEEN_KEY = "kndataflow_onboarding_seen_v1";
 
 interface DashboardQuerySpec {
 	runId: string;
@@ -174,7 +173,7 @@ function stripExt(fileName: string): string {
 	return fileName.replace(/\.(csv|xlsx|xls|json)$/i, "") || "dataset";
 }
 
-export function useDataFlowWorkspace(onSlashVisual?: () => void) {
+export function useDataFlowWorkspace() {
 	const clientRef = useRef<DataFlowWorkerClient | null>(null);
 	if (!clientRef.current) {
 		clientRef.current = new DataFlowWorkerClient();
@@ -196,7 +195,7 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 		} catch {
 			// Ignore storage denial
 		}
-		return "exorcist";
+		return "daylight";
 	});
 	const [reducedMotion, setReducedMotionState] = useState<boolean>(() => {
 		try {
@@ -215,11 +214,14 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 		return false;
 	});
 
-	const [transition, setTransition] = useState<ThemeTransitionState | null>(
-		null,
-	);
-	const transitionCounterRef = useRef(0);
-	const commitTimerRef = useRef<number | null>(null);
+	const [onboardingOpen, setOnboardingOpen] = useState<boolean>(() => {
+		try {
+			return localStorage.getItem(ONBOARDING_SEEN_KEY) !== "true";
+		} catch {
+			return true;
+		}
+	});
+	const [showGuideStrip, setShowGuideStrip] = useState<boolean>(true);
 
 	const [stage, setStageState] = useState<StageId>("import");
 	const [exportEntranceFromResults, setExportEntranceFromResults] =
@@ -337,6 +339,10 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 
 	useEffect(() => {
 		document.documentElement.dataset.theme = theme;
+		const meta = document.querySelector('meta[name="color-scheme"]');
+		if (meta instanceof HTMLMetaElement) {
+			meta.content = theme === "exorcist" ? "dark" : "light";
+		}
 		try {
 			localStorage.setItem(THEME_STORAGE_KEY, theme);
 		} catch {
@@ -401,9 +407,6 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 			setRecipeWarning(res.warning ?? null);
 		});
 		return () => {
-			if (commitTimerRef.current !== null) {
-				window.clearTimeout(commitTimerRef.current);
-			}
 			aiPlanSeqRef.current += 1;
 			aiPlanAbortRef.current?.abort();
 			aiDashSeqRef.current += 1;
@@ -420,37 +423,24 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 	const requestThemeSwitch = useCallback(
 		(nextTheme: ThemeMode) => {
 			if (nextTheme === theme) return;
-			if (commitTimerRef.current !== null) {
-				window.clearTimeout(commitTimerRef.current);
-				commitTimerRef.current = null;
-			}
-			const direction = nextTheme === "exorcist" ? "to-dark" : "to-light";
-			const id = ++transitionCounterRef.current;
-
-			if (reducedMotion) {
-				setTransition({ id, direction, capturedSnapshot: null });
-				setThemeState(nextTheme);
-				return;
-			}
-
-			if (direction === "to-light") {
-				const capturedSnapshot = captureDarkUiSnapshot();
-				setTransition({ id, direction, capturedSnapshot });
-				setThemeState(nextTheme);
-				onSlashVisual?.();
-			} else {
-				setTransition({ id, direction });
-				commitTimerRef.current = window.setTimeout(() => {
-					setThemeState(nextTheme);
-					commitTimerRef.current = null;
-				}, 520);
-			}
+			setThemeState(nextTheme);
 		},
-		[theme, reducedMotion, onSlashVisual],
+		[theme],
 	);
 
-	const clearTransition = useCallback((id: number) => {
-		setTransition((prev) => (prev?.id === id ? null : prev));
+	const openOnboarding = useCallback(() => {
+		setOnboardingOpen(true);
+	}, []);
+
+	const closeOnboarding = useCallback((markSeen = true) => {
+		setOnboardingOpen(false);
+		if (markSeen) {
+			try {
+				localStorage.setItem(ONBOARDING_SEEN_KEY, "true");
+			} catch {
+				// Ignore storage denial
+			}
+		}
 	}, []);
 
 	const setLocale = useCallback((next: Locale) => setLocaleState(next), []);
@@ -1776,8 +1766,11 @@ export function useDataFlowWorkspace(onSlashVisual?: () => void) {
 		setLocale,
 		theme,
 		requestThemeSwitch,
-		transition,
-		clearTransition,
+		onboardingOpen,
+		openOnboarding,
+		closeOnboarding,
+		showGuideStrip,
+		setShowGuideStrip,
 		reducedMotion,
 		setReducedMotion,
 		stage,

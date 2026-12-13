@@ -1,4 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+	Activity,
+	Bookmark,
+	ChevronLeft,
+	ChevronRight,
+	Plus,
+	SlidersHorizontal,
+	Sparkles,
+	Trash2,
+	Wand2,
+	X,
+} from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import {
 	type BoundCode,
 	pairRules,
@@ -20,89 +32,37 @@ import {
 import type { AdvisorTabId } from "../controller/types.ts";
 import type { WorkspaceController } from "../controller/useDataFlowWorkspace.ts";
 import { tr } from "../i18n.ts";
-import { ArcaneIcon } from "../vfx/ArcaneIcon.tsx";
-import {
-	type DragonActivityState,
-	ZombieDragonPromptStage,
-} from "../vfx/ZombieDragonPromptStage.tsx";
-
-const STEP_RUNE_LABELS_VI: Record<string, string> = {
-	trim_and_case: "Cắt trắng",
-	deduplicate: "Xóa trùng",
-	normalize_date: "Chuẩn ngày",
-	parse_currency: "Tách tiền tệ",
-	filter_rows: "Lọc điều kiện",
-	derive_column: "Tính cột mới",
-};
-
-const STEP_RUNE_LABELS_EN: Record<string, string> = {
-	trim_and_case: "Trim text",
-	deduplicate: "Deduplicate",
-	normalize_date: "Format date",
-	parse_currency: "Parse money",
-	filter_rows: "Filter rows",
-	derive_column: "Derive col",
-};
-
-function formatStepRuneLabel(locale: "vi" | "en", op: string) {
-	return (
-		(locale === "vi" ? STEP_RUNE_LABELS_VI[op] : STEP_RUNE_LABELS_EN[op]) ?? op
-	);
-}
 
 export interface SuggestionHubProps {
 	ws: WorkspaceController;
 	collapsed: boolean;
 	onToggleCollapse: () => void;
-	width?: number;
-	flexStyle?: string;
 }
 
 const TABS: Array<{
 	id: AdvisorTabId;
-	icon: "dragon-breath" | "solar-wand" | "scroll-unfurled" | "floating-ghost";
 	labelVi: string;
 	labelEn: string;
 }> = [
-	{
-		id: "suggestions",
-		icon: "dragon-breath",
-		labelVi: "Đề xuất",
-		labelEn: "Suggest",
-	},
-	{
-		id: "actions",
-		icon: "solar-wand",
-		labelVi: "Thao tác",
-		labelEn: "Actions",
-	},
-	{
-		id: "recipes",
-		icon: "scroll-unfurled",
-		labelVi: "Mẫu",
-		labelEn: "Recipes",
-	},
-	{
-		id: "outliers",
-		icon: "floating-ghost",
-		labelVi: "Ngoại lệ",
-		labelEn: "Outliers",
-	},
+	{ id: "suggestions", labelVi: "Gợi ý", labelEn: "Suggest" },
+	{ id: "actions", labelVi: "Thêm bước", labelEn: "Steps" },
+	{ id: "recipes", labelVi: "Mẫu lưu", labelEn: "Recipes" },
+	{ id: "outliers", labelVi: "Ngoại lệ", labelEn: "Outliers" },
 ];
+
+function TabIcon({ id }: { id: AdvisorTabId }) {
+	if (id === "suggestions") return <Sparkles size={14} />;
+	if (id === "actions") return <SlidersHorizontal size={14} />;
+	if (id === "recipes") return <Bookmark size={14} />;
+	return <Activity size={14} />;
+}
 
 export function SuggestionHub({
 	ws,
 	collapsed,
 	onToggleCollapse,
-	width,
-	flexStyle,
 }: SuggestionHubProps) {
 	const columns = ws.descriptor?.columns ?? [];
-	const [isTyping, setIsTyping] = useState(false);
-	const [isSpeaking, setIsSpeaking] = useState(false);
-	const [spokenRunes, setSpokenRunes] = useState<string[]>([]);
-	const idleTimerRef = useRef<number | null>(null);
-	const speakTimerRef = useRef<number | null>(null);
 
 	// Manual Action State
 	const [manualOp, setManualOp] = useState<
@@ -180,120 +140,6 @@ export function SuggestionHub({
 		}
 	}, [ws.advisorTab, outlierColId, ws.loadOutlierForColumn]);
 
-	useEffect(
-		() => () => {
-			if (idleTimerRef.current !== null)
-				window.clearTimeout(idleTimerRef.current);
-			if (speakTimerRef.current !== null)
-				window.clearTimeout(speakTimerRef.current);
-		},
-		[],
-	);
-
-	const formatStepRune = (op: PlanStep["op"]) =>
-		formatStepRuneLabel(ws.locale, op);
-
-	const triggerDragonSpeak = (runes?: string[], durationMs = 2600) => {
-		if (runes && runes.length > 0) {
-			const cleanRunes = runes
-				.map((r) => r.trim())
-				.filter(Boolean)
-				.slice(0, 4);
-			if (cleanRunes.length > 0) {
-				setSpokenRunes(cleanRunes);
-			}
-		}
-		setIsSpeaking(true);
-		if (speakTimerRef.current !== null) {
-			window.clearTimeout(speakTimerRef.current);
-		}
-		speakTimerRef.current = window.setTimeout(() => {
-			setIsSpeaking(false);
-		}, durationMs);
-	};
-
-	const descriptorRevisionKey = ws.descriptor
-		? `${ws.descriptor.workspaceKey.generation}:${ws.descriptor.workspaceKey.epoch}:${ws.descriptor.parserSettingsDigest}`
-		: "";
-
-	useEffect(() => {
-		if (ws.advisorTab !== "suggestions" || !descriptorRevisionKey) return;
-		const introRunes =
-			ws.locale === "vi"
-				? ["Cắt trắng", "Xóa trùng", "Chuẩn ngày"]
-				: ["Trim text", "Deduplicate", "Format date"];
-		setSpokenRunes(introRunes);
-		setIsSpeaking(true);
-		if (speakTimerRef.current !== null) {
-			window.clearTimeout(speakTimerRef.current);
-		}
-		speakTimerRef.current = window.setTimeout(() => {
-			setIsSpeaking(false);
-		}, 2000);
-	}, [descriptorRevisionKey, ws.advisorTab, ws.locale]);
-
-	const lastAiProposalRef = useRef<string | null>(null);
-
-	useEffect(() => {
-		const ai = ws.aiResult;
-		if (!ai || lastAiProposalRef.current === ai.proposalId) return;
-		lastAiProposalRef.current = ai.proposalId;
-		const aiRunes = ai.suggestions.slice(0, 3).map((s) => {
-			const opLabel = formatStepRuneLabel(ws.locale, s.op);
-			const colName = (s.columnLabel ?? s.columnAlias).trim();
-			const combined = colName ? `${opLabel} · ${colName}` : opLabel;
-			return combined.length > 22 ? `${combined.slice(0, 21)}…` : combined;
-		});
-		setSpokenRunes(
-			aiRunes.length > 0
-				? aiRunes
-				: ws.locale === "vi"
-					? ["AI đề xuất", "Ẩn danh"]
-					: ["AI propose", "Anonymized"],
-		);
-		setIsSpeaking(true);
-		if (speakTimerRef.current !== null) {
-			window.clearTimeout(speakTimerRef.current);
-		}
-		speakTimerRef.current = window.setTimeout(() => {
-			setIsSpeaking(false);
-		}, 2800);
-	}, [ws.aiResult, ws.locale]);
-
-	const bumpTypingActivity = (value: string) => {
-		ws.setPromptText(value);
-		if (speakTimerRef.current !== null) {
-			window.clearTimeout(speakTimerRef.current);
-		}
-		setIsSpeaking(false);
-		setIsTyping(true);
-		if (idleTimerRef.current !== null) {
-			window.clearTimeout(idleTimerRef.current);
-		}
-		idleTimerRef.current = window.setTimeout(() => {
-			setIsTyping(false);
-		}, 1350);
-	};
-
-	const dragonState: DragonActivityState = ws.busyLabel
-		? "thinking"
-		: isTyping
-			? "typing"
-			: isSpeaking
-				? "speaking"
-				: "idle";
-
-	const emittedRunes = useMemo(() => {
-		if (isSpeaking && spokenRunes.length > 0 && !isTyping) {
-			return spokenRunes;
-		}
-		const words = ws.promptText
-			.trim()
-			.split(/[\s,;]+/)
-			.filter((w) => w.length >= 2 && !/\d{5,}/.test(w));
-		return words.slice(-4);
-	}, [isSpeaking, isTyping, spokenRunes, ws.promptText]);
-
 	const diagnosticSuggestions = useMemo(() => {
 		if (!ws.descriptor) return [];
 		return buildDiagnosticSuggestions(
@@ -330,37 +176,34 @@ export function SuggestionHub({
 	if (collapsed) {
 		return (
 			<aside
-				className="w-[48px] shrink-0 kn-surface flex flex-col items-center py-3 gap-2"
+				className="w-full lg:w-[52px] shrink-0 kn-surface flex lg:flex-col items-center justify-between lg:justify-start p-2 lg:py-3 gap-2"
 				data-testid="suggestion-hub-collapsed"
 			>
 				<button
 					type="button"
-					className="kn-btn kn-btn-sm"
+					className="kn-btn kn-btn-sm px-2"
 					onClick={onToggleCollapse}
 					data-testid="advisor-expand-btn"
-					title={tr(
-						ws.locale,
-						"Mở Trợ lý Mô tả & Đề xuất Thông minh",
-						"Expand Smart Advisor",
-					)}
+					aria-label={tr(ws.locale, "Mở công cụ làm sạch", "Expand tools")}
 				>
-					»
+					<ChevronRight size={15} />
 				</button>
-				{TABS.map((t) => (
-					<button
-						key={t.id}
-						type="button"
-						className={`kn-btn kn-btn-sm ${ws.advisorTab === t.id ? "kn-btn-primary" : ""}`}
-						style={{ padding: 6 }}
-						title={ws.locale === "vi" ? t.labelVi : t.labelEn}
-						onClick={() => {
-							ws.setAdvisorTab(t.id);
-							onToggleCollapse();
-						}}
-					>
-						<ArcaneIcon name={t.icon} size={15} />
-					</button>
-				))}
+				<div className="flex lg:flex-col gap-1.5">
+					{TABS.map((t) => (
+						<button
+							key={t.id}
+							type="button"
+							className={`kn-btn kn-btn-sm px-2 ${ws.advisorTab === t.id ? "kn-btn-primary" : ""}`}
+							title={ws.locale === "vi" ? t.labelVi : t.labelEn}
+							onClick={() => {
+								ws.setAdvisorTab(t.id);
+								onToggleCollapse();
+							}}
+						>
+							<TabIcon id={t.id} />
+						</button>
+					))}
+				</div>
 			</aside>
 		);
 	}
@@ -371,13 +214,7 @@ export function SuggestionHub({
 		if (!ws.descriptor) return;
 		if (chipId === "diag") {
 			const fixes = diagnosticSuggestions.map((s) => s.step).slice(0, 4);
-			if (fixes.length > 0) {
-				triggerDragonSpeak(
-					fixes.map((f) => formatStepRune(f.op)),
-					2600,
-				);
-				await ws.appendSteps(fixes);
-			}
+			if (fixes.length > 0) await ws.appendSteps(fixes);
 			return;
 		}
 		if (chipId === "dedup") {
@@ -385,12 +222,6 @@ export function SuggestionHub({
 				columns.find(
 					(c) => c.inferredRole === "id" || /id|ma/i.test(c.displayLabel),
 				) ?? columns[0];
-			triggerDragonSpeak(
-				ws.locale === "vi"
-					? ["Xóa trùng", idCol?.displayLabel ?? "Khóa"]
-					: ["Deduplicate", idCol?.displayLabel ?? "Key"],
-				2600,
-			);
 			await ws.appendSteps([
 				{
 					id: `dedup_${Date.now().toString().slice(-4)}`,
@@ -405,12 +236,6 @@ export function SuggestionHub({
 			return;
 		}
 		if (chipId === "trim_date") {
-			triggerDragonSpeak(
-				ws.locale === "vi"
-					? ["Cắt trắng", "Chuẩn ngày DMY"]
-					: ["Trim Text", "Date DMY"],
-				2600,
-			);
 			const next: PlanStep[] = [];
 			const txtCol = columns.find((c) => c.inferredType === "text");
 			const dtCol = columns.find((c) => c.inferredType === "date");
@@ -440,17 +265,10 @@ export function SuggestionHub({
 			if (next.length > 0) await ws.appendSteps(next);
 			return;
 		}
-		// sec (=CMD)
 		const noteCol =
 			columns.find((c) => /note|formula|text/i.test(c.displayLabel)) ??
 			columns.find((c) => c.inferredType === "text");
 		if (noteCol) {
-			triggerDragonSpeak(
-				ws.locale === "vi"
-					? ["Chặn =CMD()", noteCol.displayLabel.slice(0, 16)]
-					: ["Block =CMD()", noteCol.displayLabel.slice(0, 16)],
-				2600,
-			);
 			await ws.appendSteps([
 				{
 					id: `sec_filter_${noteCol.columnId}_${Date.now().toString().slice(-3)}`,
@@ -582,40 +400,33 @@ export function SuggestionHub({
 
 	return (
 		<aside
-			className="shrink-0 kn-surface flex flex-col min-w-0 min-h-0 overflow-hidden"
-			style={
-				flexStyle
-					? { flex: flexStyle, minWidth: 320 }
-					: { width: width ?? 440, minWidth: 300 }
-			}
+			className="w-full lg:w-[370px] xl:w-[400px] shrink-0 kn-surface flex flex-col min-w-0 min-h-0 overflow-hidden"
 			data-testid="suggestion-hub"
 		>
-			{/* Header + Collapse Button */}
+			{/* Header */}
 			<div className="px-3.5 py-2.5 border-b flex items-center justify-between gap-2">
 				<div className="flex items-center gap-2 min-w-0">
-					<ArcaneIcon name="dragon-face" size={20} style={{ flexShrink: 0 }} />
-					<div className="min-w-0">
-						<h2 className="text-[13px] font-extrabold m-0 truncate">
-							{tr(
-								ws.locale,
-								"Trợ lý Mô tả & Đề xuất Thông minh",
-								"Smart Intent & Advisor Hub",
-							)}
-						</h2>
-					</div>
+					<Wand2
+						size={16}
+						style={{ color: "var(--color-accent-ink)" }}
+						className="shrink-0"
+					/>
+					<h2 className="text-[13.5px] font-bold m-0 truncate">
+						{tr(ws.locale, "Công cụ làm sạch", "Cleaning Tools")}
+					</h2>
 				</div>
 				<button
 					type="button"
-					className="kn-btn kn-btn-sm"
+					className="kn-btn kn-btn-sm kn-btn-ghost px-1.5"
 					onClick={onToggleCollapse}
 					data-testid="advisor-collapse-btn"
-					aria-label={tr(ws.locale, "Thu gọn", "Collapse")}
+					aria-label={tr(ws.locale, "Thu gọn công cụ", "Collapse tools")}
 				>
-					«
+					<ChevronLeft size={15} />
 				</button>
 			</div>
 
-			{/* 4 Arcane Chibi Tabs */}
+			{/* 4 Clean Tabs */}
 			<div
 				role="tablist"
 				className="grid grid-cols-4 gap-1 p-1.5 border-b"
@@ -631,13 +442,16 @@ export function SuggestionHub({
 							aria-selected={active}
 							data-testid={`advisor-tab-${t.id}`}
 							onClick={() => ws.setAdvisorTab(t.id)}
-							className="px-2 py-1.5 rounded-lg text-[11.5px] font-bold flex flex-col items-center gap-0.5 transition-all"
+							className="px-2 py-1.5 rounded-lg text-[11.5px] font-semibold flex flex-col items-center gap-0.5 transition-colors"
 							style={{
-								background: active ? "var(--color-accent)" : "transparent",
-								color: active ? "#FFFFFF" : "var(--color-text-secondary)",
+								background: active ? "var(--color-surface)" : "transparent",
+								color: active
+									? "var(--color-accent-ink)"
+									: "var(--color-text-secondary)",
+								boxShadow: active ? "0 1px 2px var(--color-shadow)" : "none",
 							}}
 						>
-							<ArcaneIcon name={t.icon} size={15} />
+							<TabIcon id={t.id} />
 							<span>{ws.locale === "vi" ? t.labelVi : t.labelEn}</span>
 						</button>
 					);
@@ -645,75 +459,39 @@ export function SuggestionHub({
 			</div>
 
 			{/* Tab Body */}
-			<div className="flex-1 min-h-0 overflow-y-auto p-3.5 flex flex-col gap-3">
+			<div className="flex-1 min-h-0 overflow-y-auto p-3.5 flex flex-col gap-3.5">
 				{ws.advisorTab === "suggestions" ? (
 					<>
-						{/* Interactive 3D / Lottie Zombie Dragon Guardian */}
-						<ZombieDragonPromptStage
-							state={dragonState}
-							emittedRunes={emittedRunes}
-							theme={ws.theme}
-							locale={ws.locale}
-							reducedMotion={ws.reducedMotion}
-							onReplayRoar={() => {
-								const fallbackRunes =
-									spokenRunes.length > 0
-										? spokenRunes
-										: diagnosticSuggestions
-												.slice(0, 3)
-												.map((s) =>
-													(
-														(ws.locale === "vi" ? s.titleVi : s.titleEn).split(
-															"·",
-														)[0] ?? ""
-													)
-														.trim()
-														.slice(0, 18),
-												)
-												.filter(Boolean);
-								triggerDragonSpeak(
-									fallbackRunes.length > 0
-										? fallbackRunes
-										: ws.locale === "vi"
-											? ["Cắt trắng", "Xóa trùng", "Chuẩn ngày"]
-											: ["Trim text", "Deduplicate", "Format date"],
-									2800,
-								);
-							}}
-						/>
-
-						{/* 0-Token Local Prompt Input */}
+						{/* Plain-language prompt input */}
 						<div className="flex flex-col gap-2">
 							<div className="flex items-center justify-between gap-2">
-								<span className="kn-pill kn-pill-mint">0-token local</span>
-								<span
-									className="text-[11px]"
-									style={{ color: "var(--color-text-secondary)" }}
+								<label
+									htmlFor="advisor-prompt-textarea"
+									className="text-[12.5px] font-bold"
 								>
 									{tr(
 										ws.locale,
-										"Phân tích cú pháp Việt/Anh",
-										"Bilingual NL parser",
+										"Mô tả điều bạn muốn sửa",
+										"Describe what to clean",
 									)}
+								</label>
+								<span className="kn-pill kn-pill-mint text-[10.5px]">
+									Offline · 0-token
 								</span>
 							</div>
 
 							<textarea
+								id="advisor-prompt-textarea"
 								rows={3}
 								value={ws.promptText}
 								data-testid="advisor-prompt-textarea"
-								onChange={(e) => bumpTypingActivity(e.target.value)}
-								onBlur={() => setIsTyping(false)}
+								onChange={(e) => ws.setPromptText(e.target.value)}
 								placeholder={tr(
 									ws.locale,
-									"Mô tả bằng tiếng Việt (vd: Xóa dòng trùng theo id, cắt khoảng trắng customer_name, chuẩn hóa ngày)...",
-									"Describe cleanup intent (e.g. deduplicate by id, trim customer_name, normalize dates)...",
+									"Ví dụ: Xóa dòng trùng theo id, cắt khoảng trắng customer_name, chuẩn hóa ngày...",
+									"E.g. Deduplicate by id, trim customer_name, normalize dates...",
 								)}
-								className="w-full p-2.5 rounded-xl border text-[12.5px] resize-y"
-								style={{
-									background: "var(--color-card)",
-									color: "var(--color-text)",
-								}}
+								className="kn-input w-full text-[12.5px] resize-y"
 							/>
 
 							<div className="flex items-center gap-2">
@@ -722,20 +500,14 @@ export function SuggestionHub({
 									className="kn-btn kn-btn-primary flex-1"
 									data-testid="analyze-prompt-btn"
 									onClick={() => {
-										setIsTyping(false);
 										const res = ws.analyzePromptLocal();
-										const parsedRunes =
-											res && res.steps.length > 0
-												? res.steps.map((s) => formatStepRune(s.op))
-												: emittedRunes;
-										triggerDragonSpeak(parsedRunes, 2800);
 										if (res && res.steps.length > 0) {
 											void ws.appendSteps(res.steps);
 										}
 									}}
 								>
-									<ArcaneIcon name="crystal-wand" size={14} />
-									{tr(ws.locale, "Phân tích mô tả", "Analyze Intent")}
+									<Wand2 size={14} />
+									{tr(ws.locale, "Phân tích (Offline)", "Apply Offline")}
 								</button>
 
 								<button
@@ -745,10 +517,10 @@ export function SuggestionHub({
 									disabled={ws.aiResult?.status === "pending"}
 									onClick={() => void ws.openAiConsent(ws.promptText)}
 								>
-									<ArcaneIcon name="sparkles" size={14} />
+									<Sparkles size={14} />
 									{ws.aiResult?.status === "pending"
-										? tr(ws.locale, "Đang hỏi AI...", "Contacting AI...")
-										: tr(ws.locale, "Hỏi AI Gateway", "Ask AI Gateway")}
+										? tr(ws.locale, "Đang hỏi...", "Asking...")
+										: tr(ws.locale, "Hỏi AI", "Ask AI")}
 								</button>
 							</div>
 
@@ -763,20 +535,20 @@ export function SuggestionHub({
 								<span style={{ color: "var(--color-text-secondary)" }}>
 									{tr(
 										ws.locale,
-										"Opt-in mẫu danh mục AI (chỉ nhãn thống kê, 0 dữ liệu nhạy cảm)",
-										"Opt-in AI category sample (labels only, 0 PII)",
+										"Cho phép gửi nhãn thống kê ẩn danh nếu dùng AI (0 dữ liệu gốc)",
+										"Opt-in anonymized category labels for AI (0 raw cells)",
 									)}
 								</span>
 							</label>
 						</div>
 
-						{/* Quick Suggest Chips */}
+						{/* 1-Click Quick Chips */}
 						<div className="flex flex-col gap-1.5">
 							<span
-								className="text-[11px] font-bold uppercase tracking-wider"
+								className="text-[11.5px] font-bold"
 								style={{ color: "var(--color-text-secondary)" }}
 							>
-								{tr(ws.locale, "Gợi ý nhanh 1 chạm", "1-Click Quick Spells")}
+								{tr(ws.locale, "Gợi ý nhanh 1 chạm", "1-Click Quick Actions")}
 							</span>
 							<div className="flex flex-wrap gap-1.5">
 								<button
@@ -785,11 +557,7 @@ export function SuggestionHub({
 									data-testid="chip-clean-diagnostics"
 									onClick={() => void applyQuickChip("diag")}
 								>
-									{tr(
-										ws.locale,
-										"Dọn sạch theo chẩn đoán",
-										"Fix from Diagnostics",
-									)}
+									{tr(ws.locale, "Sửa tất cả cảnh báo", "Fix All Alerts")}
 								</button>
 								<button
 									type="button"
@@ -797,7 +565,7 @@ export function SuggestionHub({
 									data-testid="chip-deduplicate"
 									onClick={() => void applyQuickChip("dedup")}
 								>
-									{tr(ws.locale, "Xóa dòng trùng lặp", "Remove Duplicates")}
+									{tr(ws.locale, "Xóa dòng trùng", "Remove Duplicates")}
 								</button>
 								<button
 									type="button"
@@ -805,7 +573,7 @@ export function SuggestionHub({
 									data-testid="chip-trim-dates"
 									onClick={() => void applyQuickChip("trim_date")}
 								>
-									{tr(ws.locale, "Chuẩn hóa ngày & Trim", "Trim & Dates")}
+									{tr(ws.locale, "Chuẩn ngày & Trim", "Trim & Dates")}
 								</button>
 								<button
 									type="button"
@@ -821,11 +589,10 @@ export function SuggestionHub({
 						{/* Local Parse Feedback */}
 						{ws.intentResult ? (
 							<div
-								className="p-2.5 rounded-xl border flex flex-col gap-1.5"
-								style={{ background: "var(--color-card)" }}
+								className="kn-card-muted p-2.5 flex flex-col gap-1"
 								data-testid="intent-parse-feedback"
 							>
-								<div className="text-[12px] font-bold">
+								<div className="text-[12px] font-semibold">
 									{ws.locale === "vi"
 										? ws.intentResult.summaryVi
 										: ws.intentResult.summaryEn}
@@ -842,7 +609,7 @@ export function SuggestionHub({
 							</div>
 						) : null}
 
-						{/* AI Gateway Proposal Result */}
+						{/* AI Gateway Result */}
 						{ws.aiResult ? (
 							<div
 								className="p-3 rounded-xl border flex flex-col gap-2"
@@ -850,7 +617,7 @@ export function SuggestionHub({
 									background:
 										ws.aiResult.status === "fallback" ||
 										ws.aiResult.status === "error"
-											? "var(--color-warning-soft, var(--color-card))"
+											? "var(--color-warning-soft)"
 											: "var(--color-accent-soft)",
 									borderColor:
 										ws.aiResult.status === "fallback" ||
@@ -862,29 +629,28 @@ export function SuggestionHub({
 								data-ai-status={ws.aiResult.status}
 							>
 								<div className="flex items-center justify-between gap-2 flex-wrap">
-									<span className="kn-pill kn-pill-accent">
-										{ws.aiResult.status} · {ws.aiResult.origin} ·{" "}
-										{ws.aiResult.proposalId}
+									<span className="kn-pill kn-pill-accent text-[11px]">
+										{ws.aiResult.status} · {ws.aiResult.origin}
 									</span>
 									{ws.aiResult.errorCode ? (
-										<span className="kn-pill kn-pill-warn font-mono-code">
+										<span className="kn-pill kn-pill-warn font-mono-code text-[11px]">
 											{ws.aiResult.errorCode}
 										</span>
 									) : null}
 								</div>
-								<p className="text-[11.5px] m-0">
+								<p className="text-[12px] m-0">
 									{ws.locale === "vi" ? ws.aiResult.noteVi : ws.aiResult.noteEn}
 								</p>
 								{ws.aiResult.status === "empty" ? (
 									<div
-										className="text-[11px] font-mono-code p-2 rounded-lg border"
+										className="text-[11.5px] p-2 rounded-lg border"
 										style={{ background: "var(--color-surface)" }}
 										data-testid="ai-gateway-empty"
 									>
 										{tr(
 											ws.locale,
-											"Không có đề xuất mới từ AI Gateway. Bạn có thể tự thêm bước hoặc chỉnh mục tiêu.",
-											"0 suggestions returned by AI Gateway. Add manual steps or refine your goal.",
+											"Không có đề xuất mới từ AI. Bạn có thể tự thêm bước hoặc chỉnh lại mô tả.",
+											"0 suggestions returned by AI. Add manual steps or refine your goal.",
 										)}
 									</div>
 								) : null}
@@ -911,7 +677,8 @@ export function SuggestionHub({
 												className="kn-btn kn-btn-sm kn-btn-mint shrink-0"
 												onClick={() => void ws.appendSteps([sug.step!])}
 											>
-												+ {tr(ws.locale, "Thêm", "Add")}
+												<Plus size={12} />
+												{tr(ws.locale, "Thêm", "Add")}
 											</button>
 										) : null}
 									</div>
@@ -919,23 +686,22 @@ export function SuggestionHub({
 							</div>
 						) : null}
 
-						{/* Proactive Diagnostics Suggestions */}
+						{/* Detected Issues Suggestions */}
 						{diagnosticSuggestions.length > 0 ? (
 							<div className="flex flex-col gap-1.5">
 								<span
-									className="text-[11px] font-bold uppercase tracking-wider"
+									className="text-[11.5px] font-bold"
 									style={{ color: "var(--color-text-secondary)" }}
 								>
-									{tr(ws.locale, "Chẩn đoán tự phát hiện", "Detected Issues")}
+									{tr(ws.locale, "Lỗi tìm thấy trong bảng", "Detected Issues")}
 								</span>
 								{diagnosticSuggestions.slice(0, 5).map((sug) => (
 									<div
 										key={sug.id}
-										className="p-2.5 rounded-xl border flex items-center justify-between gap-2"
-										style={{ background: "var(--color-card)" }}
+										className="kn-card-muted p-2.5 flex items-center justify-between gap-2"
 									>
 										<div className="min-w-0">
-											<div className="font-bold text-[12px] truncate">
+											<div className="font-semibold text-[12px] truncate">
 												{ws.locale === "vi" ? sug.titleVi : sug.titleEn}
 											</div>
 											<div
@@ -961,45 +727,33 @@ export function SuggestionHub({
 
 				{ws.advisorTab === "actions" ? (
 					<div className="flex flex-col gap-3">
-						<div
-							className="p-3 rounded-xl border flex flex-col gap-2.5"
-							style={{ background: "var(--color-card)" }}
-						>
-							<div className="font-bold text-[12.5px]">
-								{tr(
-									ws.locale,
-									"Tạo Bước Biến Đổi Thủ Công",
-									"Manual Step Builder",
-								)}
+						<div className="kn-card-muted p-3 flex flex-col gap-2.5">
+							<div className="font-bold text-[13px]">
+								{tr(ws.locale, "Thêm bước sửa thủ công", "Add Cleaning Step")}
 							</div>
 
-							<label className="flex flex-col gap-1 text-[11.5px]">
+							<label className="flex flex-col gap-1 text-[12px]">
 								<span style={{ color: "var(--color-text-secondary)" }}>
-									{tr(
-										ws.locale,
-										"Phép toán an toàn (Allowlist):",
-										"Safe Operation:",
-									)}
+									{tr(ws.locale, "Thao tác:", "Operation:")}
 								</span>
 								<select
 									value={manualOp}
 									onChange={(e) =>
 										setManualOp(e.target.value as typeof manualOp)
 									}
-									className="px-2.5 py-1.5 rounded-lg border text-[12px]"
-									style={{ background: "var(--color-surface)" }}
+									className="kn-select text-[12.5px]"
 								>
 									<option value="trim_and_case">
 										{tr(
 											ws.locale,
-											"Làm sạch khoảng trắng & NFC",
-											"Trim & NFC Text",
+											"Làm sạch khoảng trắng & ký tự ẩn",
+											"Trim & Normalize Text",
 										)}
 									</option>
 									<option value="deduplicate">
 										{tr(
 											ws.locale,
-											"Xóa dòng trùng theo khóa",
+											"Xóa dòng trùng theo cột khóa",
 											"Deduplicate by Key",
 										)}
 									</option>
@@ -1014,43 +768,42 @@ export function SuggestionHub({
 										{tr(
 											ws.locale,
 											"Chuẩn hóa số / tiền tệ",
-											"Parse Currency / Decimal",
+											"Parse Currency / Number",
 										)}
 									</option>
 									<option value="filter_null">
 										{tr(
 											ws.locale,
-											"Loại bỏ ô trống (Not Null)",
+											"Loại bỏ dòng thiếu dữ liệu (Null)",
 											"Filter Not Null",
 										)}
 									</option>
 									<option value="extract_genres">
 										{tr(
 											ws.locale,
-											"Tách thể loại / mảng JSON dict (không nhân dòng)",
-											"Extract Dict-Array Genres (film grain safe)",
+											"Tách danh sách từ cột JSON",
+											"Extract Dict-Array Values",
 										)}
 									</option>
 									<option value="derive_formula">
 										{tr(
 											ws.locale,
-											"Công thức AST (+ - * / SUM)",
-											"Derived Formula AST",
+											"Tạo cột tính toán theo công thức",
+											"Derived Formula Column",
 										)}
 									</option>
 								</select>
 							</label>
 
 							{manualOp !== "derive_formula" ? (
-								<label className="flex flex-col gap-1 text-[11.5px]">
+								<label className="flex flex-col gap-1 text-[12px]">
 									<span style={{ color: "var(--color-text-secondary)" }}>
-										{tr(ws.locale, "Cột mục tiêu:", "Target Column:")}
+										{tr(ws.locale, "Áp dụng cho cột:", "Target Column:")}
 									</span>
 									<select
 										value={manualColId}
 										onChange={(e) => setManualColId(e.target.value)}
-										className="px-2.5 py-1.5 rounded-lg border text-[12px]"
-										style={{ background: "var(--color-surface)" }}
+										className="kn-select text-[12.5px]"
 									>
 										{columns.map((c) => (
 											<option key={c.columnId} value={c.columnId}>
@@ -1065,21 +818,19 @@ export function SuggestionHub({
 										type="text"
 										value={formulaLabel}
 										onChange={(e) => setFormulaLabel(e.target.value)}
-										placeholder="Column name"
-										className="px-2.5 py-1.5 rounded-lg border text-[12px]"
-										style={{ background: "var(--color-surface)" }}
+										placeholder={tr(ws.locale, "Tên cột mới", "Column name")}
+										className="kn-input text-[12.5px]"
 									/>
 									<input
 										type="text"
 										value={formulaText}
 										onChange={(e) => setFormulaText(e.target.value)}
 										placeholder="e.g. amount * 1.1"
-										className="px-2.5 py-1.5 rounded-lg border font-mono-code text-[12px]"
-										style={{ background: "var(--color-surface)" }}
+										className="kn-input font-mono-code text-[12.5px]"
 									/>
 									{formulaPreview && !formulaPreview.ok ? (
 										<span
-											className="text-[11px]"
+											className="text-[11.5px]"
 											style={{ color: "var(--color-error-ink)" }}
 										>
 											{ws.locale === "vi"
@@ -1096,8 +847,7 @@ export function SuggestionHub({
 									onChange={(e) =>
 										setDateFormat(e.target.value as "ISO" | "DMY" | "MDY")
 									}
-									className="px-2.5 py-1.5 rounded-lg border text-[12px]"
-									style={{ background: "var(--color-surface)" }}
+									className="kn-select text-[12.5px]"
 								>
 									<option value="DMY">DD/MM/YYYY</option>
 									<option value="MDY">MM/DD/YYYY</option>
@@ -1112,8 +862,7 @@ export function SuggestionHub({
 										value={genreKey}
 										onChange={(e) => setGenreKey(e.target.value)}
 										placeholder="Dict key (default: name)"
-										className="px-2.5 py-1.5 rounded-lg border font-mono-code text-[12px]"
-										style={{ background: "var(--color-surface)" }}
+										className="kn-input font-mono-code text-[12.5px]"
 									/>
 									<select
 										value={genreOutputMode}
@@ -1125,8 +874,7 @@ export function SuggestionHub({
 													| "json_array",
 											)
 										}
-										className="px-2.5 py-1.5 rounded-lg border text-[12px]"
-										style={{ background: "var(--color-surface)" }}
+										className="kn-select text-[12.5px]"
 									>
 										<option value="distinct_list">
 											{tr(
@@ -1138,8 +886,8 @@ export function SuggestionHub({
 										<option value="primary">
 											{tr(
 												ws.locale,
-												"Thể loại chính (Đầu tiên)",
-												"Primary Genre Only",
+												"Giá trị chính (Đầu tiên)",
+												"Primary Only",
 											)}
 										</option>
 										<option value="json_array">JSON String Array</option>
@@ -1153,53 +901,37 @@ export function SuggestionHub({
 								disabled={manualOp === "derive_formula" && !formulaPreview?.ok}
 								onClick={() => void addManualStep()}
 							>
-								+ {tr(ws.locale, "Chèn bước vào quy trình", "Add Step to Flow")}
+								<Plus size={14} />
+								{tr(ws.locale, "Thêm bước này", "Add Step")}
 							</button>
 						</div>
 
-						{/* Policy Bound Rules */}
-						<div
-							className="p-3 rounded-xl border flex flex-col gap-2"
-							style={{ background: "var(--color-card)" }}
-						>
-							<div className="font-bold text-[12.5px]">
+						{/* Domain Bound Rules in Clean Disclosure */}
+						<details className="kn-card-muted p-3">
+							<summary className="font-bold text-[12.5px] select-none">
 								{tr(
 									ws.locale,
-									"Ràng buộc Miền Dữ liệu (Bound Rules)",
-									"Domain Bound Rules",
+									"Quy tắc kiểm tra nâng cao (Bound Rules)",
+									"Validation Rules (Bound Rules)",
 								)}
-							</div>
-							<select
-								value={boundCode}
-								onChange={(e) => setBoundCode(e.target.value as BoundCode)}
-								className="px-2 py-1.5 rounded-lg border text-[11.5px]"
-								style={{ background: "var(--color-surface)" }}
-							>
-								{(Object.keys(ruleLabels) as BoundCode[]).map((code) => (
-									<option key={code} value={code}>
-										{code}: {ruleLabels[code]}
-									</option>
-								))}
-							</select>
-							<div className="grid grid-cols-2 gap-1.5">
+							</summary>
+							<div className="flex flex-col gap-2 pt-2.5">
 								<select
-									value={boundCol}
-									onChange={(e) => setBoundCol(e.target.value)}
-									className="px-2 py-1 rounded-lg border text-[11.5px]"
-									style={{ background: "var(--color-surface)" }}
+									value={boundCode}
+									onChange={(e) => setBoundCode(e.target.value as BoundCode)}
+									className="kn-select text-[12px]"
 								>
-									{columns.map((c) => (
-										<option key={c.columnId} value={c.columnId}>
-											{c.displayLabel}
+									{(Object.keys(ruleLabels) as BoundCode[]).map((code) => (
+										<option key={code} value={code}>
+											{code}: {ruleLabels[code]}
 										</option>
 									))}
 								</select>
-								{pairRules.has(boundCode) ? (
+								<div className="grid grid-cols-2 gap-1.5">
 									<select
-										value={boundOther}
-										onChange={(e) => setBoundOther(e.target.value)}
-										className="px-2 py-1 rounded-lg border text-[11.5px]"
-										style={{ background: "var(--color-surface)" }}
+										value={boundCol}
+										onChange={(e) => setBoundCol(e.target.value)}
+										className="kn-select text-[12px]"
 									>
 										{columns.map((c) => (
 											<option key={c.columnId} value={c.columnId}>
@@ -1207,88 +939,102 @@ export function SuggestionHub({
 											</option>
 										))}
 									</select>
-								) : (
-									<div className="flex gap-1">
-										<input
-											type="text"
-											value={boundMin}
-											onChange={(e) => setBoundMin(e.target.value)}
-											placeholder="min"
-											className="w-1/2 px-1.5 py-1 rounded-lg border text-[11px]"
-											style={{ background: "var(--color-surface)" }}
-										/>
-										<input
-											type="text"
-											value={boundMax}
-											onChange={(e) => setBoundMax(e.target.value)}
-											placeholder="max"
-											className="w-1/2 px-1.5 py-1 rounded-lg border text-[11px]"
-											style={{ background: "var(--color-surface)" }}
-										/>
-									</div>
-								)}
-							</div>
-							<button
-								type="button"
-								className="kn-btn kn-btn-sm kn-btn-mint"
-								onClick={() => {
-									const candidate = {
-										code: boundCode,
-										column: boundCol,
-										...(pairRules.has(boundCode) ? { other: boundOther } : {}),
-										...(boundCode === "NUM07" || boundCode === "DOM09"
-											? { min: boundMin, max: boundMax }
-											: {}),
-									};
-									if (!validRule(candidate)) return;
-									void ws.updateBoundRules([
-										...(ws.policy.boundRules ?? []),
-										candidate,
-									]);
-								}}
-							>
-								+ {tr(ws.locale, "Bật ràng buộc kiểm tra", "Enable Bound Rule")}
-							</button>
-							{(ws.policy.boundRules ?? []).map((r) => (
-								<div
-									key={`${r.code}-${r.column}-${r.other ?? r.min ?? ""}`}
-									className="text-[11px] flex items-center justify-between gap-2 p-1.5 rounded-lg border"
-									style={{ background: "var(--color-surface)" }}
-								>
-									<span className="font-mono-code">
-										{r.code} ({r.column})
-									</span>
-									<button
-										type="button"
-										className="text-[11px]"
-										style={{ color: "var(--color-error-ink)" }}
-										onClick={() =>
-											void ws.updateBoundRules(
-												(ws.policy.boundRules ?? []).filter(
-													(item) => item !== r,
-												),
-											)
-										}
-									>
-										✕
-									</button>
+									{pairRules.has(boundCode) ? (
+										<select
+											value={boundOther}
+											onChange={(e) => setBoundOther(e.target.value)}
+											className="kn-select text-[12px]"
+										>
+											{columns.map((c) => (
+												<option key={c.columnId} value={c.columnId}>
+													{c.displayLabel}
+												</option>
+											))}
+										</select>
+									) : (
+										<div className="flex gap-1">
+											<input
+												type="text"
+												value={boundMin}
+												onChange={(e) => setBoundMin(e.target.value)}
+												placeholder="min"
+												className="kn-input w-1/2 px-1.5 py-1 text-[11.5px]"
+											/>
+											<input
+												type="text"
+												value={boundMax}
+												onChange={(e) => setBoundMax(e.target.value)}
+												placeholder="max"
+												className="kn-input w-1/2 px-1.5 py-1 text-[11.5px]"
+											/>
+										</div>
+									)}
 								</div>
-							))}
-						</div>
+								<button
+									type="button"
+									className="kn-btn kn-btn-sm kn-btn-mint"
+									onClick={() => {
+										const candidate = {
+											code: boundCode,
+											column: boundCol,
+											...(pairRules.has(boundCode)
+												? { other: boundOther }
+												: {}),
+											...(boundCode === "NUM07" || boundCode === "DOM09"
+												? { min: boundMin, max: boundMax }
+												: {}),
+										};
+										if (!validRule(candidate)) return;
+										void ws.updateBoundRules([
+											...(ws.policy.boundRules ?? []),
+											candidate,
+										]);
+									}}
+								>
+									<Plus size={12} />
+									{tr(ws.locale, "Bật quy tắc", "Enable Rule")}
+								</button>
+								{(ws.policy.boundRules ?? []).map((r) => (
+									<div
+										key={`${r.code}-${r.column}-${r.other ?? r.min ?? ""}`}
+										className="text-[11.5px] flex items-center justify-between gap-2 p-1.5 rounded-lg border"
+										style={{ background: "var(--color-surface)" }}
+									>
+										<span className="font-mono-code">
+											{r.code} ({r.column})
+										</span>
+										<button
+											type="button"
+											className="bg-transparent border-0 p-0.5"
+											style={{ color: "var(--color-error-ink)" }}
+											onClick={() =>
+												void ws.updateBoundRules(
+													(ws.policy.boundRules ?? []).filter(
+														(item) => item !== r,
+													),
+												)
+											}
+										>
+											<X size={12} />
+										</button>
+									</div>
+								))}
+							</div>
+						</details>
 
-						{/* Active Plan Step List */}
+						{/* Active Plan Sequence */}
 						{ws.plan.steps.length > 0 ? (
 							<div className="flex flex-col gap-1.5">
 								<span
-									className="text-[11px] font-bold uppercase tracking-wider"
+									className="text-[11.5px] font-bold"
 									style={{ color: "var(--color-text-secondary)" }}
 								>
-									{tr(ws.locale, "Thứ tự thực thi", "Pipeline Sequence")}
+									{tr(ws.locale, "Thứ tự thực thi", "Step Sequence")}
 								</span>
 								{ws.plan.steps.map((s, idx) => (
 									<div
 										key={s.id}
-										className="p-2 rounded-xl border flex items-center justify-between gap-2 text-[11.5px]"
+										className="p-2 rounded-lg border flex items-center justify-between gap-2 text-[12px]"
 										style={{ background: "var(--color-surface)" }}
 									>
 										<span className="truncate font-semibold">
@@ -1297,10 +1043,11 @@ export function SuggestionHub({
 										</span>
 										<button
 											type="button"
-											className="kn-btn kn-btn-sm kn-btn-danger"
+											className="kn-btn kn-btn-sm kn-btn-danger px-1.5"
 											onClick={() => void ws.removeStep(s.id)}
+											aria-label={tr(ws.locale, "Xóa bước", "Remove step")}
 										>
-											✕
+											<Trash2 size={12} />
 										</button>
 									</div>
 								))}
@@ -1311,14 +1058,11 @@ export function SuggestionHub({
 
 				{ws.advisorTab === "recipes" ? (
 					<div className="flex flex-col gap-3">
-						<div
-							className="p-3 rounded-xl border flex flex-col gap-2"
-							style={{ background: "var(--color-card)" }}
-						>
+						<div className="kn-card-muted p-3 flex flex-col gap-2">
 							<div className="font-bold text-[12.5px]">
 								{tr(
 									ws.locale,
-									"Lưu Quy Trình Thành Mẫu Cục Bộ",
+									"Lưu quy trình hiện tại làm mẫu",
 									"Save Plan as Local Recipe",
 								)}
 							</div>
@@ -1329,11 +1073,10 @@ export function SuggestionHub({
 									onChange={(e) => setRecipeName(e.target.value)}
 									placeholder={tr(
 										ws.locale,
-										"Tên mẫu (0 dữ liệu thô)...",
+										"Đặt tên mẫu...",
 										"Recipe name...",
 									)}
-									className="flex-1 px-2.5 py-1.5 rounded-lg border text-[12px]"
-									style={{ background: "var(--color-surface)" }}
+									className="kn-input flex-1 text-[12px]"
 								/>
 								<button
 									type="button"
@@ -1367,17 +1110,16 @@ export function SuggestionHub({
 										</button>
 										<button
 											type="button"
-											className="kn-btn kn-btn-sm kn-btn-danger"
+											className="kn-btn kn-btn-sm kn-btn-danger px-1.5"
 											onClick={() => void ws.deleteSavedRecipe(rcp.recipeId)}
 										>
-											✕
+											<X size={12} />
 										</button>
 									</div>
 								</div>
 							))}
 						</div>
 
-						{/* Search Curated Templates */}
 						<div className="flex gap-1.5">
 							<input
 								type="text"
@@ -1388,16 +1130,14 @@ export function SuggestionHub({
 									"Tìm mẫu có sẵn...",
 									"Search recipes...",
 								)}
-								className="flex-1 px-2.5 py-1.5 rounded-lg border text-[12px]"
-								style={{ background: "var(--color-card)" }}
+								className="kn-input flex-1 text-[12px]"
 							/>
 							<select
 								value={recipeCat}
 								onChange={(e) =>
 									setRecipeCat(e.target.value as RecipeDomainCategory | "all")
 								}
-								className="px-2 py-1.5 rounded-lg border text-[11.5px]"
-								style={{ background: "var(--color-card)" }}
+								className="kn-select text-[12px]"
 							>
 								<option value="all">All</option>
 								<option value="sales">Sales</option>
@@ -1409,11 +1149,10 @@ export function SuggestionHub({
 						{curatedTemplates.map((tpl: CuratedRecipeTemplate) => (
 							<div
 								key={tpl.id}
-								className="p-2.5 rounded-xl border flex flex-col gap-1.5"
-								style={{ background: "var(--color-card)" }}
+								className="kn-card-muted p-2.5 flex flex-col gap-1.5"
 							>
 								<div className="flex items-center justify-between gap-2">
-									<span className="font-bold text-[12px]">
+									<span className="font-bold text-[12.5px]">
 										{ws.locale === "vi" ? tpl.nameVi : tpl.nameEn}
 									</span>
 									<button
@@ -1433,7 +1172,7 @@ export function SuggestionHub({
 									</button>
 								</div>
 								<p
-									className="text-[11px] m-0"
+									className="text-[11.5px] m-0"
 									style={{ color: "var(--color-text-secondary)" }}
 								>
 									{ws.locale === "vi" ? tpl.descVi : tpl.descEn}
@@ -1445,19 +1184,18 @@ export function SuggestionHub({
 
 				{ws.advisorTab === "outliers" ? (
 					<div className="flex flex-col gap-3">
-						<label className="flex flex-col gap-1 text-[11.5px]">
+						<label className="flex flex-col gap-1 text-[12px]">
 							<span style={{ color: "var(--color-text-secondary)" }}>
 								{tr(
 									ws.locale,
-									"Chọn cột số kiểm tra ngoại lai:",
+									"Chọn cột số để kiểm tra ngoại lệ:",
 									"Inspect numeric column:",
 								)}
 							</span>
 							<select
 								value={outlierColId}
 								onChange={(e) => setOutlierColId(e.target.value)}
-								className="px-2.5 py-1.5 rounded-lg border text-[12px]"
-								style={{ background: "var(--color-card)" }}
+								className="kn-select text-[12.5px]"
 							>
 								{numericCols.length === 0 ? (
 									<option value="">
@@ -1473,11 +1211,8 @@ export function SuggestionHub({
 						</label>
 
 						{activeOutlierSummary && activeOutlierEntry ? (
-							<div
-								className="p-3 rounded-xl border flex flex-col gap-2"
-								style={{ background: "var(--color-card)" }}
-							>
-								<div className="grid grid-cols-2 gap-2 text-[11.5px] font-mono-code">
+							<div className="kn-card-muted p-3 flex flex-col gap-2.5">
+								<div className="grid grid-cols-2 gap-2 text-[12px] font-mono-code">
 									<div>Q1: {activeOutlierSummary.q1 ?? "—"}</div>
 									<div>Q3: {activeOutlierSummary.q3 ?? "—"}</div>
 									<div>Median: {activeOutlierSummary.median ?? "—"}</div>
@@ -1514,16 +1249,14 @@ export function SuggestionHub({
 										type="number"
 										value={customLow}
 										onChange={(e) => setCustomLow(e.target.value)}
-										className="w-24 px-2 py-1 rounded-lg border text-[11.5px]"
-										style={{ background: "var(--color-surface)" }}
+										className="kn-input w-24 px-2 py-1 text-[12px]"
 									/>
 									<span>–</span>
 									<input
 										type="number"
 										value={customHigh}
 										onChange={(e) => setCustomHigh(e.target.value)}
-										className="w-24 px-2 py-1 rounded-lg border text-[11.5px]"
-										style={{ background: "var(--color-surface)" }}
+										className="kn-input w-24 px-2 py-1 text-[12px]"
 									/>
 									<button
 										type="button"

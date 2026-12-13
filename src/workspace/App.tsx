@@ -1,22 +1,9 @@
-import {
-	Component,
-	lazy,
-	type ReactNode,
-	Suspense,
-	useCallback,
-	useEffect,
-	useRef,
-} from "react";
+import { Component, lazy, type ReactNode, Suspense, useEffect } from "react";
 import { AiConsentModal } from "./components/AiConsentModal.tsx";
 import { ImportStage } from "./components/ImportStage.tsx";
+import { OnboardingGuide } from "./components/OnboardingGuide.tsx";
 import { WorkspaceShell } from "./components/WorkspaceShell.tsx";
 import { useDataFlowWorkspace } from "./controller/useDataFlowWorkspace.ts";
-import { RoamGhostCompanion } from "./vfx/RoamGhostCompanion.tsx";
-import { ThemeTransitionOverlay } from "./vfx/ThemeTransitionOverlay.tsx";
-import {
-	VfxOverlayCanvas,
-	type VfxOverlayHandle,
-} from "./vfx/VfxOverlayCanvas.tsx";
 
 const PlanStage = lazy(() =>
 	import("./components/PlanStage.tsx").then((m) => ({ default: m.PlanStage })),
@@ -47,11 +34,11 @@ class WorkspaceErrorBoundary extends Component<
 			return (
 				<div
 					role="alert"
-					className="m-6 p-5 rounded-2xl border flex flex-col gap-3"
+					className="m-6 p-5 rounded-xl border flex flex-col gap-3"
 					style={{
 						background: "var(--color-surface)",
 						borderColor: "var(--color-error)",
-						color: "var(--color-text-primary)",
+						color: "var(--color-text)",
 					}}
 				>
 					<h2 className="text-[16px] font-bold m-0">
@@ -80,12 +67,7 @@ class WorkspaceErrorBoundary extends Component<
 }
 
 export function App() {
-	const vfxRef = useRef<VfxOverlayHandle | null>(null);
-	const handleSlashVisual = useCallback(() => {
-		vfxRef.current?.triggerSlash();
-	}, []);
-
-	const ws = useDataFlowWorkspace(handleSlashVisual);
+	const ws = useDataFlowWorkspace();
 
 	useEffect(() => {
 		const w = window as unknown as {
@@ -128,18 +110,7 @@ export function App() {
 			</WorkspaceShell>
 
 			<AiConsentModal ws={ws} />
-			<RoamGhostCompanion reducedMotion={ws.reducedMotion} />
-			<ThemeTransitionOverlay
-				transition={ws.transition}
-				reducedMotion={ws.reducedMotion}
-				locale={ws.locale}
-				onDone={ws.clearTransition}
-			/>
-			<VfxOverlayCanvas
-				ref={vfxRef}
-				theme={ws.theme}
-				reducedMotion={ws.reducedMotion}
-			/>
+			<OnboardingGuide ws={ws} />
 		</WorkspaceErrorBoundary>
 	);
 }

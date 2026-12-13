@@ -1,21 +1,20 @@
 import "@xyflow/react/dist/style.css";
 import { Controls, MiniMap, ReactFlow, useReactFlow } from "@xyflow/react";
 import dagre from "dagre";
+import { Eye, Plus, Trash2 } from "lucide-react";
 import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { computePlanLineage, describeStepHuman } from "../../domain/index.ts";
 import type { WorkspaceController } from "../controller/useDataFlowWorkspace.ts";
 import { tr } from "../i18n.ts";
-import { ArcaneIcon } from "../vfx/ArcaneIcon.tsx";
-import { PipelineDataVizBackdrop } from "../vfx/PipelineDataVizBackdrop.tsx";
 import {
 	DataFlowNode,
 	type DataFlowNodeData,
 	type FlowNodeType,
 } from "./flow/DataFlowNode.tsx";
-import { type ArcaneFlowEdgeType, FlowEdge } from "./flow/FlowEdge.tsx";
+import { FlowEdge, type FlowEdgeType } from "./flow/FlowEdge.tsx";
 
 const nodeTypes = { dataFlowNode: DataFlowNode };
-const edgeTypes = { arcaneEdge: FlowEdge };
+const edgeTypes = { flowEdge: FlowEdge };
 
 function AutoFitFlowViewport({
 	hostRef,
@@ -33,7 +32,7 @@ function AutoFitFlowViewport({
 			window.requestAnimationFrame(() => {
 				void fitView({
 					padding: nodeCount > 4 ? 0.16 : 0.2,
-					duration: isHorizontal ? 160 : 180,
+					duration: isHorizontal ? 150 : 170,
 				});
 			});
 		};
@@ -52,14 +51,12 @@ export interface PlanFlowCanvasProps {
 	ws: WorkspaceController;
 	onQuickAddStep: () => void;
 	onClose?: () => void;
-	flexStyle?: string;
 }
 
 export function PlanFlowCanvas({
 	ws,
 	onQuickAddStep,
 	onClose,
-	flexStyle,
 }: PlanFlowCanvasProps) {
 	const [isHorizontal, setIsHorizontal] = useState(true);
 	const [showMiniMap, setShowMiniMap] = useState(true);
@@ -103,7 +100,7 @@ export function PlanFlowCanvas({
 
 	const { nodes, edges } = useMemo(() => {
 		const rawNodes: FlowNodeType[] = [];
-		const rawEdges: ArcaneFlowEdgeType[] = [];
+		const rawEdges: FlowEdgeType[] = [];
 
 		const totalRows = ws.descriptor?.rowCount ?? 0;
 		const profWarnings = ws.allDiagnostics.length;
@@ -115,7 +112,7 @@ export function PlanFlowCanvas({
 			data: {
 				nodeKind: "loader",
 				nodeId: "source_raw",
-				badge: "DATA LOADER",
+				badge: "SOURCE",
 				title: ws.activeFileName || "Dataset",
 				subtitle: `${totalRows.toLocaleString()} rows × ${columns.length} cols (${ws.engineMode})`,
 				selected: ws.selectedNodeId === "source_raw",
@@ -123,7 +120,6 @@ export function PlanFlowCanvas({
 				dimmedByLineage: false,
 				isHorizontal,
 				locale: ws.locale,
-				reducedMotion: ws.reducedMotion,
 				onInspect: (id) => void ws.inspectNode(id, false),
 				onOpenNdv: (id) => void ws.inspectNode(id, true),
 			},
@@ -137,17 +133,16 @@ export function PlanFlowCanvas({
 				nodeKind: "profiler",
 				nodeId: "profiler_node",
 				badge: "PROFILER",
-				title: tr(ws.locale, "Kiểm toán & Sức khỏe", "Audit & Health"),
+				title: tr(ws.locale, "Kiểm tra & Sức khỏe", "Audit & Health"),
 				subtitle: ws.profileReport
 					? `Health ${Math.round(ws.profileReport.health.score ?? 0)}/100 · ${profWarnings} alerts`
-					: tr(ws.locale, "Đang chờ Profiler...", "Profiling..."),
+					: tr(ws.locale, "Đang quét dữ liệu...", "Profiling..."),
 				warningCount: profWarnings,
 				selected: ws.selectedNodeId === "profiler_node",
 				highlightedByLineage: false,
 				dimmedByLineage: false,
 				isHorizontal,
 				locale: ws.locale,
-				reducedMotion: ws.reducedMotion,
 				onInspect: (id) => void ws.inspectNode(id, false),
 				onOpenNdv: (id) => void ws.inspectNode(id, true),
 			},
@@ -160,7 +155,7 @@ export function PlanFlowCanvas({
 			const isFilterOrDedup =
 				step.op === "filter_rows" || step.op === "deduplicate";
 			const badge = isFilterOrDedup
-				? "FILTER / ROUTER"
+				? "FILTER"
 				: step.op === "derive_formula_check"
 					? "FORMULA"
 					: "TRANSFORM";
@@ -186,7 +181,6 @@ export function PlanFlowCanvas({
 					dimmedByLineage: Boolean(activeLineageSteps && !isMatch),
 					isHorizontal,
 					locale: ws.locale,
-					reducedMotion: ws.reducedMotion,
 					onInspect: (id) => void ws.inspectNode(id, false),
 					onOpenNdv: (id) => void ws.inspectNode(id, true),
 					onToggleEnabled: (id) => void ws.toggleStepEnabled(id),
@@ -199,8 +193,8 @@ export function PlanFlowCanvas({
 		const verifierStatus = ws.manifest
 			? "✓ Verified Run"
 			: ws.previewReport
-				? "GATE: APPROVE"
-				: "Awaiting Run";
+				? "Ready to Run"
+				: "Awaiting Steps";
 
 		rawNodes.push({
 			id: "verifier_sink",
@@ -209,13 +203,13 @@ export function PlanFlowCanvas({
 			data: {
 				nodeKind: "verifier",
 				nodeId: "verifier_sink",
-				badge: "VERIFIER & EXPORT",
+				badge: "VERIFIER",
 				title: tr(ws.locale, "Kiểm chứng độc lập", "Independent Verifier"),
 				subtitle: ws.manifest
 					? `${ws.manifest.verifiedRowCount.toLocaleString()} verified rows`
 					: ws.previewReport
 						? `${ws.previewReport.outputRowCount.toLocaleString()} projected rows`
-						: tr(ws.locale, "Sẵn sàng chạy kiểm chứng", "Ready for run gate"),
+						: tr(ws.locale, "Sẵn sàng kiểm chứng", "Ready for run gate"),
 				statusText: verifierStatus,
 				warningCount: ws.manifest?.remainingDiagnostics.length ?? 0,
 				selected: ws.selectedNodeId === "verifier_sink",
@@ -223,15 +217,12 @@ export function PlanFlowCanvas({
 				dimmedByLineage: false,
 				isHorizontal,
 				locale: ws.locale,
-				reducedMotion: ws.reducedMotion,
 				onInspect: (id) => void ws.inspectNode(id, false),
 				onOpenNdv: (id) => void ws.inspectNode(id, true),
 			},
 		});
 
 		const chain = ["source_raw", "profiler_node", ...stepIds, "verifier_sink"];
-		const energyActive =
-			!ws.reducedMotion && (Boolean(ws.busyLabel) || Boolean(ws.previewReport));
 
 		for (let i = 0; i < chain.length - 1; i += 1) {
 			const src = chain[i]!;
@@ -248,17 +239,15 @@ export function PlanFlowCanvas({
 				id: `e_${src}_${tgt}`,
 				source: src,
 				target: tgt,
-				type: "arcaneEdge",
+				type: "flowEdge",
 				data: {
 					rowCountLabel:
 						rowCount !== undefined ? rowCount.toLocaleString() : undefined,
-					animatedEnergy: energyActive,
 					onQuickInsert: tgt === "profiler_node" ? undefined : onQuickAddStep,
 				},
 			});
 		}
 
-		// Dagre auto-layout
 		const g = new dagre.graphlib.Graph();
 		g.setDefaultEdgeLabel(() => ({}));
 		g.setGraph({
@@ -267,7 +256,7 @@ export function PlanFlowCanvas({
 			ranksep: 88,
 		});
 		for (const n of rawNodes) {
-			g.setNode(n.id, { width: 266, height: 138 });
+			g.setNode(n.id, { width: 264, height: 138 });
 		}
 		for (const e of rawEdges) {
 			g.setEdge(e.source, e.target);
@@ -279,7 +268,7 @@ export function PlanFlowCanvas({
 			return {
 				...n,
 				position: {
-					x: (pos?.x ?? 0) - 133,
+					x: (pos?.x ?? 0) - 132,
 					y: (pos?.y ?? 0) - 69,
 				},
 			};
@@ -298,38 +287,30 @@ export function PlanFlowCanvas({
 
 	return (
 		<div
-			className="flex-1 min-w-0 min-h-0 flex flex-col kn-dot-canvas rounded-2xl border overflow-hidden"
-			style={flexStyle ? { flex: flexStyle } : undefined}
+			className="flex-1 min-w-0 min-h-0 flex flex-col kn-dot-canvas rounded-xl border overflow-hidden"
 			data-testid="plan-flow-canvas-panel"
 		>
-			<PipelineDataVizBackdrop theme={ws.theme} />
-			{/* Canvas Top Toolbar */}
 			<div
 				className="px-3 py-2 border-b flex items-center justify-between gap-2 flex-wrap z-10 relative"
-				style={{
-					background:
-						"color-mix(in srgb, var(--color-surface) 92%, transparent)",
-					backdropFilter: "blur(8px)",
-				}}
+				style={{ background: "var(--color-surface)" }}
 			>
 				<div className="flex items-center gap-2 flex-wrap">
 					<span className="font-bold text-[13px]">
-						{tr(ws.locale, "Sơ đồ quy trình", "Pipeline Graph")}
+						{tr(ws.locale, "Sơ đồ luồng xử lý", "Pipeline Flow Graph")}
 					</span>
 					<span className="kn-pill font-mono-code">
 						{steps.length} {tr(ws.locale, "bước", "steps")}
 					</span>
 
-					<label className="flex items-center gap-1.5 text-[11.5px] font-semibold">
+					<label className="flex items-center gap-1.5 text-[12px] font-semibold">
 						<span style={{ color: "var(--color-text-secondary)" }}>
-							{tr(ws.locale, "Lineage cột:", "Column Lineage:")}
+							{tr(ws.locale, "Theo dõi cột:", "Column Lineage:")}
 						</span>
 						<select
 							value={lineageColumnId}
 							data-testid="lineage-column-select"
 							onChange={(e) => setLineageColumnId(e.target.value)}
-							className="px-2 py-1 rounded-lg border text-[11.5px]"
-							style={{ background: "var(--color-card)" }}
+							className="kn-select py-1 px-2 text-[12px]"
 						>
 							<option value="">{tr(ws.locale, "Tất cả", "All")}</option>
 							{columns.map((c) => (
@@ -376,7 +357,8 @@ export function PlanFlowCanvas({
 						onClick={onQuickAddStep}
 						data-testid="canvas-add-step-btn"
 					>
-						+ {tr(ws.locale, "Thêm bước", "Add Step")}
+						<Plus size={13} />
+						{tr(ws.locale, "Thêm bước", "Add Step")}
 					</button>
 					{onClose ? (
 						<button
@@ -384,15 +366,13 @@ export function PlanFlowCanvas({
 							className="kn-btn kn-btn-sm"
 							onClick={onClose}
 							data-testid="close-flow-canvas-btn"
-							title={tr(ws.locale, "Ẩn sơ đồ quy trình", "Hide Pipeline Graph")}
 						>
-							{tr(ws.locale, "Ẩn", "Hide")}
+							{tr(ws.locale, "Về bảng", "Back to Table")}
 						</button>
 					) : null}
 				</div>
 			</div>
 
-			{/* Graph OR Accessible List View */}
 			{viewMode === "graph" ? (
 				<div
 					ref={reactFlowHostRef}
@@ -446,8 +426,8 @@ export function PlanFlowCanvas({
 						<div className="kn-card p-6 text-center text-[12.5px]">
 							{tr(
 								ws.locale,
-								"Chưa có bước xử lý nào. Chọn gợi ý ở panel Trợ lý bên cạnh hoặc bấm + Thêm bước.",
-								"No steps yet. Choose suggestions in the Advisor panel or click + Add Step.",
+								"Chưa có bước xử lý nào. Chọn gợi ý hoặc thêm bước ở cột công cụ bên trái.",
+								"No steps yet. Choose suggestions or add a step from the left panel.",
 							)}
 						</div>
 					) : (
@@ -474,7 +454,7 @@ export function PlanFlowCanvas({
 											) : null}
 										</div>
 										<div
-											className="text-[11.5px] mt-1"
+											className="text-[12px] mt-1"
 											style={{ color: "var(--color-text-secondary)" }}
 										>
 											{info.subtitle}
@@ -503,7 +483,7 @@ export function PlanFlowCanvas({
 											className="kn-btn kn-btn-sm kn-btn-mint"
 											onClick={() => void ws.inspectNode(step.id, true)}
 										>
-											<ArcaneIcon name="crystal-eye" size={13} />
+											<Eye size={13} />
 											NDV
 										</button>
 										<button
@@ -511,7 +491,7 @@ export function PlanFlowCanvas({
 											className="kn-btn kn-btn-sm kn-btn-danger"
 											onClick={() => void ws.removeStep(step.id)}
 										>
-											<ArcaneIcon name="trash-can" size={13} />
+											<Trash2 size={13} />
 										</button>
 									</div>
 								</div>

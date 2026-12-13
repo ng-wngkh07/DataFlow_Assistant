@@ -1,8 +1,8 @@
+import { ShieldCheck, Sparkles, X } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { AI_MAX_PAYLOAD_BYTES } from "../controller/ai-consent-flow.ts";
 import type { WorkspaceController } from "../controller/useDataFlowWorkspace.ts";
 import { tr } from "../i18n.ts";
-import { ArcaneIcon } from "../vfx/ArcaneIcon.tsx";
 
 export interface AiConsentModalProps {
 	ws: WorkspaceController;
@@ -10,6 +10,7 @@ export interface AiConsentModalProps {
 
 export function AiConsentModal({ ws }: AiConsentModalProps) {
 	const dialogRef = useRef<HTMLDialogElement | null>(null);
+	const pressedOutsideRef = useRef(false);
 	const consent = ws.pendingAiConsent;
 
 	useEffect(() => {
@@ -25,26 +26,52 @@ export function AiConsentModal({ ws }: AiConsentModalProps) {
 	if (!consent) return null;
 	const overBudget = consent.byteLength > AI_MAX_PAYLOAD_BYTES;
 
+	const isOutsideDialog = (e: React.PointerEvent<HTMLDialogElement>) => {
+		const dlg = dialogRef.current;
+		if (!dlg) return false;
+		const r = dlg.getBoundingClientRect();
+		return (
+			e.clientX < r.left ||
+			e.clientX > r.right ||
+			e.clientY < r.top ||
+			e.clientY > r.bottom
+		);
+	};
+
 	return (
 		<dialog
 			ref={dialogRef}
 			className="kn-dialog"
+			aria-labelledby="ai-consent-title"
 			data-testid="ai-consent-dialog"
 			onCancel={(e) => {
 				e.preventDefault();
 				ws.setPendingAiConsent(null);
 			}}
+			onPointerDown={(e) => {
+				pressedOutsideRef.current = isOutsideDialog(e);
+			}}
+			onPointerUp={(e) => {
+				if (pressedOutsideRef.current && isOutsideDialog(e)) {
+					ws.setPendingAiConsent(null);
+				}
+				pressedOutsideRef.current = false;
+			}}
 		>
 			<div className="p-5 flex flex-col gap-3.5 w-[560px] max-w-full">
 				<div className="flex items-start justify-between gap-3">
-					<div className="flex items-center gap-2.5">
-						<ArcaneIcon
-							name="magic-shield"
-							size={20}
-							style={{ color: "var(--color-secondary-ink)" }}
-						/>
+					<div className="flex items-start gap-2.5">
+						<span
+							className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
+							style={{
+								background: "var(--color-secondary-soft)",
+								color: "var(--color-secondary-ink)",
+							}}
+						>
+							<ShieldCheck size={18} />
+						</span>
 						<div>
-							<h2 className="text-[15px] font-extrabold m-0">
+							<h1 id="ai-consent-title" className="text-[15px] font-bold m-0">
 								{consent.kind === "export_dashboard"
 									? tr(
 											ws.locale,
@@ -56,8 +83,8 @@ export function AiConsentModal({ ws }: AiConsentModalProps) {
 											"Duyệt Payload Ẩn Danh Trước Khi Gửi AI Gateway",
 											"Review Anonymized Payload Before AI Gateway",
 										)}
-							</h2>
-							<div className="flex flex-wrap gap-1.5 mt-1">
+							</h1>
+							<div className="flex flex-wrap gap-1.5 mt-1.5">
 								<span className="kn-pill kn-pill-mint">
 									0 Raw Data · Aliases p1..p40
 								</span>
@@ -81,10 +108,11 @@ export function AiConsentModal({ ws }: AiConsentModalProps) {
 					</div>
 					<button
 						type="button"
-						className="kn-btn kn-btn-sm"
+						className="kn-btn kn-btn-sm kn-btn-ghost px-1.5"
 						onClick={() => ws.setPendingAiConsent(null)}
+						aria-label={tr(ws.locale, "Đóng", "Close")}
 					>
-						✕
+						<X size={15} />
 					</button>
 				</div>
 
@@ -101,7 +129,7 @@ export function AiConsentModal({ ws }: AiConsentModalProps) {
 
 				{overBudget ? (
 					<div
-						className="p-2.5 rounded-xl border text-[12px]"
+						className="p-2.5 rounded-lg border text-[12px]"
 						style={{
 							background: "var(--color-error-soft)",
 							color: "var(--color-error-ink)",
@@ -118,7 +146,7 @@ export function AiConsentModal({ ws }: AiConsentModalProps) {
 
 				<pre
 					data-testid="ai-consent-payload-preview"
-					className="p-3 rounded-xl border text-[11px] font-mono-code max-h-[240px] overflow-auto m-0"
+					className="p-3 rounded-lg border text-[11px] font-mono-code max-h-[240px] overflow-auto m-0"
 					style={{ background: "var(--color-card)" }}
 				>
 					{JSON.stringify(consent.previewPayload, null, 2)}
@@ -139,7 +167,7 @@ export function AiConsentModal({ ws }: AiConsentModalProps) {
 						data-testid="ai-consent-confirm-btn"
 						onClick={() => void ws.confirmAiConsentAndSend()}
 					>
-						<ArcaneIcon name="sparkles" size={15} />
+						<Sparkles size={15} />
 						{consent.kind === "export_dashboard"
 							? tr(
 									ws.locale,

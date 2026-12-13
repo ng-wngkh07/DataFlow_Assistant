@@ -1,3 +1,4 @@
+import { BarChart3, Sparkles } from "lucide-react";
 import {
 	Area,
 	AreaChart,
@@ -19,17 +20,16 @@ import type { DashboardChartSeries } from "../../views/dashboard/series.ts";
 import type { ExportDashboardChartView } from "../controller/types.ts";
 import type { WorkspaceController } from "../controller/useDataFlowWorkspace.ts";
 import { tr } from "../i18n.ts";
-import { ArcaneIcon } from "../vfx/ArcaneIcon.tsx";
 
 const PALETTE = [
-	"#2563eb",
-	"#0d9488",
-	"#d97706",
-	"#7c3aed",
-	"#db2777",
+	"#2563EB",
+	"#0D9488",
+	"#D97706",
+	"#7C3AED",
+	"#DB2777",
 	"#059669",
-	"#dc2626",
-	"#64748b",
+	"#DC2626",
+	"#64748B",
 ];
 
 function ExportChartBody({
@@ -66,7 +66,12 @@ function ExportChartBody({
 					/>
 					<YAxis tick={{ fill: axisColor, fontSize: 10 }} />
 					<Tooltip />
-					<Bar dataKey="value" fill="#2563eb" radius={[4, 4, 0, 0]} />
+					<Bar
+						dataKey="value"
+						fill="#2563EB"
+						radius={[4, 4, 0, 0]}
+						isAnimationActive={false}
+					/>
 				</BarChart>
 			</ResponsiveContainer>
 		);
@@ -83,8 +88,9 @@ function ExportChartBody({
 					<Area
 						type="monotone"
 						dataKey="value"
-						stroke="#0d9488"
-						fill="#0d948833"
+						stroke="#0D9488"
+						fill="#0D948833"
+						isAnimationActive={false}
 					/>
 				</AreaChart>
 			</ResponsiveContainer>
@@ -102,11 +108,12 @@ function ExportChartBody({
 						innerRadius={42}
 						outerRadius={72}
 						paddingAngle={2}
+						isAnimationActive={false}
 					>
 						{series.donut.map((entry, idx) => (
 							<Cell
 								key={entry.key}
-								fill={PALETTE[idx % PALETTE.length] ?? "#2563eb"}
+								fill={PALETTE[idx % PALETTE.length] ?? "#2563EB"}
 							/>
 						))}
 					</Pie>
@@ -124,7 +131,12 @@ function ExportChartBody({
 					<XAxis dataKey="label" tick={{ fill: axisColor, fontSize: 10 }} />
 					<YAxis tick={{ fill: axisColor, fontSize: 10 }} />
 					<Tooltip />
-					<Bar dataKey="count" fill="#0d9488" radius={[4, 4, 0, 0]} />
+					<Bar
+						dataKey="count"
+						fill="#0D9488"
+						radius={[4, 4, 0, 0]}
+						isAnimationActive={false}
+					/>
 				</BarChart>
 			</ResponsiveContainer>
 		);
@@ -146,7 +158,11 @@ function ExportChartBody({
 						tick={{ fill: axisColor, fontSize: 10 }}
 					/>
 					<Tooltip />
-					<Scatter data={series.scatter.points} fill="#7c3aed" />
+					<Scatter
+						data={series.scatter.points}
+						fill="#7C3AED"
+						isAnimationActive={false}
+					/>
 				</ScatterChart>
 			</ResponsiveContainer>
 		);
@@ -169,7 +185,8 @@ function ExportChartBody({
 							key={sk}
 							dataKey={sk}
 							stackId="a"
-							fill={PALETTE[idx % PALETTE.length] ?? "#2563eb"}
+							fill={PALETTE[idx % PALETTE.length] ?? "#2563EB"}
+							isAnimationActive={false}
 						/>
 					))}
 				</BarChart>
@@ -194,8 +211,8 @@ export function ExportDashboardPanel({
 			? ws.exportDashboard
 			: null;
 
-	const axisColor = ws.theme === "exorcist" ? "#A39EC2" : "#5F577D";
-	const gridColor = ws.theme === "exorcist" ? "#2B2547" : "#DFD8F0";
+	const axisColor = ws.theme === "exorcist" ? "#94A3B8" : "#64748B";
+	const gridColor = ws.theme === "exorcist" ? "#334155" : "#E2E8F0";
 
 	return (
 		<section
@@ -205,12 +222,12 @@ export function ExportDashboardPanel({
 			<div className="flex items-center justify-between gap-3 flex-wrap">
 				<div className="flex flex-col gap-1">
 					<div className="flex items-center gap-2 flex-wrap">
-						<ArcaneIcon name="sparkles" size={16} />
-						<h2 className="text-[14.5px] font-extrabold m-0">
+						<BarChart3 size={17} style={{ color: "var(--color-accent-ink)" }} />
+						<h2 className="text-[14.5px] font-bold m-0">
 							{tr(
 								ws.locale,
-								"Dashboard Kiểm Chứng Sau Chạy (Consented AI + Cục Bộ)",
-								"Verified Run Dashboard (Consented AI + Local Compute)",
+								"Biểu đồ đính kèm báo cáo (Cục bộ / AI)",
+								"Report Charts (Local / Consented AI)",
 							)}
 						</h2>
 						<span className="kn-pill kn-pill-mint font-mono-code">
@@ -228,8 +245,8 @@ export function ExportDashboardPanel({
 					>
 						{tr(
 							ws.locale,
-							"Chỉ gửi bí danh p1..p40 & band thống kê nếu bạn duyệt; toàn bộ số liệu biểu đồ được tính tại Worker trên dữ liệu đã kiểm chứng và nhúng offline vào .HTML.",
-							"Only p1..p40 aliases & metadata bands are sent when approved; all series are computed locally in Worker on verified rows and embedded into offline .HTML exports.",
+							"Số liệu biểu đồ được tính tại máy trên dữ liệu đã kiểm chứng và tự động nhúng vào tệp báo cáo .HTML ngoại tuyến.",
+							"All chart series are computed locally on verified rows and embedded into offline .HTML exports.",
 						)}
 					</p>
 				</div>
@@ -242,10 +259,10 @@ export function ExportDashboardPanel({
 						disabled={dash?.status === "pending"}
 						onClick={() => void ws.openDashboardAiConsent()}
 					>
-						<ArcaneIcon name="sparkles" size={14} />
+						<Sparkles size={14} />
 						{dash?.status === "pending"
-							? tr(ws.locale, "Đang hỏi AI...", "Contacting AI...")
-							: tr(ws.locale, "Hỏi AI Gợi Ý Dashboard", "Ask AI For Dashboard")}
+							? tr(ws.locale, "Đang hỏi AI...", "Asking AI...")
+							: tr(ws.locale, "Gợi ý biểu đồ AI", "Ask AI for Charts")}
 					</button>
 					<button
 						type="button"
@@ -254,15 +271,15 @@ export function ExportDashboardPanel({
 						disabled={dash?.status === "pending"}
 						onClick={() => void ws.applyLocalFallbackExportDashboard()}
 					>
-						{tr(ws.locale, "Tính Cục Bộ (Offline)", "Compute Offline Fallback")}
+						<BarChart3 size={14} />
+						{tr(ws.locale, "Tạo biểu đồ tại máy", "Build Local Charts")}
 					</button>
 				</div>
 			</div>
 
 			{dash ? (
 				<div
-					className="text-[12px] p-2.5 rounded-xl border flex items-center justify-between gap-2 flex-wrap"
-					style={{ background: "var(--color-surface)" }}
+					className="kn-card-muted text-[12px] p-2.5 flex items-center justify-between gap-2 flex-wrap"
 					data-testid="export-dashboard-status-banner"
 					data-dashboard-status={dash.status}
 				>
@@ -277,14 +294,13 @@ export function ExportDashboardPanel({
 
 			{dash && dash.status === "empty" ? (
 				<div
-					className="p-3 rounded-xl border text-[12px]"
-					style={{ background: "var(--color-surface)" }}
+					className="kn-card-muted p-3 text-[12px]"
 					data-testid="export-dashboard-empty"
 				>
 					{tr(
 						ws.locale,
-						"AI Gateway không trả về biểu đồ nào. Bạn có thể bấm 'Tính Cục Bộ (Offline)' để xem biểu đồ mặc định.",
-						"AI Gateway returned 0 charts. Click 'Compute Offline Fallback' to render deterministic local charts.",
+						"AI không trả về biểu đồ nào. Hãy bấm 'Tạo biểu đồ tại máy' để dựng bộ biểu đồ chuẩn.",
+						"AI returned 0 charts. Click 'Build Local Charts' to render deterministic local charts.",
 					)}
 				</div>
 			) : null}
@@ -297,8 +313,7 @@ export function ExportDashboardPanel({
 					{dash.charts.map((item: ExportDashboardChartView) => (
 						<div
 							key={item.spec.id}
-							className="p-3.5 rounded-xl border flex flex-col gap-2"
-							style={{ background: "var(--color-surface)" }}
+							className="kn-card-muted p-3.5 flex flex-col gap-2"
 							data-testid={`export-chart-${item.spec.id}`}
 						>
 							<div className="flex items-center justify-between gap-2 flex-wrap">

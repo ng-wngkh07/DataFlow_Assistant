@@ -5,6 +5,7 @@ import {
 	useLegacyTable,
 } from "@tanstack/react-table/legacy";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { AlertCircle, AlertTriangle, Wand2, X } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import type {
 	ColumnDescriptor,
@@ -13,8 +14,6 @@ import type {
 	PreviewRowSample,
 } from "../../domain/index.ts";
 import { formatDiagnosticTitle, type Locale, tr } from "../i18n.ts";
-import { ArcaneIcon } from "../vfx/ArcaneIcon.tsx";
-import { ChibiGhostAvatar } from "../vfx/ChibiGhostAvatar.tsx";
 
 export interface CellAnomalyInfo {
 	code: string;
@@ -45,8 +44,6 @@ export interface DataGridProps {
 		kind: NonNullable<CellAnomalyInfo["quickFixKind"]>,
 	) => void;
 }
-
-const MAX_VIEWPORT_ANIMATED_GHOSTS = 16;
 
 function startsWithFormulaChar(value: string): boolean {
 	const trimmed = value.trimStart();
@@ -121,13 +118,12 @@ function detectCellAnomaly(
 		};
 	}
 
-	// TXT05 / trailing or hidden whitespace
 	if (
 		rawVal.length > 0 &&
 		(rawVal !== rawVal.trim() || /[\t\r\n]| {2,}/.test(rawVal))
 	) {
 		return {
-			code: "TXT05:999",
+			code: "TXT05",
 			severity: "warning",
 			titleVi: "Khoảng trắng thừa / ký tự ẩn (TXT05)",
 			titleEn: "Extra whitespace / control gap (TXT05)",
@@ -152,8 +148,8 @@ function detectCellAnomaly(
 				severity: hit.severity === "error" ? "error" : "warning",
 				titleVi: readableVi,
 				titleEn: readableEn,
-				hintVi: `Dòng #${row.rid} bị bộ Profiler đánh dấu (${hit.family}).`,
-				hintEn: `Row #${row.rid} flagged by Profiler (${hit.family}).`,
+				hintVi: `Dòng #${row.rid} bị bộ kiểm tra đánh dấu (${hit.family}).`,
+				hintEn: `Row #${row.rid} flagged by profiler (${hit.family}).`,
 				quickFixKind:
 					hit.family === "NUM01"
 						? "parse_currency"
@@ -177,8 +173,7 @@ export function DataGrid({
 	visibleColumnIds,
 	onlyAnomalousRows = false,
 	locale,
-	reducedMotion = false,
-	maxHeight = 320,
+	maxHeight = 360,
 	onQuickFixColumn,
 }: DataGridProps) {
 	const scrollParentRef = useRef<HTMLDivElement | null>(null);
@@ -231,11 +226,14 @@ export function DataGrid({
 		const ridCol: LegacyColumnDef<PreviewRowSample> = {
 			id: "__rid",
 			header: () => (
-				<div className="flex flex-col gap-1">
-					<span className="font-mono-code text-[11px] font-bold">#</span>
-				</div>
+				<span
+					className="font-mono-code text-[11px] font-bold"
+					style={{ color: "var(--color-text-secondary)" }}
+				>
+					#
+				</span>
 			),
-			size: 62,
+			size: 56,
 			cell: ({ row }) => (
 				<span
 					className="font-mono-code text-[11.5px]"
@@ -268,11 +266,11 @@ export function DataGrid({
 					header: () => (
 						<div className="flex flex-col gap-1 min-w-0">
 							<div className="flex items-center justify-between gap-1.5 min-w-0">
-								<span className="font-bold text-[12px] truncate">
+								<span className="font-semibold text-[12px] truncate">
 									{col.displayLabel}
 								</span>
 								<span
-									className="font-mono-code text-[10px] px-1.5 py-0.2 rounded border shrink-0"
+									className="font-mono-code text-[10px] px-1.5 py-0.5 rounded border shrink-0"
 									style={{
 										background: "var(--color-surface)",
 										color: "var(--color-text-secondary)",
@@ -282,12 +280,12 @@ export function DataGrid({
 								</span>
 							</div>
 							<div
-								className="w-full h-1.5 rounded-full overflow-hidden"
+								className="w-full h-1 rounded-full overflow-hidden"
 								style={{ background: "var(--color-border)" }}
-								title={`${tr(locale, "Sức khỏe cột", "Column health")}: ${healthPct}%`}
+								title={`${tr(locale, "Chất lượng cột", "Column health")}: ${healthPct}%`}
 							>
 								<div
-									className="h-full rounded-full transition-all"
+									className="h-full rounded-full"
 									style={{
 										width: `${healthPct}%`,
 										background: healthColor,
@@ -325,13 +323,11 @@ export function DataGrid({
 			? rowVirtualizer.getTotalSize() - virtualItems.at(-1)!.end
 			: 0;
 
-	let animatedGhostQuota = MAX_VIEWPORT_ANIMATED_GHOSTS;
-
 	return (
 		<div className="relative flex flex-col w-full h-full min-h-0">
 			<div
 				ref={scrollParentRef}
-				className="w-full flex-1 min-h-0 overflow-auto rounded-xl border"
+				className="w-full flex-1 min-h-0 overflow-auto rounded-lg border"
 				style={{
 					maxHeight,
 					background: "var(--color-surface)",
@@ -382,7 +378,7 @@ export function DataGrid({
 							return (
 								<tr
 									key={r.id}
-									className="border-b transition-colors hover:bg-[color:var(--color-card)]"
+									className="border-b kn-grid-row transition-colors"
 									style={{ height: 36 }}
 								>
 									{r.getVisibleCells().map((cell) => {
@@ -410,9 +406,6 @@ export function DataGrid({
 											diagByCol,
 										);
 										const cellKey = `${r.original.rid}:${colDef.columnId}`;
-										const canAnimateGhost =
-											anomaly !== null && animatedGhostQuota > 0;
-										if (canAnimateGhost) animatedGhostQuota -= 1;
 
 										return (
 											<td
@@ -425,9 +418,9 @@ export function DataGrid({
 												data-anomaly-code={anomaly?.code}
 												className={`px-2.5 py-1.5 border-r max-w-[260px] ${
 													anomaly?.severity === "error"
-														? "kn-cell-error-aura"
+														? "kn-cell-error"
 														: anomaly?.severity === "warning"
-															? "kn-cell-warn-aura"
+															? "kn-cell-warn"
 															: ""
 												}`}
 											>
@@ -440,10 +433,19 @@ export function DataGrid({
 																diff?.kind === "modified"
 																	? "var(--color-secondary-ink)"
 																	: "var(--color-text)",
+															fontWeight: diff?.kind === "modified" ? 600 : 400,
 														}}
 													>
 														{val === "" ? (
-															<span className="opacity-45 italic">null</span>
+															<span
+																className="text-[11px] italic px-1 rounded"
+																style={{
+																	color: "var(--color-text-secondary)",
+																	background: "var(--color-card)",
+																}}
+															>
+																null
+															</span>
 														) : (
 															val
 														)}
@@ -452,8 +454,14 @@ export function DataGrid({
 													{anomaly ? (
 														<button
 															type="button"
-															className="kn-ghost-cell-beacon"
-															data-testid={`ghost-beacon-${r.original.rid}-${colDef.columnId}`}
+															className="p-0.5 rounded bg-transparent border-0 shrink-0 hover:opacity-80"
+															style={{
+																color:
+																	anomaly.severity === "error"
+																		? "var(--color-error-ink)"
+																		: "var(--color-warning-ink)",
+															}}
+															data-testid={`anomaly-beacon-${r.original.rid}-${colDef.columnId}`}
 															aria-label={`${anomaly.code}: ${
 																locale === "vi"
 																	? anomaly.titleVi
@@ -469,14 +477,10 @@ export function DataGrid({
 																})
 															}
 														>
-															{canAnimateGhost ? (
-																<ChibiGhostAvatar
-																	variant="spirit"
-																	size={22}
-																	reducedMotion={reducedMotion}
-																/>
+															{anomaly.severity === "error" ? (
+																<AlertCircle size={14} />
 															) : (
-																<ArcaneIcon name="ghost-tongue" size={18} />
+																<AlertTriangle size={14} />
 															)}
 														</button>
 													) : null}
@@ -524,24 +528,43 @@ export function DataGrid({
 							? activePopover.info.titleVi
 							: activePopover.info.titleEn
 					}
-					data-testid="ghost-anomaly-popover"
+					data-testid="cell-anomaly-popover"
 					className="absolute right-3 bottom-3 z-30 w-[340px] max-w-[calc(100%-24px)] p-3.5 rounded-xl border shadow-xl flex flex-col gap-2"
 					style={{
 						background: "var(--color-surface)",
-						borderColor: "var(--color-error)",
-						boxShadow: "0 16px 36px -10px var(--color-shadow)",
+						borderColor:
+							activePopover.info.severity === "error"
+								? "var(--color-error)"
+								: "var(--color-warning)",
+						boxShadow: "0 12px 28px -8px var(--color-shadow)",
 					}}
 				>
 					<div className="flex items-start justify-between gap-2">
-						<div className="flex items-center gap-2 min-w-0">
-							<ChibiGhostAvatar
-								variant="spirit"
-								size={30}
-								reducedMotion={reducedMotion}
-							/>
+						<div className="flex items-start gap-2 min-w-0">
+							<span
+								className="mt-0.5 shrink-0"
+								style={{
+									color:
+										activePopover.info.severity === "error"
+											? "var(--color-error-ink)"
+											: "var(--color-warning-ink)",
+								}}
+							>
+								{activePopover.info.severity === "error" ? (
+									<AlertCircle size={18} />
+								) : (
+									<AlertTriangle size={18} />
+								)}
+							</span>
 							<div className="min-w-0">
-								<div className="flex items-center gap-1.5">
-									<span className="kn-pill kn-pill-error font-mono-code">
+								<div className="flex items-center gap-1.5 flex-wrap">
+									<span
+										className={`kn-pill font-mono-code ${
+											activePopover.info.severity === "error"
+												? "kn-pill-error"
+												: "kn-pill-warn"
+										}`}
+									>
 										{activePopover.info.code}
 									</span>
 									<span
@@ -551,7 +574,7 @@ export function DataGrid({
 										#{activePopover.rid} · {activePopover.colLabel}
 									</span>
 								</div>
-								<div className="font-bold text-[12.5px] mt-0.5">
+								<div className="font-bold text-[12.5px] mt-1">
 									{locale === "vi"
 										? activePopover.info.titleVi
 										: activePopover.info.titleEn}
@@ -561,10 +584,10 @@ export function DataGrid({
 						<button
 							type="button"
 							onClick={() => setActivePopover(null)}
-							className="kn-btn kn-btn-sm"
+							className="kn-btn kn-btn-sm kn-btn-ghost px-1.5"
 							aria-label={tr(locale, "Đóng", "Close")}
 						>
-							✕
+							<X size={14} />
 						</button>
 					</div>
 
@@ -582,7 +605,7 @@ export function DataGrid({
 							<button
 								type="button"
 								className="kn-btn kn-btn-mint kn-btn-sm"
-								data-testid="ghost-quick-fix-btn"
+								data-testid="cell-quick-fix-btn"
 								onClick={() => {
 									onQuickFixColumn(
 										activePopover.columnId,
@@ -591,7 +614,7 @@ export function DataGrid({
 									setActivePopover(null);
 								}}
 							>
-								<ArcaneIcon name="crystal-wand" size={13} />
+								<Wand2 size={13} />
 								{tr(locale, "Thêm bước sửa nhanh", "Add Quick Fix Step")}
 							</button>
 						</div>

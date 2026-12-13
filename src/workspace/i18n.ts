@@ -28,9 +28,21 @@ const DIAGNOSTIC_TITLES: Record<string, { vi: string; en: string }> = {
 		vi: "Chuỗi định danh có số 0 đứng đầu (giữ dạng văn bản)",
 		en: "Leading-zero identifier preserved as text",
 	},
+	TXT02: {
+		vi: "Phát hiện ký tự điều khiển hoặc Unicode bất thường",
+		en: "Control characters or non-canonical Unicode detected",
+	},
+	TXT04: {
+		vi: "Giá trị văn bản có định dạng chưa đồng nhất",
+		en: "Inconsistent text casing or formatting",
+	},
 	TXT05: {
 		vi: "Khoảng trắng thừa / ký tự điều khiển ẩn",
 		en: "Extra whitespace or hidden control characters",
+	},
+	TXT07: {
+		vi: "Giá trị trống hoặc thiếu dữ liệu bắt buộc",
+		en: "Empty or missing values detected",
 	},
 	NUM01: {
 		vi: "Số có dấu phân cách hàng nghìn hoặc đơn vị tiền tệ",
@@ -40,13 +52,29 @@ const DIAGNOSTIC_TITLES: Record<string, { vi: string; en: string }> = {
 		vi: "Giá trị ngoại lai đáng chú ý",
 		en: "Notable numeric outlier detected",
 	},
+	NUM09: {
+		vi: "Giá trị số ngoài phạm vi cho phép",
+		en: "Numeric value outside expected bounds",
+	},
+	NUM10: {
+		vi: "Chưa đủ mẫu số để ước lượng ngưỡng ngoại lai",
+		en: "Insufficient numeric sample for outlier bounds",
+	},
 	DAT01: {
 		vi: "Cột ngày có định dạng chưa thống nhất",
 		en: "Inconsistent date formats across rows",
 	},
+	DAT02: {
+		vi: "Ngày sai định dạng hoặc không tồn tại trên lịch",
+		en: "Invalid calendar date or unparseable date format",
+	},
 	DAT03: {
 		vi: "Ngày không hợp lệ trên lịch",
 		en: "Calendar-invalid date value",
+	},
+	DAT04: {
+		vi: "Cột ngày có trộn lẫn nhiều định dạng (DMY / MDY / ISO)",
+		en: "Mixed date formats across rows",
 	},
 	DAT05: {
 		vi: "Ngày nối tiếp Excel lệch hệ mốc",
