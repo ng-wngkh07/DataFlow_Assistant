@@ -150,6 +150,14 @@ export class WorkerScheduler {
 		return this.verifiedRuns.get(runId);
 	}
 
+	getLatestPreview() {
+		return this.latestPreview;
+	}
+
+	getLatestVerifiedRun(): StoredVerifiedRun | null {
+		return Array.from(this.verifiedRuns.values()).at(-1) ?? null;
+	}
+
 	/**
 	 * Direct state seed helper for contract/unit tests and synchronous bootstrap.
 	 */

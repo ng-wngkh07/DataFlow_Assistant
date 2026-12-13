@@ -5,7 +5,9 @@ import {
 	Columns3,
 	GitBranch,
 	Power,
+	Redo2,
 	Table2,
+	Undo2,
 	UploadCloud,
 	X,
 } from "lucide-react";
@@ -39,6 +41,37 @@ export function PlanStage({ ws }: PlanStageProps) {
 	useEffect(() => {
 		setVisibleColIds(activeColumns.map((c) => c.columnId));
 	}, [activeColumns]);
+
+	useEffect(() => {
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (!(e.metaKey || e.ctrlKey)) return;
+			const tag = (e.target as HTMLElement | null)?.tagName;
+			if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+			if (e.key.toLowerCase() === "z") {
+				e.preventDefault();
+				if (e.shiftKey) {
+					if (ws.canRedo) void ws.redoPlan();
+				} else if (ws.canUndo) {
+					void ws.undoPlan();
+				}
+			}
+		};
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, [ws]);
+
+	const impactSummary = useMemo(() => {
+		const effects = ws.previewReport?.stepEffects ?? [];
+		return effects.reduce(
+			(acc, eff) => {
+				acc.modified += eff.modifiedCellCount;
+				acc.removed += eff.removedRowCount;
+				acc.flagged += eff.flaggedCellCount;
+				return acc;
+			},
+			{ modified: 0, removed: 0, flagged: 0 },
+		);
+	}, [ws.previewReport]);
 
 	if (!ws.descriptor) {
 		return (
@@ -109,6 +142,21 @@ export function PlanStage({ ws }: PlanStageProps) {
 								{projectedTotal.toLocaleString()} /{" "}
 								{sourceTotal.toLocaleString()} {tr(ws.locale, "dòng", "rows")}
 							</span>
+							{ws.plan.steps.length > 0 ? (
+								<span
+									className="kn-pill font-mono-code"
+									data-testid="plan-impact-summary"
+									style={{ color: "var(--color-text-secondary)" }}
+								>
+									~{impactSummary.modified.toLocaleString()}{" "}
+									{tr(ws.locale, "ô sửa", "modified")} · -
+									{impactSummary.removed.toLocaleString()}{" "}
+									{tr(ws.locale, "dòng lọc", "removed")}
+									{impactSummary.flagged > 0
+										? ` · ${impactSummary.flagged.toLocaleString()} ${tr(ws.locale, "gắn cờ", "flagged")}`
+										: ""}
+								</span>
+							) : null}
 							{ws.allDiagnostics.length > 0 ? (
 								<span className="kn-pill kn-pill-warn">
 									<AlertTriangle size={12} />
@@ -116,6 +164,38 @@ export function PlanStage({ ws }: PlanStageProps) {
 									{tr(ws.locale, "cảnh báo", "warnings")}
 								</span>
 							) : null}
+							<div className="inline-flex items-center gap-1 ml-1">
+								<button
+									type="button"
+									className="kn-btn kn-btn-sm kn-btn-ghost px-2"
+									data-testid="plan-undo-btn"
+									disabled={!ws.canUndo}
+									title={tr(
+										ws.locale,
+										"Hoàn tác (Ctrl/Cmd+Z)",
+										"Undo (Ctrl/Cmd+Z)",
+									)}
+									aria-label={tr(ws.locale, "Hoàn tác", "Undo")}
+									onClick={() => void ws.undoPlan()}
+								>
+									<Undo2 size={13} />
+								</button>
+								<button
+									type="button"
+									className="kn-btn kn-btn-sm kn-btn-ghost px-2"
+									data-testid="plan-redo-btn"
+									disabled={!ws.canRedo}
+									title={tr(
+										ws.locale,
+										"Làm lại (Ctrl/Cmd+Shift+Z)",
+										"Redo (Ctrl/Cmd+Shift+Z)",
+									)}
+									aria-label={tr(ws.locale, "Làm lại", "Redo")}
+									onClick={() => void ws.redoPlan()}
+								>
+									<Redo2 size={13} />
+								</button>
+							</div>
 						</div>
 
 						{/* Segmented Switcher: Table Preview (default) vs Flow Graph */}
@@ -359,48 +439,21 @@ export function PlanStage({ ws }: PlanStageProps) {
 								onlyAnomalousRows={onlyAnomalies}
 								locale={ws.locale}
 								maxHeight="100%"
-								onQuickFixColumn={(columnId, kind) => {
-									const id = `fix_${kind}_${Date.now().toString().slice(-4)}`;
-									if (kind === "trim" || kind === "sanitize_formula") {
-										void ws.appendSteps([
-											{
-												id,
-												enabled: true,
-												op: "trim_and_case",
-												columnId,
-												nfc: true,
-												trim: true,
-												collapseSpaces: true,
-												casing: "none",
-												locale: ws.locale === "vi" ? "vi-VN" : "en-US",
-											},
-										]);
-									} else if (kind === "normalize_date") {
-										void ws.appendSteps([
-											{
-												id,
-												enabled: true,
-												op: "normalize_date",
-												columnId,
-												inputFormat: "DMY",
-												onInvalid: "keep_and_flag",
-											},
-										]);
-									} else if (kind === "parse_currency") {
-										void ws.appendSteps([
-											{
-												id,
-												enabled: true,
-												op: "parse_currency",
-												columnId,
-												locale: "en-US",
-												currency: "USD",
-												scale: 2,
-												rounding: "half_up",
-												onInvalid: "keep_and_flag",
-											},
-										]);
-									}
+								onQuickFixColumn={(columnId, kind, cellValue) => {
+									void ws.applyGridQuickAction(
+										columnId,
+										kind,
+										cellValue,
+										false,
+									);
+								}}
+								onColumnQuickAction={(columnId, action) => {
+									void ws.applyGridQuickAction(
+										columnId,
+										action,
+										undefined,
+										false,
+									);
 								}}
 							/>
 						</div>

@@ -5,7 +5,17 @@ import {
 	useLegacyTable,
 } from "@tanstack/react-table/legacy";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { AlertCircle, AlertTriangle, Wand2, X } from "lucide-react";
+import {
+	AlertCircle,
+	AlertTriangle,
+	ArrowDown,
+	ArrowUp,
+	ArrowUpDown,
+	Info,
+	Search,
+	Wand2,
+	X,
+} from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import type {
 	ColumnDescriptor,
@@ -15,6 +25,15 @@ import type {
 } from "../../domain/index.ts";
 import { formatDiagnosticTitle, type Locale, tr } from "../i18n.ts";
 
+export type GridColumnQuickAction =
+	| "trim"
+	| "sanitize_formula"
+	| "normalize_date"
+	| "parse_currency"
+	| "dedup"
+	| "filter_null"
+	| "fill_missing";
+
 export interface CellAnomalyInfo {
 	code: string;
 	severity: "error" | "warning";
@@ -22,11 +41,7 @@ export interface CellAnomalyInfo {
 	titleEn: string;
 	hintVi: string;
 	hintEn: string;
-	quickFixKind?:
-		| "trim"
-		| "sanitize_formula"
-		| "normalize_date"
-		| "parse_currency";
+	quickFixKind?: Exclude<GridColumnQuickAction, "fill_missing">;
 }
 
 export interface DataGridProps {
@@ -36,12 +51,19 @@ export interface DataGridProps {
 	diagnostics?: readonly DiagnosticRecord[];
 	visibleColumnIds?: readonly string[];
 	onlyAnomalousRows?: boolean;
+	enableSearch?: boolean;
+	enableSort?: boolean;
 	locale: Locale;
 	reducedMotion?: boolean;
 	maxHeight?: number | string;
 	onQuickFixColumn?: (
 		columnId: string,
 		kind: NonNullable<CellAnomalyInfo["quickFixKind"]>,
+		cellValue?: string,
+	) => void;
+	onColumnQuickAction?: (
+		columnId: string,
+		action: GridColumnQuickAction,
 	) => void;
 }
 
@@ -108,7 +130,7 @@ function detectCellAnomaly(
 		isInvalidCalendarString(rawVal)
 	) {
 		return {
-			code: "DAT03",
+			code: "DAT02",
 			severity: "error",
 			titleVi: "Ngày không tồn tại trên lịch",
 			titleEn: "Calendar-invalid date",
@@ -123,22 +145,35 @@ function detectCellAnomaly(
 		(rawVal !== rawVal.trim() || /[\t\r\n]| {2,}/.test(rawVal))
 	) {
 		return {
-			code: "TXT05",
+			code: "TXT01",
 			severity: "warning",
-			titleVi: "Khoảng trắng thừa / ký tự ẩn (TXT05)",
-			titleEn: "Extra whitespace / control gap (TXT05)",
+			titleVi: "Khoảng trắng thừa / ký tự ẩn (TXT01)",
+			titleEn: "Extra whitespace / control gap (TXT01)",
 			hintVi: `Chuỗi "${rawVal}" chứa khoảng trắng đầu/cuối hoặc lặp liên tiếp.`,
 			hintEn: `String "${rawVal}" has leading/trailing/repeated spaces.`,
 			quickFixKind: "trim",
 		};
 	}
 
+	const STALE_AFTER_MODIFY_FAMILIES = new Set([
+		"TXT01",
+		"TXT02",
+		"DAT01",
+		"DAT03",
+		"DAT04",
+		"NUM01",
+		"NUM02",
+	]);
+
 	const colDiags = diagByCol.get(col.columnId);
 	if (colDiags) {
 		const hit = colDiags.find(
 			(d) =>
 				(d.severity === "error" || d.severity === "warning") &&
-				d.affectedRids?.includes(row.rid),
+				d.affectedRids?.includes(row.rid) &&
+				!(
+					diff?.kind === "modified" && STALE_AFTER_MODIFY_FAMILIES.has(d.family)
+				),
 		);
 		if (hit) {
 			const readableVi = formatDiagnosticTitle(hit, "vi");
@@ -151,13 +186,22 @@ function detectCellAnomaly(
 				hintVi: `Dòng #${row.rid} bị bộ kiểm tra đánh dấu (${hit.family}).`,
 				hintEn: `Row #${row.rid} flagged by profiler (${hit.family}).`,
 				quickFixKind:
-					hit.family === "NUM01"
+					hit.family === "NUM01" ||
+					hit.family === "NUM02" ||
+					hit.family === "NUM03"
 						? "parse_currency"
-						: hit.family === "DAT01" || hit.family === "DAT03"
+						: hit.family === "DAT01" ||
+								hit.family === "DAT02" ||
+								hit.family === "DAT03" ||
+								hit.family === "DAT04"
 							? "normalize_date"
-							: hit.family === "TXT05"
+							: hit.family === "TXT01" || hit.family === "TXT02"
 								? "trim"
-								: undefined,
+								: hit.family === "TXT08"
+									? "dedup"
+									: hit.family === "SCH03" || hit.family === "SCH05"
+										? "filter_null"
+										: undefined,
 			};
 		}
 	}
@@ -172,16 +216,26 @@ export function DataGrid({
 	diagnostics = [],
 	visibleColumnIds,
 	onlyAnomalousRows = false,
+	enableSearch = true,
+	enableSort = true,
 	locale,
 	maxHeight = 360,
 	onQuickFixColumn,
+	onColumnQuickAction,
 }: DataGridProps) {
 	const scrollParentRef = useRef<HTMLDivElement | null>(null);
+	const [searchQuery, setSearchQuery] = useState("");
+	const [sortState, setSortState] = useState<{
+		columnId: string;
+		dir: "asc" | "desc";
+	} | null>(null);
+	const [colProfileOpenId, setColProfileOpenId] = useState<string | null>(null);
 	const [activePopover, setActivePopover] = useState<{
 		key: string;
 		rid: number;
 		colLabel: string;
 		columnId: string;
+		rawVal: string;
 		info: CellAnomalyInfo;
 	} | null>(null);
 
@@ -208,19 +262,65 @@ export function DataGrid({
 	}, [columns, visibleColumnIds]);
 
 	const filteredRows = useMemo(() => {
-		if (!onlyAnomalousRows) return [...rows];
-		return rows.filter((row) =>
-			activeCols.some(
-				(col) =>
-					detectCellAnomaly(
-						col,
-						row.values[col.columnId] ?? "",
-						row,
-						diagByCol,
-					) !== null,
-			),
-		);
-	}, [onlyAnomalousRows, rows, activeCols, diagByCol]);
+		let base = onlyAnomalousRows
+			? rows.filter((row) =>
+					activeCols.some(
+						(col) =>
+							detectCellAnomaly(
+								col,
+								row.values[col.columnId] ?? "",
+								row,
+								diagByCol,
+							) !== null,
+					),
+				)
+			: [...rows];
+
+		const q = enableSearch ? searchQuery.trim().toLowerCase() : "";
+		if (q) {
+			base = base.filter(
+				(row) =>
+					String(row.rid).includes(q) ||
+					activeCols.some((col) =>
+						(row.values[col.columnId] ?? "").toLowerCase().includes(q),
+					),
+			);
+		}
+
+		if (enableSort && sortState) {
+			const { columnId, dir } = sortState;
+			const factor = dir === "asc" ? 1 : -1;
+			base = [...base].sort((a, b) => {
+				const va = (a.values[columnId] ?? "").trim();
+				const vb = (b.values[columnId] ?? "").trim();
+				if (va === "" && vb === "") return 0;
+				if (va === "") return 1;
+				if (vb === "") return -1;
+				const na = Number(va.replace(/,/g, ""));
+				const nb = Number(vb.replace(/,/g, ""));
+				if (
+					Number.isFinite(na) &&
+					Number.isFinite(nb) &&
+					va !== "" &&
+					vb !== ""
+				) {
+					return (na - nb) * factor;
+				}
+				return va.localeCompare(vb, undefined, { numeric: true }) * factor;
+			});
+		}
+
+		return base;
+	}, [
+		onlyAnomalousRows,
+		rows,
+		activeCols,
+		diagByCol,
+		enableSearch,
+		searchQuery,
+		enableSort,
+		sortState,
+	]);
 
 	const tableColumns = useMemo<LegacyColumnDef<PreviewRowSample>[]>(() => {
 		const ridCol: LegacyColumnDef<PreviewRowSample> = {
@@ -263,44 +363,126 @@ export function DataGrid({
 				return {
 					id: col.columnId,
 					size: 168,
-					header: () => (
-						<div className="flex flex-col gap-1 min-w-0">
-							<div className="flex items-center justify-between gap-1.5 min-w-0">
-								<span className="font-semibold text-[12px] truncate">
-									{col.displayLabel}
-								</span>
-								<span
-									className="font-mono-code text-[10px] px-1.5 py-0.5 rounded border shrink-0"
-									style={{
-										background: "var(--color-surface)",
-										color: "var(--color-text-secondary)",
-									}}
-								>
-									{col.inferredType}
-								</span>
-							</div>
-							<div
-								className="w-full h-1 rounded-full overflow-hidden"
-								style={{ background: "var(--color-border)" }}
-								title={`${tr(locale, "Chất lượng cột", "Column health")}: ${healthPct}%`}
-							>
+					header: () => {
+						const activeSort =
+							sortState?.columnId === col.columnId ? sortState.dir : null;
+						return (
+							<div className="flex flex-col gap-1 min-w-0">
+								<div className="flex items-center justify-between gap-1 min-w-0">
+									{enableSort ? (
+										<button
+											type="button"
+											className="flex items-center gap-1 min-w-0 bg-transparent border-0 p-0 text-left cursor-pointer hover:opacity-80"
+											data-testid={`col-sort-btn-${col.columnId}`}
+											title={tr(
+												locale,
+												"Sắp xếp theo cột này",
+												"Sort by column",
+											)}
+											onClick={() => {
+												setSortState((prev) => {
+													if (!prev || prev.columnId !== col.columnId) {
+														return { columnId: col.columnId, dir: "asc" };
+													}
+													if (prev.dir === "asc") {
+														return { columnId: col.columnId, dir: "desc" };
+													}
+													return null;
+												});
+											}}
+										>
+											<span className="font-semibold text-[12px] truncate">
+												{col.displayLabel}
+											</span>
+											{activeSort === "asc" ? (
+												<ArrowUp
+													size={11}
+													className="shrink-0"
+													style={{ color: "var(--color-primary)" }}
+												/>
+											) : activeSort === "desc" ? (
+												<ArrowDown
+													size={11}
+													className="shrink-0"
+													style={{ color: "var(--color-primary)" }}
+												/>
+											) : (
+												<ArrowUpDown
+													size={11}
+													className="shrink-0 opacity-45"
+												/>
+											)}
+										</button>
+									) : (
+										<span className="font-semibold text-[12px] truncate">
+											{col.displayLabel}
+										</span>
+									)}
+									<div className="flex items-center gap-1 shrink-0">
+										<span
+											className="font-mono-code text-[10px] px-1.5 py-0.5 rounded border shrink-0"
+											style={{
+												background: "var(--color-surface)",
+												color: "var(--color-text-secondary)",
+											}}
+										>
+											{col.inferredType}
+										</span>
+										<button
+											type="button"
+											className="p-0.5 rounded bg-transparent border-0 cursor-pointer hover:opacity-80"
+											style={{
+												color:
+													colProfileOpenId === col.columnId
+														? "var(--color-primary)"
+														: "var(--color-text-secondary)",
+											}}
+											data-testid={`col-profile-btn-${col.columnId}`}
+											aria-label={tr(
+												locale,
+												`Hồ sơ cột ${col.displayLabel}`,
+												`Column profile ${col.displayLabel}`,
+											)}
+											onClick={() =>
+												setColProfileOpenId((prev) =>
+													prev === col.columnId ? null : col.columnId,
+												)
+											}
+										>
+											<Info size={12} />
+										</button>
+									</div>
+								</div>
 								<div
-									className="h-full rounded-full"
-									style={{
-										width: `${healthPct}%`,
-										background: healthColor,
-									}}
-								/>
+									className="w-full h-1 rounded-full overflow-hidden"
+									style={{ background: "var(--color-border)" }}
+									title={`${tr(locale, "Chất lượng cột", "Column health")}: ${healthPct}%`}
+								>
+									<div
+										className="h-full rounded-full"
+										style={{
+											width: `${healthPct}%`,
+											background: healthColor,
+										}}
+									/>
+								</div>
 							</div>
-						</div>
-					),
+						);
+					},
 					cell: ({ row }) => row.original.values[col.columnId] ?? "",
 				};
 			},
 		);
 
 		return [ridCol, ...dataCols];
-	}, [activeCols, profileByCol, locale]);
+	}, [
+		activeCols,
+		profileByCol,
+		locale,
+		enableSort,
+		sortState,
+		colProfileOpenId,
+	]);
 
 	const table = useLegacyTable({
 		data: filteredRows,
@@ -324,7 +506,61 @@ export function DataGrid({
 			: 0;
 
 	return (
-		<div className="relative flex flex-col w-full h-full min-h-0">
+		<div className="relative flex flex-col w-full h-full min-h-0 gap-2">
+			{enableSearch ? (
+				<div className="flex items-center justify-between gap-2 flex-wrap">
+					<div className="relative flex-1 min-w-[200px] max-w-[340px]">
+						<Search
+							size={13}
+							className="absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+							style={{ color: "var(--color-text-secondary)" }}
+						/>
+						<input
+							type="search"
+							value={searchQuery}
+							onChange={(e) => setSearchQuery(e.target.value)}
+							placeholder={tr(
+								locale,
+								"Tìm nhanh trong các dòng đang hiển thị…",
+								"Quick search visible rows…",
+							)}
+							data-testid="grid-search-input"
+							className="kn-input grid-search-input pl-8 pr-7 py-1 text-[12px] w-full"
+						/>
+						{searchQuery ? (
+							<button
+								type="button"
+								className="absolute right-2 top-1/2 -translate-y-1/2 bg-transparent border-0 p-0 cursor-pointer"
+								style={{ color: "var(--color-text-secondary)" }}
+								aria-label={tr(locale, "Xóa tìm kiếm", "Clear search")}
+								onClick={() => setSearchQuery("")}
+							>
+								<X size={12} />
+							</button>
+						) : null}
+					</div>
+					<div className="flex items-center gap-2 text-[11px]">
+						{searchQuery ? (
+							<span
+								className="kn-pill"
+								style={{ color: "var(--color-text-secondary)" }}
+							>
+								{filteredRows.length}/{rows.length} {tr(locale, "dòng", "rows")}
+							</span>
+						) : null}
+						{sortState ? (
+							<button
+								type="button"
+								className="kn-btn kn-btn-sm kn-btn-ghost text-[11px]"
+								onClick={() => setSortState(null)}
+							>
+								{tr(locale, "Bỏ sắp xếp", "Clear sort")}
+							</button>
+						) : null}
+					</div>
+				</div>
+			) : null}
+
 			<div
 				ref={scrollParentRef}
 				className="w-full flex-1 min-h-0 overflow-auto rounded-lg border"
@@ -413,7 +649,9 @@ export function DataGrid({
 												data-testid={
 													anomaly
 														? `grid-cell-anomaly-${r.original.rid}-${colDef.columnId}`
-														: undefined
+														: diff?.kind === "modified"
+															? `grid-cell-modified-${r.original.rid}-${colDef.columnId}`
+															: undefined
 												}
 												data-anomaly-code={anomaly?.code}
 												className={`px-2.5 py-1.5 border-r max-w-[260px] ${
@@ -421,13 +659,19 @@ export function DataGrid({
 														? "kn-cell-error"
 														: anomaly?.severity === "warning"
 															? "kn-cell-warn"
-															: ""
+															: diff?.kind === "modified"
+																? "cell-modified"
+																: ""
 												}`}
 											>
 												<div className="flex items-center justify-between gap-1.5 min-w-0">
 													<span
 														className="truncate font-mono-code text-[12px]"
-														title={val}
+														title={
+															diff?.kind === "modified"
+																? `${diff.before} → ${diff.after}`
+																: val
+														}
 														style={{
 															color:
 																diff?.kind === "modified"
@@ -451,6 +695,14 @@ export function DataGrid({
 														)}
 													</span>
 
+													{diff?.kind === "modified" && !anomaly ? (
+														<span
+															className="kn-modified-dot shrink-0"
+															title={`${diff.before} → ${diff.after}`}
+															aria-hidden="true"
+														/>
+													) : null}
+
 													{anomaly ? (
 														<button
 															type="button"
@@ -473,6 +725,7 @@ export function DataGrid({
 																	rid: r.original.rid,
 																	colLabel: colDef.displayLabel,
 																	columnId: colDef.columnId,
+																	rawVal: val,
 																	info: anomaly,
 																})
 															}
@@ -610,6 +863,7 @@ export function DataGrid({
 									onQuickFixColumn(
 										activePopover.columnId,
 										activePopover.info.quickFixKind!,
+										activePopover.rawVal,
 									);
 									setActivePopover(null);
 								}}
@@ -621,6 +875,159 @@ export function DataGrid({
 					) : null}
 				</div>
 			) : null}
+
+			{colProfileOpenId
+				? (() => {
+						const targetCol = activeCols.find(
+							(c) => c.columnId === colProfileOpenId,
+						);
+						const stat = profileByCol.get(colProfileOpenId);
+						if (!targetCol) return null;
+						const triggerAction = (action: GridColumnQuickAction) => {
+							if (onColumnQuickAction) {
+								onColumnQuickAction(targetCol.columnId, action);
+							} else if (onQuickFixColumn && action !== "fill_missing") {
+								onQuickFixColumn(targetCol.columnId, action);
+							}
+							setColProfileOpenId(null);
+						};
+						return (
+							<div
+								role="dialog"
+								aria-label={targetCol.displayLabel}
+								data-testid="column-profile-popover"
+								className="column-profile-popover"
+							>
+								<div className="flex items-start justify-between gap-2">
+									<div className="min-w-0">
+										<div className="font-bold text-[13px] truncate">
+											{targetCol.displayLabel}
+										</div>
+										<div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+											<span className="kn-pill font-mono-code">
+												{targetCol.inferredType}
+											</span>
+											<span className="kn-pill font-mono-code">
+												{targetCol.inferredRole}
+											</span>
+										</div>
+									</div>
+									<button
+										type="button"
+										className="kn-btn kn-btn-sm kn-btn-ghost px-1.5"
+										aria-label={tr(locale, "Đóng", "Close")}
+										onClick={() => setColProfileOpenId(null)}
+									>
+										<X size={14} />
+									</button>
+								</div>
+
+								{stat ? (
+									<div
+										className="grid grid-cols-3 gap-2 text-[11.5px] p-2 rounded-lg border"
+										style={{ background: "var(--color-card)" }}
+									>
+										<div>
+											<div style={{ color: "var(--color-text-secondary)" }}>
+												{tr(locale, "Thiếu/trống", "Missing")}
+											</div>
+											<div className="font-bold font-mono-code">
+												{stat.missingCount.toLocaleString()}
+											</div>
+										</div>
+										<div>
+											<div style={{ color: "var(--color-text-secondary)" }}>
+												{tr(locale, "Giá trị riêng", "Distinct")}
+											</div>
+											<div className="font-bold font-mono-code">
+												{stat.distinctCount.toLocaleString()}
+											</div>
+										</div>
+										<div>
+											<div style={{ color: "var(--color-text-secondary)" }}>
+												{tr(locale, "Lỗi/lệch", "Invalid")}
+											</div>
+											<div className="font-bold font-mono-code">
+												{stat.invalidCount.toLocaleString()}
+											</div>
+										</div>
+									</div>
+								) : null}
+
+								{stat && (stat.minValue || stat.maxValue) ? (
+									<div
+										className="text-[11px] font-mono-code truncate"
+										style={{ color: "var(--color-text-secondary)" }}
+									>
+										Min: {stat.minValue ?? "—"} · Max: {stat.maxValue ?? "—"}
+									</div>
+								) : null}
+
+								{stat && stat.sampleValues.length > 0 ? (
+									<div className="flex items-center gap-1 flex-wrap">
+										{Array.from(new Set(stat.sampleValues))
+											.slice(0, 4)
+											.map((sv) => (
+												<span
+													key={`${targetCol.columnId}-sv-${sv}`}
+													className="kn-pill font-mono-code text-[10.5px] max-w-[140px] truncate"
+												>
+													{sv}
+												</span>
+											))}
+									</div>
+								) : null}
+
+								{onColumnQuickAction || onQuickFixColumn ? (
+									<div className="flex flex-wrap gap-1.5 pt-1 border-t">
+										<button
+											type="button"
+											className="kn-btn kn-btn-sm kn-btn-secondary"
+											onClick={() => triggerAction("trim")}
+										>
+											{tr(locale, "Chuẩn hóa khoảng trắng", "Trim spaces")}
+										</button>
+										<button
+											type="button"
+											className="kn-btn kn-btn-sm kn-btn-secondary"
+											onClick={() => triggerAction("normalize_date")}
+										>
+											{tr(locale, "Chuẩn hóa ngày", "Normalize dates")}
+										</button>
+										<button
+											type="button"
+											className="kn-btn kn-btn-sm kn-btn-secondary"
+											onClick={() => triggerAction("parse_currency")}
+										>
+											{tr(locale, "Tiền tệ → Số", "Currency → Number")}
+										</button>
+										<button
+											type="button"
+											className="kn-btn kn-btn-sm kn-btn-secondary"
+											onClick={() => triggerAction("filter_null")}
+										>
+											{tr(locale, "Lọc dòng trống", "Filter blank rows")}
+										</button>
+										<button
+											type="button"
+											className="kn-btn kn-btn-sm kn-btn-secondary"
+											onClick={() => triggerAction("fill_missing")}
+										>
+											{tr(locale, "Điền giá trị thiếu", "Fill missing")}
+										</button>
+										<button
+											type="button"
+											className="kn-btn kn-btn-sm kn-btn-secondary"
+											onClick={() => triggerAction("dedup")}
+										>
+											{tr(locale, "Gộp trùng theo khóa", "Dedup by key")}
+										</button>
+									</div>
+								) : null}
+							</div>
+						);
+					})()
+				: null}
 		</div>
 	);
 }

@@ -831,7 +831,11 @@ export function executePlanStep(
 
 		return {
 			nextState: {
-				columns: state.columns.map((c) => ({ ...c })),
+				columns: state.columns.map((c) =>
+					c.columnId === step.columnId
+						? { ...c, inferredType: "date", inferredRole: "date" }
+						: { ...c },
+				),
 				rows: nextRows,
 				aggregateViews: { ...state.aggregateViews },
 			},
@@ -903,7 +907,11 @@ export function executePlanStep(
 
 		return {
 			nextState: {
-				columns: state.columns.map((c) => ({ ...c })),
+				columns: state.columns.map((c) =>
+					c.columnId === step.columnId
+						? { ...c, inferredType: "decimal", inferredRole: "currency" }
+						: { ...c },
+				),
 				rows: nextRows,
 				aggregateViews: { ...state.aggregateViews },
 			},

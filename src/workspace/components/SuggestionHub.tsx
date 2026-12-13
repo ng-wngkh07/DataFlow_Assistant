@@ -71,13 +71,38 @@ export function SuggestionHub({
 		| "normalize_date"
 		| "parse_currency"
 		| "filter_null"
+		| "fill_missing"
+		| "rename_column"
+		| "filter_compare"
 		| "extract_genres"
 		| "derive_formula"
 	>("trim_and_case");
 	const [manualColId, setManualColId] = useState<string>(
 		() => columns[0]?.columnId ?? "c1",
 	);
+	const [trimCasing, setTrimCasing] = useState<
+		"none" | "lower" | "upper" | "title"
+	>("none");
+	const [currencyPreset, setCurrencyPreset] = useState<
+		"vi-VN|VND|0" | "en-US|USD|2" | "en-US|EUR|2"
+	>("vi-VN|VND|0");
+	const [fillMode, setFillMode] = useState<"literal" | "median" | "mean">(
+		"literal",
+	);
+	const [fillLiteral, setFillLiteral] = useState<string>("N/A");
+	const [renameNewLabel, setRenameNewLabel] = useState<string>("");
+	const [filterCompareOp, setFilterCompareOp] = useState<
+		"eq" | "neq" | "gt" | "gte" | "lt" | "lte"
+	>("gt");
+	const [filterCompareVal, setFilterCompareVal] = useState<string>("0");
 	const [dateFormat, setDateFormat] = useState<"ISO" | "DMY" | "MDY">("DMY");
+	const [resolvedDisambigs, setResolvedDisambigs] = useState<
+		Record<string, string>
+	>({});
+	useEffect(() => {
+		void ws.intentResult;
+		setResolvedDisambigs({});
+	}, [ws.intentResult]);
 	const [genreKey, setGenreKey] = useState<string>("name");
 	const [genreOutputMode, setGenreOutputMode] = useState<
 		"distinct_list" | "primary" | "json_array"
@@ -104,12 +129,20 @@ export function SuggestionHub({
 	);
 
 	// Outliers State
+	const activeColumns = useMemo(
+		() =>
+			ws.previewReport?.columns ??
+			ws.manifest?.columns ??
+			ws.descriptor?.columns ??
+			[],
+		[ws.previewReport, ws.manifest, ws.descriptor],
+	);
 	const numericCols = useMemo(
 		() =>
-			columns.filter(
+			activeColumns.filter(
 				(c) => c.inferredType === "decimal" || c.inferredType === "integer",
 			),
-		[columns],
+		[activeColumns],
 	);
 	const [outlierColId, setOutlierColId] = useState<string>(
 		() => numericCols[0]?.columnId ?? "",
@@ -127,18 +160,27 @@ export function SuggestionHub({
 			setBoundOther(columns[1]?.columnId ?? columns[0]!.columnId);
 		}
 		if (
-			numericCols.length > 0 &&
+			!outlierColId ||
 			!numericCols.some((c) => c.columnId === outlierColId)
 		) {
-			setOutlierColId(numericCols[0]!.columnId);
+			const nextOutlierId = numericCols[0]?.columnId ?? "";
+			if (nextOutlierId !== outlierColId) {
+				setOutlierColId(nextOutlierId);
+			}
 		}
 	}, [columns, numericCols, manualColId, outlierColId]);
 
 	useEffect(() => {
+		void ws.previewReport?.previewId;
 		if (ws.advisorTab === "outliers" && outlierColId) {
 			void ws.loadOutlierForColumn(outlierColId);
 		}
-	}, [ws.advisorTab, outlierColId, ws.loadOutlierForColumn]);
+	}, [
+		ws.advisorTab,
+		outlierColId,
+		ws.previewReport?.previewId,
+		ws.loadOutlierForColumn,
+	]);
 
 	const diagnosticSuggestions = useMemo(() => {
 		if (!ws.descriptor) return [];
@@ -299,7 +341,7 @@ export function SuggestionHub({
 					nfc: true,
 					trim: true,
 					collapseSpaces: true,
-					casing: "none",
+					casing: trimCasing,
 					locale: ws.locale === "vi" ? "vi-VN" : "en-US",
 				},
 			]);
@@ -315,15 +357,16 @@ export function SuggestionHub({
 				},
 			]);
 		} else if (manualOp === "parse_currency") {
+			const [locStr, currStr, scaleStr] = currencyPreset.split("|");
 			await ws.appendSteps([
 				{
 					id: uid,
 					enabled: true,
 					op: "parse_currency",
 					columnId: manualColId,
-					locale: "en-US",
-					currency: "USD",
-					scale: 2,
+					locale: locStr === "en-US" ? "en-US" : "vi-VN",
+					currency: currStr || "VND",
+					scale: Number(scaleStr ?? 0),
 					rounding: "half_up",
 					onInvalid: "keep_and_flag",
 				},
@@ -350,6 +393,58 @@ export function SuggestionHub({
 						kind: "null_check",
 						columnId: manualColId,
 						op: "not_null",
+					},
+					unknownPolicy: "drop",
+				},
+			]);
+		} else if (manualOp === "fill_missing") {
+			await ws.appendSteps([
+				{
+					id: uid,
+					enabled: true,
+					op: "fill_missing",
+					columnId: manualColId,
+					source:
+						fillMode === "literal"
+							? {
+									kind: "literal",
+									value: /^-?\d+$/.test(fillLiteral.trim())
+										? { tag: "integer", value: fillLiteral.trim() }
+										: /^-?\d+\.\d+$/.test(fillLiteral.trim())
+											? { tag: "decimal", value: fillLiteral.trim() }
+											: { tag: "text", value: fillLiteral || "N/A" },
+								}
+							: { kind: "statistic", stat: fillMode, scale: 2 },
+				},
+			]);
+		} else if (manualOp === "rename_column") {
+			const cleanLabel = renameNewLabel.trim();
+			if (!cleanLabel) return;
+			await ws.appendSteps([
+				{
+					id: uid,
+					enabled: true,
+					op: "rename_column",
+					columnId: manualColId,
+					newLabel: cleanLabel,
+				},
+			]);
+		} else if (manualOp === "filter_compare") {
+			const rawV = filterCompareVal.trim();
+			await ws.appendSteps([
+				{
+					id: uid,
+					enabled: true,
+					op: "filter_rows",
+					predicate: {
+						kind: "compare",
+						columnId: manualColId,
+						op: filterCompareOp,
+						value: /^-?\d+$/.test(rawV)
+							? { tag: "integer", value: rawV }
+							: /^-?\d+\.\d+$/.test(rawV)
+								? { tag: "decimal", value: rawV }
+								: { tag: "text", value: rawV },
 					},
 					unknownPolicy: "drop",
 				},
@@ -589,7 +684,7 @@ export function SuggestionHub({
 						{/* Local Parse Feedback */}
 						{ws.intentResult ? (
 							<div
-								className="kn-card-muted p-2.5 flex flex-col gap-1"
+								className="kn-card-muted p-2.5 flex flex-col gap-2"
 								data-testid="intent-parse-feedback"
 							>
 								<div className="text-[12px] font-semibold">
@@ -606,6 +701,66 @@ export function SuggestionHub({
 										• {u.clause}: {ws.locale === "vi" ? u.hintVi : u.hintEn}
 									</div>
 								))}
+								{ws.intentResult.disambiguations.map((dis) => {
+									const chosenLabel = resolvedDisambigs[dis.clause];
+									return (
+										<div
+											key={dis.clause}
+											data-testid="disambiguation-card"
+											className="disambiguation-card"
+										>
+											<div className="text-[11.5px] font-semibold">
+												{ws.locale === "vi" ? dis.messageVi : dis.messageEn}
+											</div>
+											<div
+												className="text-[11px] font-mono-code"
+												style={{ color: "var(--color-text-secondary)" }}
+											>
+												"{dis.clause}"
+											</div>
+											{chosenLabel ? (
+												<div
+													className="text-[11.5px] font-semibold"
+													style={{ color: "var(--color-success-ink)" }}
+												>
+													✓{" "}
+													{tr(
+														ws.locale,
+														`Đã thêm bước cho cột ${chosenLabel}`,
+														`Added step for column ${chosenLabel}`,
+													)}
+												</div>
+											) : (
+												<div className="flex flex-wrap gap-1.5 pt-0.5">
+													{dis.candidates.map((cand) => (
+														<button
+															key={`${dis.clause}-${cand.columnId}`}
+															type="button"
+															className="kn-btn kn-btn-sm disambiguation-chip"
+															data-testid={`disambiguation-chip-${cand.columnId}`}
+															onClick={() => {
+																if (cand.suggestedStep) {
+																	void ws.appendSteps([
+																		{
+																			...cand.suggestedStep,
+																			id: `${cand.suggestedStep.id}_${Date.now().toString().slice(-3)}`,
+																		},
+																	]);
+																	setResolvedDisambigs((prev) => ({
+																		...prev,
+																		[dis.clause]: cand.displayLabel,
+																	}));
+																}
+															}}
+														>
+															+ {cand.displayLabel}
+														</button>
+													))}
+												</div>
+											)}
+										</div>
+									);
+								})}
 							</div>
 						) : null}
 
@@ -778,6 +933,23 @@ export function SuggestionHub({
 											"Filter Not Null",
 										)}
 									</option>
+									<option value="fill_missing">
+										{tr(
+											ws.locale,
+											"Điền giá trị thiếu (Literal / Median / Mean)",
+											"Fill Missing Values",
+										)}
+									</option>
+									<option value="rename_column">
+										{tr(ws.locale, "Đổi tên cột", "Rename Column")}
+									</option>
+									<option value="filter_compare">
+										{tr(
+											ws.locale,
+											"Lọc dòng theo điều kiện so sánh",
+											"Filter Rows by Condition",
+										)}
+									</option>
 									<option value="extract_genres">
 										{tr(
 											ws.locale,
@@ -840,6 +1012,116 @@ export function SuggestionHub({
 									) : null}
 								</div>
 							)}
+
+							{manualOp === "trim_and_case" ? (
+								<select
+									value={trimCasing}
+									onChange={(e) =>
+										setTrimCasing(e.target.value as typeof trimCasing)
+									}
+									className="kn-select text-[12.5px]"
+								>
+									<option value="none">
+										{tr(
+											ws.locale,
+											"Giữ nguyên hoa/thường",
+											"Keep original case",
+										)}
+									</option>
+									<option value="title">
+										{tr(ws.locale, "Viết Hoa Chữ Đầu (Title)", "Title Case")}
+									</option>
+									<option value="upper">
+										{tr(ws.locale, "VIẾT HOA TOÀN BỘ (UPPER)", "UPPERCASE")}
+									</option>
+									<option value="lower">
+										{tr(ws.locale, "viết thường toàn bộ (lower)", "lowercase")}
+									</option>
+								</select>
+							) : null}
+
+							{manualOp === "parse_currency" ? (
+								<select
+									value={currencyPreset}
+									onChange={(e) =>
+										setCurrencyPreset(e.target.value as typeof currencyPreset)
+									}
+									className="kn-select text-[12.5px]"
+								>
+									<option value="vi-VN|VND|0">VND · 1.250.000 ₫ (vi-VN)</option>
+									<option value="en-US|USD|2">USD · $1,250.00 (en-US)</option>
+									<option value="en-US|EUR|2">EUR · €1,250.00 (en-US)</option>
+								</select>
+							) : null}
+
+							{manualOp === "fill_missing" ? (
+								<div className="flex flex-col gap-2">
+									<select
+										value={fillMode}
+										onChange={(e) =>
+											setFillMode(e.target.value as typeof fillMode)
+										}
+										className="kn-select text-[12.5px]"
+									>
+										<option value="literal">
+											{tr(ws.locale, "Điền giá trị cố định", "Fixed Literal")}
+										</option>
+										<option value="median">
+											{tr(ws.locale, "Điền trung vị (Median)", "Column Median")}
+										</option>
+										<option value="mean">
+											{tr(ws.locale, "Điền trung bình (Mean)", "Column Mean")}
+										</option>
+									</select>
+									{fillMode === "literal" ? (
+										<input
+											type="text"
+											value={fillLiteral}
+											onChange={(e) => setFillLiteral(e.target.value)}
+											placeholder="N/A"
+											className="kn-input text-[12.5px]"
+										/>
+									) : null}
+								</div>
+							) : null}
+
+							{manualOp === "rename_column" ? (
+								<input
+									type="text"
+									value={renameNewLabel}
+									onChange={(e) => setRenameNewLabel(e.target.value)}
+									placeholder={tr(ws.locale, "Tên cột mới", "New column name")}
+									className="kn-input text-[12.5px]"
+								/>
+							) : null}
+
+							{manualOp === "filter_compare" ? (
+								<div className="grid grid-cols-3 gap-1.5">
+									<select
+										value={filterCompareOp}
+										onChange={(e) =>
+											setFilterCompareOp(
+												e.target.value as typeof filterCompareOp,
+											)
+										}
+										className="kn-select text-[12.5px]"
+									>
+										<option value="gt">&gt;</option>
+										<option value="gte">&gt;=</option>
+										<option value="lt">&lt;</option>
+										<option value="lte">&lt;=</option>
+										<option value="eq">=</option>
+										<option value="neq">!=</option>
+									</select>
+									<input
+										type="text"
+										value={filterCompareVal}
+										onChange={(e) => setFilterCompareVal(e.target.value)}
+										placeholder={tr(ws.locale, "Giá trị", "Value")}
+										className="kn-input col-span-2 text-[12.5px]"
+									/>
+								</div>
+							) : null}
 
 							{manualOp === "normalize_date" ? (
 								<select

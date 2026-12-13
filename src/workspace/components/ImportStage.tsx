@@ -29,6 +29,10 @@ export function ImportStage({ ws }: ImportStageProps) {
 	const [quickGoal, setQuickGoal] = useState(ws.promptText);
 
 	useEffect(() => {
+		setQuickGoal(ws.promptText);
+	}, [ws.promptText]);
+
+	useEffect(() => {
 		const el = dropZoneRef.current;
 		if (!el) return;
 		const onDragOver = (e: globalThis.DragEvent) => {
@@ -522,6 +526,7 @@ export function ImportStage({ ws }: ImportStageProps) {
 											ws.descriptor.columns,
 											ws.policy,
 											ws.plan.steps.length + i + 1,
+											ws.rawGrid.rows,
 										)
 									: null;
 								const colObj = ws.descriptor?.columns.find(
@@ -611,57 +616,11 @@ export function ImportStage({ ws }: ImportStageProps) {
 						diagnostics={ws.allDiagnostics}
 						locale={ws.locale}
 						maxHeight={380}
-						onQuickFixColumn={(columnId, kind) => {
-							const id = `fix_${kind}_${Date.now().toString().slice(-4)}`;
-							if (kind === "trim" || kind === "sanitize_formula") {
-								void ws.appendSteps(
-									[
-										{
-											id,
-											enabled: true,
-											op: "trim_and_case",
-											columnId,
-											nfc: true,
-											trim: true,
-											collapseSpaces: true,
-											casing: "none",
-											locale: ws.locale === "vi" ? "vi-VN" : "en-US",
-										},
-									],
-									true,
-								);
-							} else if (kind === "normalize_date") {
-								void ws.appendSteps(
-									[
-										{
-											id,
-											enabled: true,
-											op: "normalize_date",
-											columnId,
-											inputFormat: "DMY",
-											onInvalid: "keep_and_flag",
-										},
-									],
-									true,
-								);
-							} else if (kind === "parse_currency") {
-								void ws.appendSteps(
-									[
-										{
-											id,
-											enabled: true,
-											op: "parse_currency",
-											columnId,
-											locale: "en-US",
-											currency: "USD",
-											scale: 2,
-											rounding: "half_up",
-											onInvalid: "keep_and_flag",
-										},
-									],
-									true,
-								);
-							}
+						onQuickFixColumn={(columnId, kind, cellValue) => {
+							void ws.applyGridQuickAction(columnId, kind, cellValue, true);
+						}}
+						onColumnQuickAction={(columnId, action) => {
+							void ws.applyGridQuickAction(columnId, action, undefined, true);
 						}}
 					/>
 				</section>

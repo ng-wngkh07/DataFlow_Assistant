@@ -2,11 +2,13 @@ import {
 	CheckCircle2,
 	Download,
 	FilterX,
+	History,
 	Play,
 	Sparkles,
 	Table2,
 	TrendingUp,
 } from "lucide-react";
+import { describeStepHuman } from "../../domain/index.ts";
 import type { WorkspaceController } from "../controller/useDataFlowWorkspace.ts";
 import { tr } from "../i18n.ts";
 import { DashboardPanel } from "./DashboardPanel.tsx";
@@ -159,6 +161,90 @@ export function ResultsStage({ ws }: ResultsStageProps) {
 					runId={manifest.runId}
 					columns={manifest.columns}
 				/>
+
+				{/* Step Verification Audit Trail */}
+				{manifest.stepEffects.length > 0 ? (
+					<details
+						className="kn-surface p-3.5 results-audit-trail"
+						data-testid="results-audit-trail"
+					>
+						<summary className="cursor-pointer font-bold text-[13px] flex items-center justify-between gap-2 select-none">
+							<span className="flex items-center gap-2">
+								<History
+									size={15}
+									style={{ color: "var(--color-accent-ink)" }}
+								/>
+								{tr(
+									ws.locale,
+									`Nhật ký kiểm chứng từng bước (${manifest.stepEffects.length} bước)`,
+									`Step-by-step Verification Audit Trail (${manifest.stepEffects.length} steps)`,
+								)}
+							</span>
+							<span
+								className="text-[11px] font-mono-code font-normal"
+								style={{ color: "var(--color-text-secondary)" }}
+							>
+								{tr(
+									ws.locale,
+									"Bấm để mở rộng / thu gọn",
+									"Click to expand / collapse",
+								)}
+							</span>
+						</summary>
+						<div className="mt-3 flex flex-col gap-2">
+							{manifest.stepEffects.map((eff, idx) => {
+								const stepObj = ws.plan.steps.find((s) => s.id === eff.stepId);
+								const human = stepObj
+									? describeStepHuman(stepObj, manifest.columns, ws.locale)
+									: { title: eff.op, subtitle: eff.stepId };
+								return (
+									<div
+										key={eff.stepId}
+										className="kn-card-muted p-2.5 flex items-center justify-between gap-2 flex-wrap text-[12px]"
+									>
+										<div className="min-w-0">
+											<div className="font-semibold">
+												{idx + 1}. {human.title}
+											</div>
+											<div
+												className="text-[11px] font-mono-code"
+												style={{ color: "var(--color-text-secondary)" }}
+											>
+												{human.subtitle}
+											</div>
+										</div>
+										<div className="flex items-center gap-1.5 flex-wrap font-mono-code text-[11px]">
+											<span className="kn-pill">
+												{eff.inputRowCount.toLocaleString()} →{" "}
+												{eff.outputRowCount.toLocaleString()}
+											</span>
+											{eff.modifiedCellCount > 0 ? (
+												<span className="kn-pill kn-pill-mint">
+													~{eff.modifiedCellCount.toLocaleString()}{" "}
+													{tr(ws.locale, "ô sửa", "mod")}
+												</span>
+											) : null}
+											{eff.removedRowCount > 0 ? (
+												<span className="kn-pill kn-pill-warn">
+													-{eff.removedRowCount.toLocaleString()}{" "}
+													{tr(ws.locale, "dòng", "rm")}
+												</span>
+											) : null}
+											{eff.flaggedCellCount > 0 || eff.warnings.length > 0 ? (
+												<span className="kn-pill kn-pill-error">
+													{eff.flaggedCellCount}{" "}
+													{tr(ws.locale, "gắn cờ", "flagged")} ·{" "}
+													{eff.warnings.length}{" "}
+													{tr(ws.locale, "cảnh báo", "warn")}
+												</span>
+											) : null}
+										</div>
+									</div>
+								);
+							})}
+						</div>
+					</details>
+				) : null}
 
 				{/* Verified Output Preview Table */}
 				<section className="kn-surface p-4 flex flex-col gap-3">
