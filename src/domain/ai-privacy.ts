@@ -534,6 +534,7 @@ export function buildConsentDashboardPayload(params: {
 				return "fix_data_type";
 			case "trim_and_case":
 			case "standardize_categories":
+			case "mask_pii":
 				return "trim_and_case";
 			case "filter_rows":
 			case "winsorize_outliers":

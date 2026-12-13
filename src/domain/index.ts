@@ -62,8 +62,10 @@ export {
 	canonicalJsonStringify,
 	type FormulaCellMetadata,
 	isNullishCell,
+	maskPiiValue,
 	type SourceLocator,
 	SourceLocatorSchema,
+	sha256Hex,
 } from "./canonical.ts";
 export {
 	type ClauseColumnMention,
@@ -128,6 +130,17 @@ export {
 	scanTextForMarkupXss,
 	scanTextForPromptInjection,
 } from "./input-security.ts";
+export {
+	DEFAULT_LICENSE_PUBLIC_KEY_SPKI_B64,
+	type EditionCapabilities,
+	getEditionCapabilities,
+	type LicenseEdition,
+	LicenseEditionSchema,
+	type LicensePayload,
+	LicensePayloadSchema,
+	type LicenseVerificationResult,
+	verifyOfflineLicenseToken,
+} from "./license.ts";
 export {
 	type ColumnLineageSummary,
 	computePlanLineage,
@@ -200,6 +213,10 @@ export {
 	filterCuratedRecipes,
 	type RecipeDomainCategory,
 } from "./recipe-catalog.ts";
+export {
+	compilePlanToDuckDbSql,
+	type DuckDbSqlCompileOptions,
+} from "./sql-export.ts";
 export {
 	type ApprovalGrant,
 	ApprovalGrantSchema,

@@ -46,6 +46,7 @@ export function getStepCategory(op: PlanStep["op"]): FlowNodeCategory {
 		case "fill_missing":
 		case "trim_and_case":
 		case "standardize_categories":
+		case "mask_pii":
 			return "cleaner";
 		case "normalize_date":
 		case "parse_currency":
@@ -128,6 +129,7 @@ export function extractStepColumns(
 		case "standardize_categories":
 		case "winsorize_outliers":
 		case "rename_column":
+		case "mask_pii":
 			reads.add(step.columnId);
 			writes.add(step.columnId);
 			break;
@@ -539,6 +541,18 @@ export function describeStepHuman(
 				subtitle: `+ ${step.bringColumns.join(", ")}`,
 			};
 		}
+		case "mask_pii": {
+			const c = colLabel(step.columnId, columns);
+			return {
+				title: locale === "vi" ? `Ẩn danh PII (${c})` : `Mask PII (${c})`,
+				subtitle:
+					step.strategy === "hash_sha256"
+						? "SHA-256 hash"
+						: step.strategy === "redact"
+							? "[REDACTED]"
+							: `Partial mask (last ${step.preserveLast})`,
+			};
+		}
 	}
 }
 
@@ -710,6 +724,16 @@ export function describeStepSql(
 				? `, CASE WHEN r.${qId(step.rightKeyColumn)} IS NULL THEN 'ORPHAN' ELSE 'MATCHED' END AS ${qId(lookupJoinDerivedColId(step.prefix, "join_status"))}`
 				: "";
 			return `${nameComment}\nSELECT w.*, ${cols}${statusExpr}\nFROM working_table w\nLEFT JOIN ref_lookup_table r\n  ON LOWER(TRIM(CAST(w.${qId(step.leftKeyColumnId)} AS VARCHAR))) = LOWER(TRIM(CAST(r.${qId(step.rightKeyColumn)} AS VARCHAR)));`;
+		}
+		case "mask_pii": {
+			const col = qId(step.columnId);
+			const maskExpr =
+				step.strategy === "redact"
+					? "'[REDACTED]'"
+					: step.strategy === "hash_sha256"
+						? `CONCAT('pii_', SUBSTR(sha256(CONCAT(${qLit(step.salt)}, ':', CAST(${col} AS VARCHAR))), 1, 16))`
+						: `CASE WHEN regexp_matches(TRIM(CAST(${col} AS VARCHAR)), '^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$') THEN CONCAT(SUBSTR(TRIM(CAST(${col} AS VARCHAR)), 1, 1), '***@', split_part(TRIM(CAST(${col} AS VARCHAR)), '@', 2)) ELSE CONCAT(REPEAT('*', GREATEST(0, LENGTH(CAST(${col} AS VARCHAR)) - ${step.preserveLast})), RIGHT(CAST(${col} AS VARCHAR), ${step.preserveLast})) END`;
+			return `${nameComment}\nUPDATE working_table\nSET ${col} = ${maskExpr}\nWHERE ${col} IS NOT NULL AND TRIM(CAST(${col} AS VARCHAR)) <> '';`;
 		}
 	}
 }

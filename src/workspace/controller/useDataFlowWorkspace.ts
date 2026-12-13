@@ -40,6 +40,7 @@ import {
 	type DashboardChartSeries,
 	type ViewFilterSpec,
 } from "../../views/dashboard/series.ts";
+import { exportVerifiedSql } from "../../views/export-sql.ts";
 import { DataFlowWorkerClient } from "../../worker/client.ts";
 import { formatFaultMessage, type Locale, type ThemeMode } from "../i18n.ts";
 import { buildOfflineSampleFile, type OfflineSampleId } from "../samples.ts";
@@ -1794,6 +1795,7 @@ export function useDataFlowWorkspace() {
 					xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 					json: "application/json;charset=utf-8",
 					html: "text/html;charset=utf-8",
+					parquet: "application/octet-stream",
 				};
 
 				triggerBrowserDownload(
@@ -1846,6 +1848,47 @@ export function useDataFlowWorkspace() {
 		},
 		[manifest, locale, activeFileName, exportDashboard, plan.steps],
 	);
+
+	const exportSqlScript = useCallback(() => {
+		if (!manifest) return false;
+		const fmt = descriptor?.format;
+		const inputFormat =
+			fmt === "parquet"
+				? "parquet"
+				: fmt === "json" || fmt === "ndjson"
+					? "json"
+					: "csv";
+		const res = exportVerifiedSql(manifest, plan, policy, {
+			inputPath: activeFileName || "input.csv",
+			inputFormat,
+			outputPath: `${stripExt(activeFileName)}_verified.parquet`,
+			outputFormat: "parquet",
+		});
+		const outName = `${stripExt(activeFileName)}_pipeline.sql`;
+		triggerBrowserDownload(
+			res.artifact.bytes,
+			outName,
+			"text/sql;charset=utf-8",
+		);
+		setLastExports((prev) => [
+			{
+				format: "sql",
+				fileName: outName,
+				writtenDataRows: res.artifact.writtenDataRows,
+				byteLength: res.artifact.bytes.byteLength,
+				timestampIso: new Date().toISOString(),
+			},
+			...prev.slice(0, 7),
+		]);
+		setStatusBanner({
+			kind: "success",
+			text:
+				locale === "vi"
+					? `Đã xuất kịch bản DuckDB SQL: ${outName}.`
+					: `Exported DuckDB SQL script: ${outName}.`,
+		});
+		return true;
+	}, [manifest, descriptor?.format, plan, policy, activeFileName, locale]);
 
 	const refreshStudyBridgeHealth = useCallback(async () => {
 		setStudyBridgeHealth((prev) => ({
@@ -2538,6 +2581,7 @@ export function useDataFlowWorkspace() {
 		approveAndRun,
 		refreshDefaultDashboardCharts,
 		exportVerified,
+		exportSqlScript,
 		refreshStudyBridgeHealth,
 		syncVerifiedToStudyAgent,
 		saveCurrentPlanAsRecipe,

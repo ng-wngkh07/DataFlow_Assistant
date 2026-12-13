@@ -991,6 +991,88 @@ async function handleMessage(msg: Record<string, unknown>) {
 		const options =
 			(payload.options as Record<string, unknown> | undefined) ?? {};
 
+		if (file && format === "parquet") {
+			if (!columnarSession) columnarSession = new DuckDbColumnarSession();
+			columnarSession.setReferenceTable(activeReferenceTable);
+			columnarMode = true;
+			const epoch = Number(msg.epoch ?? 1);
+			const res = await columnarSession.importParquetFile(file, {
+				generation,
+				epoch,
+			});
+			if (res.kind === "error") {
+				columnarMode = false;
+				self.postMessage({
+					v: 1,
+					requestId: String(msg.requestId ?? ""),
+					generation,
+					epoch,
+					status: "ERROR",
+					error: res.fault,
+				});
+				return;
+			}
+			self.postMessage({
+				v: 1,
+				requestId: String(msg.requestId ?? ""),
+				generation,
+				epoch,
+				revision: res.descriptor.workspaceKey.revision,
+				status: "OK",
+				data: {
+					descriptor: res.descriptor,
+					importDiagnostics: res.importDiagnostics,
+					engineMode: "duckdb_columnar",
+				},
+			});
+			return;
+		}
+
+		if (
+			file &&
+			(format === "json" || format === "ndjson") &&
+			file.size >= BUDGET_LIMITS.columnarThresholdBytes
+		) {
+			if (!columnarSession) columnarSession = new DuckDbColumnarSession();
+			columnarSession.setReferenceTable(activeReferenceTable);
+			const epoch = Number(msg.epoch ?? 1);
+			const res = await columnarSession.importJsonOrNdjsonFile(file, format, {
+				generation,
+				epoch,
+			});
+			if (res.kind === "ok") {
+				columnarMode = true;
+				self.postMessage({
+					v: 1,
+					requestId: String(msg.requestId ?? ""),
+					generation,
+					epoch,
+					revision: res.descriptor.workspaceKey.revision,
+					status: "OK",
+					data: {
+						descriptor: res.descriptor,
+						importDiagnostics: res.importDiagnostics,
+						engineMode: "duckdb_columnar",
+					},
+				});
+				return;
+			}
+			if (res.kind === "error") {
+				columnarMode = false;
+				self.postMessage({
+					v: 1,
+					requestId: String(msg.requestId ?? ""),
+					generation,
+					epoch,
+					status: "ERROR",
+					error: res.fault,
+				});
+				return;
+			}
+			// "fallback_js": fall through to canonical JS importer for nested structures
+		}
+
+		const isDelimitedText = format === "csv" || format === "tsv";
 		let canonicalResponse:
 			| Awaited<ReturnType<typeof scheduler.handleRawRequest>>
 			| undefined;
@@ -998,7 +1080,7 @@ async function handleMessage(msg: Record<string, unknown>) {
 		let fastColumnarCsv = false;
 		if (
 			file &&
-			format === "csv" &&
+			isDelimitedText &&
 			file.size < BUDGET_LIMITS.columnarThresholdBytes
 		) {
 			preReadCsvBytes = new Uint8Array(await file.arrayBuffer());
@@ -1026,7 +1108,7 @@ async function handleMessage(msg: Record<string, unknown>) {
 		}
 		const shouldRouteColumnar =
 			file &&
-			format === "csv" &&
+			isDelimitedText &&
 			(file.size >= BUDGET_LIMITS.columnarThresholdBytes ||
 				fastColumnarCsv ||
 				(canonicalResponse?.status === "OK" &&
@@ -1048,7 +1130,7 @@ async function handleMessage(msg: Record<string, unknown>) {
 				if (end > 0) {
 					const layout = importCsvBytes(
 						prefix.subarray(0, end),
-						{},
+						format === "tsv" && !options.delimiter ? { delimiter: "\t" } : {},
 						{ generation, epoch: Number(msg.epoch ?? 1) },
 					);
 					if (
@@ -1075,7 +1157,9 @@ async function handleMessage(msg: Record<string, unknown>) {
 			const res = await columnarSession.importCsvFile(
 				file,
 				{
-					delimiter: options.delimiter as "," | ";" | "\t" | undefined,
+					delimiter:
+						(options.delimiter as "," | ";" | "\t" | undefined) ??
+						(format === "tsv" ? "\t" : undefined),
 					hasHeader: options.hasHeader as boolean | undefined,
 					headerRowIndex: options.headerRowIndex as number | undefined,
 				},
@@ -1188,6 +1272,53 @@ async function handleMessage(msg: Record<string, unknown>) {
 				status: "OK",
 				data: report,
 			});
+			return;
+		}
+
+		if (op === "EXPORT" && payload.format === "parquet") {
+			const wsKey = scheduler.getWorkspaceKey();
+			const runId = String(payload.runId ?? "");
+			const run = scheduler.getVerifiedRun(runId);
+			if (
+				Number(msg.generation) !== generation ||
+				!wsKey ||
+				Number(msg.epoch) !== wsKey.epoch ||
+				msg.revision !== wsKey.revision ||
+				!run
+			) {
+				self.postMessage({
+					v: 1,
+					requestId: String(msg.requestId ?? ""),
+					generation,
+					epoch: Number(msg.epoch ?? 0),
+					revision: wsKey?.revision,
+					status: "ERROR",
+					error: createFault({
+						code: "EXPORT_FAILED",
+						reason: "unverified_or_missing_run",
+						phase: "EXPORT",
+					}),
+				});
+				return;
+			}
+			if (!columnarSession) columnarSession = new DuckDbColumnarSession();
+			const exp = await columnarSession.exportCanonicalRowsParquetBytes(
+				run.manifest.columns,
+				run.rows,
+			);
+			const data = { format: "parquet", ...exp };
+			self.postMessage(
+				{
+					v: 1,
+					requestId: String(msg.requestId ?? ""),
+					generation,
+					epoch: wsKey.epoch,
+					revision: wsKey.revision,
+					status: "OK",
+					data,
+				},
+				transferableForExportData(data),
+			);
 			return;
 		}
 
@@ -1342,7 +1473,7 @@ async function handleMessage(msg: Record<string, unknown>) {
 					healthAfterRetained: profAfter.health,
 					remainingDiagnostics: profAfter.diagnostics,
 					aggregateViewIds: Object.keys(exec.aggregateViews),
-					availableFormats: ["csv", "xlsx", "json", "html"],
+					availableFormats: ["csv", "xlsx", "json", "html", "parquet"],
 					verifiedAtIso: new Date().toISOString(),
 				};
 				columnarVerifiedManifest = manifest;
@@ -1375,44 +1506,73 @@ async function handleMessage(msg: Record<string, unknown>) {
 				return;
 			}
 			const filter = payload.viewFilter as ViewFilterSpec | undefined;
-			const fields = new Set([
-				payload.xColumnId,
-				payload.yColumnId,
-				payload.seriesColumnId,
-				filter?.columnId,
-			]);
-			const movieIdColumnId = movieIdColumn(columnarVerifiedManifest.columns);
-			fields.add(movieIdColumnId);
-			const chartRows = await columnarSession.readVerifiedChartRows(
-				columnarVerifiedManifest.columns.filter((column) =>
-					fields.has(column.columnId),
-				),
-				columnarVerifiedManifest.verifiedRowCount,
-				checkCancelled,
-			);
-			const series = buildDashboardSeries(chartRows, {
-				movieIdColumnId,
-				family: payload.family as ChartFamily,
-				xColumnId: String(payload.xColumnId ?? "c1"),
-				yColumnId:
-					typeof payload.yColumnId === "string" ? payload.yColumnId : undefined,
-				seriesColumnId:
-					typeof payload.seriesColumnId === "string"
-						? payload.seriesColumnId
-						: undefined,
-				aggregation: (payload.aggregation as "sum" | "mean" | "count") ?? "sum",
-				genreAttribution:
-					payload.genreAttribution === "equal_split" ||
-					payload.genreAttribution === "primary"
-						? payload.genreAttribution
-						: "none",
-				genreDelimiter:
-					typeof payload.genreDelimiter === "string"
-						? payload.genreDelimiter
-						: undefined,
-				topN: typeof payload.topN === "number" ? payload.topN : undefined,
-				viewFilter: payload.viewFilter as ViewFilterSpec | undefined,
-			});
+			const genreAttr =
+				payload.genreAttribution === "equal_split" ||
+				payload.genreAttribution === "primary"
+					? payload.genreAttribution
+					: "none";
+			let series: ReturnType<typeof buildDashboardSeries>;
+			if (genreAttr === "none") {
+				series = await columnarSession.buildColumnarChartSeries(
+					columnarVerifiedManifest.columns,
+					columnarVerifiedManifest.verifiedRowCount,
+					{
+						family: payload.family as ChartFamily,
+						xColumnId: String(payload.xColumnId ?? "c1"),
+						yColumnId:
+							typeof payload.yColumnId === "string"
+								? payload.yColumnId
+								: undefined,
+						seriesColumnId:
+							typeof payload.seriesColumnId === "string"
+								? payload.seriesColumnId
+								: undefined,
+						aggregation:
+							(payload.aggregation as "sum" | "mean" | "count") ?? "sum",
+						topN: typeof payload.topN === "number" ? payload.topN : undefined,
+						viewFilter: filter,
+					},
+					checkCancelled,
+				);
+			} else {
+				const fields = new Set([
+					payload.xColumnId,
+					payload.yColumnId,
+					payload.seriesColumnId,
+					filter?.columnId,
+				]);
+				const movieIdColumnId = movieIdColumn(columnarVerifiedManifest.columns);
+				fields.add(movieIdColumnId);
+				const chartRows = await columnarSession.readVerifiedChartRows(
+					columnarVerifiedManifest.columns.filter((column) =>
+						fields.has(column.columnId),
+					),
+					columnarVerifiedManifest.verifiedRowCount,
+					checkCancelled,
+				);
+				series = buildDashboardSeries(chartRows, {
+					movieIdColumnId,
+					family: payload.family as ChartFamily,
+					xColumnId: String(payload.xColumnId ?? "c1"),
+					yColumnId:
+						typeof payload.yColumnId === "string"
+							? payload.yColumnId
+							: undefined,
+					seriesColumnId:
+						typeof payload.seriesColumnId === "string"
+							? payload.seriesColumnId
+							: undefined,
+					aggregation:
+						(payload.aggregation as "sum" | "mean" | "count") ?? "sum",
+					genreAttribution: genreAttr,
+					genreDelimiter:
+						typeof payload.genreDelimiter === "string"
+							? payload.genreDelimiter
+							: undefined,
+					topN: typeof payload.topN === "number" ? payload.topN : undefined,
+					viewFilter: filter,
+				});
+			}
 			self.postMessage({
 				v: 1,
 				requestId,
@@ -1530,6 +1690,20 @@ async function handleMessage(msg: Record<string, unknown>) {
 				);
 				return;
 			}
+			if (format === "parquet") {
+				const exp = await columnarSession.exportVerifiedTableParquetBytes(
+					manifest.columns,
+					"verified_table",
+					checkCancelled,
+				);
+				checkCancelled();
+				if (exp.writtenDataRows !== manifest.verifiedRowCount) {
+					reject("EXPORT_FAILED", "export_row_count_mismatch");
+					return;
+				}
+				send("OK", { format: "parquet", ...exp });
+				return;
+			}
 			if (format !== "html") {
 				reject("EXPORT_FAILED", "unsupported_export_format");
 				return;
@@ -1589,6 +1763,53 @@ async function handleMessage(msg: Record<string, unknown>) {
 			send("OK", exportVerifiedHtml(manifest, rows, { charts }).artifact);
 			return;
 		}
+	}
+
+	if (op === "EXPORT" && payload.format === "parquet") {
+		const wsKey = scheduler.getWorkspaceKey();
+		const runId = String(payload.runId ?? "");
+		const run = scheduler.getVerifiedRun(runId);
+		if (
+			Number(msg.generation) !== generation ||
+			!wsKey ||
+			Number(msg.epoch) !== wsKey.epoch ||
+			msg.revision !== wsKey.revision ||
+			!run
+		) {
+			self.postMessage({
+				v: 1,
+				requestId: String(msg.requestId ?? ""),
+				generation,
+				epoch: Number(msg.epoch ?? 0),
+				revision: wsKey?.revision,
+				status: "ERROR",
+				error: createFault({
+					code: "EXPORT_FAILED",
+					reason: "unverified_or_missing_run",
+					phase: "EXPORT",
+				}),
+			});
+			return;
+		}
+		if (!columnarSession) columnarSession = new DuckDbColumnarSession();
+		const exp = await columnarSession.exportCanonicalRowsParquetBytes(
+			run.manifest.columns,
+			run.rows,
+		);
+		const data = { format: "parquet", ...exp };
+		self.postMessage(
+			{
+				v: 1,
+				requestId: String(msg.requestId ?? ""),
+				generation,
+				epoch: wsKey.epoch,
+				revision: wsKey.revision,
+				status: "OK",
+				data,
+			},
+			transferableForExportData(data),
+		);
+		return;
 	}
 
 	if (op === "INVALIDATE_DRAFT") {

@@ -24,7 +24,8 @@ function edgeApiMiddlewarePlugin(): Plugin {
 				urlPath !== "/api/plan" &&
 				urlPath !== "/api/suggest" &&
 				urlPath !== "/api/dashboard" &&
-				!urlPath.startsWith("/api/bridge/study-agent/")
+				!urlPath.startsWith("/api/bridge/study-agent/") &&
+				!urlPath.startsWith("/api/bridge/local-ocr/")
 			) {
 				next();
 				return;
@@ -74,16 +75,8 @@ export default defineConfig({
 							test: /[\\/]node_modules[\\/]recharts[\\/]/,
 						},
 						{
-							name: "vendor-three",
-							test: /[\\/]node_modules[\\/]three[\\/]/,
-						},
-						{
 							name: "vendor-xlsx",
 							test: /[\\/]node_modules[\\/]xlsx[\\/]/,
-						},
-						{
-							name: "vendor-lottie",
-							test: /[\\/]node_modules[\\/]lottie-web[\\/]/,
 						},
 					],
 				},

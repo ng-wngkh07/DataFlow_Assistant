@@ -81,6 +81,7 @@ export function SuggestionHub({
 		| "winsorize_outliers"
 		| "split_column"
 		| "lookup_join"
+		| "mask_pii"
 	>("trim_and_case");
 	const [dedupFuzzy, setDedupFuzzy] = useState(false);
 	const [dedupKeep, setDedupKeep] = useState<"first_source" | "most_complete">(
@@ -96,6 +97,9 @@ export function SuggestionHub({
 	const [refRightKey, setRefRightKey] = useState<string>("");
 	const [refBringCol, setRefBringCol] = useState<string>("");
 	const [refPrefix, setRefPrefix] = useState<string>("ref_");
+	const [maskStrategy, setMaskStrategy] = useState<
+		"redact" | "partial_mask" | "hash_sha256"
+	>("partial_mask");
 	const [manualColId, setManualColId] = useState<string>(
 		() => columns[0]?.columnId ?? "c1",
 	);
@@ -452,6 +456,18 @@ export function SuggestionHub({
 					bringColumns: [bk],
 					prefix: refPrefix.trim() || "ref_",
 					flagOrphans: true,
+				},
+			]);
+		} else if (manualOp === "mask_pii") {
+			await ws.appendSteps([
+				{
+					id: uid,
+					enabled: true,
+					op: "mask_pii",
+					columnId: manualColId,
+					strategy: maskStrategy,
+					preserveLast: 4,
+					salt: "kndataflow-pii-v1",
 				},
 			]);
 		} else if (manualOp === "filter_null") {
@@ -1063,6 +1079,13 @@ export function SuggestionHub({
 											"Lookup Join (Reference Table)",
 										)}
 									</option>
+									<option value="mask_pii">
+										{tr(
+											ws.locale,
+											"Ẩn danh / Mã hóa PII (HIPAA/GDPR)",
+											"Mask / Hash PII (HIPAA/GDPR)",
+										)}
+									</option>
 								</select>
 							</label>
 
@@ -1471,6 +1494,38 @@ export function SuggestionHub({
 								</div>
 							) : null}
 
+							{manualOp === "mask_pii" ? (
+								<select
+									value={maskStrategy}
+									onChange={(e) =>
+										setMaskStrategy(e.target.value as typeof maskStrategy)
+									}
+									className="kn-select text-[12.5px]"
+								>
+									<option value="partial_mask">
+										{tr(
+											ws.locale,
+											"Che một phần (giữ 4 ký tự cuối / miền email)",
+											"Partial Mask (keep last 4 chars / domain)",
+										)}
+									</option>
+									<option value="redact">
+										{tr(
+											ws.locale,
+											"Ẩn toàn bộ ([REDACTED])",
+											"Full Redact ([REDACTED])",
+										)}
+									</option>
+									<option value="hash_sha256">
+										{tr(
+											ws.locale,
+											"Băm SHA-256 cố định (Pseudonymize)",
+											"Deterministic SHA-256 Hash",
+										)}
+									</option>
+								</select>
+							) : null}
+
 							<button
 								type="button"
 								className="kn-btn kn-btn-primary w-full"
@@ -1764,6 +1819,8 @@ export function SuggestionHub({
 								<option value="sales">Sales</option>
 								<option value="finance">Finance</option>
 								<option value="crm">CRM</option>
+								<option value="ecommerce">E-Commerce</option>
+								<option value="compliance">Compliance / PII</option>
 							</select>
 						</div>
 

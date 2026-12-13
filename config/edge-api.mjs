@@ -53,7 +53,10 @@ export function createEdgeApi(origin, hostedOrigin) {
 			);
 			return true;
 		}
-		if (endpoint.startsWith("/api/bridge/study-agent/")) {
+		if (
+			endpoint.startsWith("/api/bridge/study-agent/") ||
+			endpoint.startsWith("/api/bridge/local-ocr/")
+		) {
 			return studyBridge(request, response);
 		}
 		if (
@@ -84,6 +87,18 @@ export function createEdgeApi(origin, hostedOrigin) {
 			}
 			chunks.push(chunk);
 		}
+		const byokKey = String(request.headers["x-dataflow-byok-key"] ?? "").trim();
+		const byokKind = String(
+			request.headers["x-dataflow-byok-provider"] ?? "",
+		)
+			.trim()
+			.toLowerCase();
+		const byokProvider =
+			byokKey.length >= 12
+				? byokKind === "groq"
+					? createGroqProvider(byokKey)
+					: createGeminiProvider(byokKey)
+				: undefined;
 		const result = await service.handleHttpRequest({
 			endpoint,
 			method: request.method ?? "",
@@ -92,6 +107,7 @@ export function createEdgeApi(origin, hostedOrigin) {
 			rawBodyBytes: Buffer.concat(chunks, length),
 			clientKey: request.socket.remoteAddress ?? "local",
 			requestId: randomUUID(),
+			...(byokProvider ? { byokProvider } : {}),
 		});
 		send(result.status, result.body);
 		return true;

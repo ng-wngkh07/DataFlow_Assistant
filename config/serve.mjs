@@ -5,9 +5,9 @@ import { createEdgeApi } from "./edge-api.mjs";
 
 import { createAssetHandler } from "./static-assets.mjs";
 
-const host = "127.0.0.1";
+const host = process.env.DATAFLOW_HOST ?? "127.0.0.1";
 const port = Number(process.env.DATAFLOW_PORT ?? 4173);
-const origin = `http://${host}:${port}`;
+const origin = `http://${host === "0.0.0.0" ? "127.0.0.1" : host}:${port}`;
 const serveApi = createEdgeApi(origin, process.env.DATAFLOW_HTTPS_ORIGIN);
 const publicPath = fileURLToPath(new URL("../dist", import.meta.url));
 

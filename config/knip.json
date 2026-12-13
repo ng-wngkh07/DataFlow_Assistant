@@ -3,7 +3,9 @@
   "entry": [
     "src/workspace/index.ts",
     "src/worker/index.ts",
-    "src/edge/index.ts"
+    "src/edge/index.ts",
+    "src/cli/index.ts",
+    "src/mcp/server.ts"
   ],
   "project": ["src/**/*.ts", "src/**/*.tsx", "tests/**/*.ts"]
 }
