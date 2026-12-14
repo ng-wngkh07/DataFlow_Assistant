@@ -53,8 +53,11 @@ import { warmDuckDbCache } from "./duckdb-runtime.ts";
 import { createDataFlowScheduler } from "./engine.ts";
 import { importWorkerBytes } from "./import-bytes.ts";
 
-// Only the server-created first worker can opt into a mirrored bootstrap.
+// Spreadsheet chunks import shared helpers from the hashed worker entry.
+// When the original entry ran from a Blob, that URL is a second module
+// instance in the same worker. Keep its listener and warmup singletons.
 if (
+	!self.onmessage &&
 	self.name !== "dataflow-no-prefetch" &&
 	!(navigator as typeof navigator & { connection?: { saveData?: boolean } })
 		.connection?.saveData
@@ -181,7 +184,7 @@ function rowsToSamples(
 	});
 }
 
-self.onmessage = (event: MessageEvent) => {
+self.onmessage ??= (event: MessageEvent) => {
 	const msg = event.data as Record<string, unknown> | null;
 	if (!msg || typeof msg !== "object") return;
 	const requestId = String(msg.requestId ?? "");
