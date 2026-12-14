@@ -40,3 +40,5 @@ private/
 /docs/quality/production-api-security.md
 /docs/quality/live-qa-*.md
 /docs/delivery/macos-https-hosting.md
+
+/dist-bootstrap/
