@@ -1,4 +1,3 @@
-import { importUniversalBytes } from "../adapters/universal.ts";
 import {
 	executePlanStep,
 	type StageReferenceTable,
@@ -31,7 +30,7 @@ import {
 } from "../views/export-genres.ts";
 import { exportVerifiedHtml } from "../views/export-html.ts";
 import { exportVerifiedJson } from "../views/export-json.ts";
-import { exportVerifiedXlsx } from "../views/export-xlsx.ts";
+import { importWorkerBytes } from "./import-bytes.ts";
 import { type StoredVerifiedRun, WorkerScheduler } from "./scheduler.ts";
 
 /**
@@ -69,7 +68,8 @@ export function createDataFlowScheduler(options?: {
 					payload.filename ?? `dataset.${parsedFormat.data}`,
 				);
 				const workspace = { generation: token.generation, epoch: token.epoch };
-				return importUniversalBytes(
+
+				return importWorkerBytes(
 					bytes,
 					filename,
 					parsedFormat.data,
@@ -250,6 +250,9 @@ export function createDataFlowScheduler(options?: {
 					return { kind: "ok", data: { ...res.artifact } };
 				}
 				if (format === "xlsx") {
+					const { exportVerifiedXlsx } = await import(
+						"../views/export-xlsx.ts"
+					);
 					const res = exportVerifiedXlsx(run.manifest, run.rows);
 					if (!res.ok) return { kind: "error", fault: res.fault };
 					return { kind: "ok", data: { ...res.artifact } };
