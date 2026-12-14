@@ -31,7 +31,8 @@ if (!html.includes(marker) || html.indexOf(marker) > html.indexOf('<link rel="st
 // worker still uses its original hashed URL even if the HTTP cache is disabled.
 const bootstrap = `<script>
 try {
-  const worker = new Worker("/assets/${workers[0]}", {type:"module", name:"dataflow-wasm-bootstrap"});
+  const saveData = navigator.connection?.saveData;
+  const worker = new Worker("/assets/${workers[0]}", {type:"module", name:saveData ? "dataflow-no-prefetch" : "dataflow-wasm-bootstrap"});
   window.__dataFlowStartup = worker;
   worker.addEventListener("error", () => {
     if (window.__dataFlowStartup === worker) {
@@ -39,7 +40,9 @@ try {
       worker.terminate();
     }
   }, {once:true});
-  if (!navigator.connection?.saveData && typeof globalThis.WebAssembly?.Exception === "function") {
+  // Safari fetches the nested worker again despite a fresh HTTP cache entry.
+  const appleWebKit = navigator.vendor?.startsWith("Apple");
+  if (!saveData && !appleWebKit && typeof globalThis.WebAssembly?.Exception === "function") {
     fetch("/assets/${engines[0]}", {mode:"same-origin", cache:"force-cache"})
       .then(response => response.arrayBuffer()).catch(() => {});
   }

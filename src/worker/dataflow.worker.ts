@@ -55,6 +55,7 @@ import { importWorkerBytes } from "./import-bytes.ts";
 
 // Only the server-created first worker can opt into a mirrored bootstrap.
 if (
+	self.name !== "dataflow-no-prefetch" &&
 	!(navigator as typeof navigator & { connection?: { saveData?: boolean } })
 		.connection?.saveData
 ) {
