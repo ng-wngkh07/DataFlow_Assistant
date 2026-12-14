@@ -78,7 +78,7 @@ export interface SchedulerHooks {
 	>;
 	onExport?: (
 		run: StoredVerifiedRun,
-		format: "csv" | "xlsx" | "json" | "html",
+		format: "csv" | "xlsx" | "json" | "html" | "parquet",
 		options: Record<string, unknown>,
 		token: ActiveJobToken,
 	) => Promise<
@@ -587,7 +587,12 @@ export class WorkerScheduler {
 
 		if (req.op === "EXPORT") {
 			const runId = String(req.payload.runId ?? "");
-			const format = req.payload.format as "csv" | "xlsx" | "json" | "html";
+			const format = req.payload.format as
+				| "csv"
+				| "xlsx"
+				| "json"
+				| "html"
+				| "parquet";
 			const run = this.verifiedRuns.get(runId);
 			if (!run) {
 				return {

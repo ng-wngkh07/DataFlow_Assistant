@@ -253,6 +253,23 @@ function sampleBeforeAfterForStep(
 		};
 	}
 
+	if (step.op === "mask_pii") {
+		for (const r of sampleRows) {
+			const raw = (r.values[step.columnId] ?? "").trim();
+			if (!raw) continue;
+			return {
+				before: raw,
+				after:
+					step.strategy === "redact"
+						? "[REDACTED]"
+						: step.strategy === "hash_sha256"
+							? "pii_a9f4c2..."
+							: "****" + raw.slice(-step.preserveLast),
+			};
+		}
+		return { before: "0901234567", after: "******4567" };
+	}
+
 	if (step.op === "split_column") {
 		for (const r of sampleRows) {
 			const raw = (r.values[step.sourceColumnId] ?? "").trim();
@@ -2920,6 +2937,41 @@ export function parseNaturalIntentRich(
 			}
 		}
 
+		if (
+			/(an danh|che sdt|che email|che pii|mask pii|redact|hash pii|hash cccd|bao mat pii)/.test(
+				folded,
+			)
+		) {
+			const mentions = findClauseColumnMentions(clause, virtualColumns);
+			const target =
+				mentions[0]?.column ??
+				virtualColumns.find((c) =>
+					/(email|phone|sdt|cccd|cmnd|name|ten|customer|khach)/i.test(
+						c.displayLabel,
+					),
+				);
+			if (target) {
+				const strategy = /hash|sha256|bam/.test(folded)
+					? "hash_sha256"
+					: /redact|xoa trang/.test(folded)
+						? "redact"
+						: "partial_mask";
+				pushStep(
+					{
+						id: `nl_mask_${seq++}`,
+						enabled: true,
+						op: "mask_pii",
+						columnId: target.columnId,
+						strategy,
+						preserveLast: 4,
+						salt: "kndataflow-pii-v1",
+					},
+					clause,
+				);
+				continue;
+			}
+		}
+
 		if (/(chia cot|tach.*thanh|split.*into|split_column)/.test(folded)) {
 			const mentions = findClauseColumnMentions(clause, virtualColumns);
 			const target = mentions[0]?.column;
@@ -3012,7 +3064,8 @@ export function parseNaturalIntentRich(
 			st.op !== "normalize_date" &&
 			st.op !== "trim_and_case" &&
 			st.op !== "standardize_categories" &&
-			st.op !== "winsorize_outliers"
+			st.op !== "winsorize_outliers" &&
+			st.op !== "mask_pii"
 		) {
 			continue;
 		}

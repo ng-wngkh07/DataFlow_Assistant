@@ -566,6 +566,19 @@ export function importUniversalBytes(
 		return { kind: "error", fault: res.fault };
 	}
 
+	if (format === "parquet") {
+		return {
+			kind: "error",
+			fault: createFault({
+				code: "INPUT_UNSUPPORTED",
+				family: "IMP01",
+				reason: "parquet_requires_duckdb_columnar",
+				phase: "IMPORT",
+				safeArgs: { format },
+			}),
+		};
+	}
+
 	if (bytes.byteLength > BUDGET_LIMITS.maxCsvJsonBytes) {
 		return {
 			kind: "error",

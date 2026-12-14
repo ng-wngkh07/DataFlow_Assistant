@@ -15,7 +15,7 @@ export type StageId = "import" | "plan" | "results" | "export";
 
 export type AdvisorTabId = "suggestions" | "actions" | "recipes" | "outliers";
 
-export type ExportFormatId = "csv" | "xlsx" | "json" | "html";
+export type ExportFormatId = "csv" | "xlsx" | "json" | "html" | "parquet";
 
 export interface NeedsInputPromptState {
 	file: File;
@@ -109,7 +109,7 @@ export interface OutlierSummaryCache {
 }
 
 export interface ExportArtifactDownload {
-	format: ExportFormatId | "rejected_csv";
+	format: ExportFormatId | "rejected_csv" | "sql";
 	fileName: string;
 	writtenDataRows: number;
 	byteLength: number;

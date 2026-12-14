@@ -178,7 +178,8 @@ export function validateAndNormalizePlan(
 			step.op === "parse_currency" ||
 			step.op === "trim_and_case" ||
 			step.op === "standardize_categories" ||
-			step.op === "winsorize_outliers"
+			step.op === "winsorize_outliers" ||
+			step.op === "mask_pii"
 		) {
 			readCols.add(step.columnId);
 			writtenCols.add(step.columnId);

@@ -91,6 +91,7 @@ export const UniversalFileFormatSchema = z.enum([
 	"xlsx",
 	"json",
 	"ndjson",
+	"parquet",
 	"xml",
 	"html",
 	"markdown",
@@ -101,7 +102,7 @@ export const UniversalFileFormatSchema = z.enum([
 export type UniversalFileFormat = z.infer<typeof UniversalFileFormatSchema>;
 
 export const UNIVERSAL_FILE_ACCEPT =
-	".csv,.tsv,.tab,.psv,.dsv,.xlsx,.xlsm,.ods,.xlsb,.xls,.json,.jsonl,.ndjson,.xml,.html,.htm,.md,.markdown,.yaml,.yml,.txt,.log";
+	".csv,.tsv,.tab,.psv,.dsv,.xlsx,.xlsm,.ods,.xlsb,.xls,.json,.jsonl,.ndjson,.parquet,.xml,.html,.htm,.md,.markdown,.yaml,.yml,.txt,.log";
 
 export function detectUniversalFormat(
 	filename: string,
@@ -117,6 +118,7 @@ export function detectUniversalFormat(
 	) {
 		return "xlsx";
 	}
+	if (name.endsWith(".parquet")) return "parquet";
 	if (name.endsWith(".tsv") || name.endsWith(".tab")) return "tsv";
 	if (name.endsWith(".csv") || name.endsWith(".psv") || name.endsWith(".dsv")) {
 		return "csv";
@@ -361,7 +363,9 @@ export const VerifiedRunManifestSchema = z
 		healthAfterRetained: HealthScoreSummarySchema,
 		remainingDiagnostics: z.array(DiagnosticRecordSchema),
 		aggregateViewIds: z.array(z.string().max(64)),
-		availableFormats: z.array(z.enum(["csv", "xlsx", "json", "html"])),
+		availableFormats: z.array(
+			z.enum(["csv", "xlsx", "json", "html", "parquet"]),
+		),
 		verifiedAtIso: z.string().min(1).max(64),
 	})
 	.strict();

@@ -13,7 +13,7 @@ module.exports = {
       severity: 'error',
       from: { path: '^src/domain' },
       to: {
-        path: '^src/(workspace|adapters|worker|profiler|planner|compiler|verifier|views|storage|edge)',
+        path: '^src/(workspace|adapters|worker|profiler|planner|compiler|verifier|views|storage|edge|cli|mcp)',
       },
     },
     {
@@ -40,7 +40,16 @@ module.exports = {
       severity: 'error',
       from: { path: '^src/edge' },
       to: {
-        path: '^src/(workspace|adapters|worker|profiler|planner|compiler|verifier|views|storage)',
+        path: '^src/(workspace|adapters|worker|profiler|planner|compiler|verifier|views|storage|cli|mcp)',
+      },
+    },
+    {
+      name: 'cli-mcp-no-workspace',
+      comment: 'Headless CLI and MCP server cannot depend on browser workspace UI layer.',
+      severity: 'error',
+      from: { path: '^src/(cli|mcp)' },
+      to: {
+        path: '^src/workspace',
       },
     },
   ],

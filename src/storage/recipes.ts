@@ -4,9 +4,12 @@ import {
 	ColumnRoleSchema,
 	createFault,
 	type Fault,
+	type FilterPredicate,
+	type FormulaExprAst,
 	type Plan,
 	type PlanStep,
 	scanObjectDeepForPromptInjection,
+	type TypedLiteral,
 } from "../domain/index.ts";
 
 /**
@@ -19,6 +22,7 @@ export const RecipeStepTemplateSchema = z
 		op: z.string().min(1).max(64),
 		slotRole: ColumnRoleSchema.optional(),
 		secondarySlotRole: ColumnRoleSchema.optional(),
+		slotRoles: z.array(ColumnRoleSchema).max(32).optional(),
 		config: z.record(z.string(), z.unknown()),
 	})
 	.strict();
@@ -48,6 +52,193 @@ export interface RecipeRebindResult {
 	missingSlots: string[];
 }
 
+function makeSlotAllocator(
+	colById: ReadonlyMap<string, ColumnDescriptor>,
+	slotRoles: z.infer<typeof ColumnRoleSchema>[],
+) {
+	const slotByCol = new Map<string, string>();
+	return (
+		columnId: string,
+		fallbackRole: z.infer<typeof ColumnRoleSchema> = "unknown",
+	): string => {
+		const existing = slotByCol.get(columnId);
+		if (existing) return existing;
+		const token = `$slot${slotRoles.length}`;
+		slotByCol.set(columnId, token);
+		slotRoles.push(colById.get(columnId)?.inferredRole ?? fallbackRole);
+		return token;
+	};
+}
+
+function serializePredicateSlots(
+	pred: FilterPredicate,
+	allocSlot: (columnId: string) => string,
+): Record<string, unknown> {
+	switch (pred.kind) {
+		case "compare":
+			return {
+				kind: "compare",
+				slot: allocSlot(pred.columnId),
+				op: pred.op,
+				value: pred.value,
+			};
+		case "in":
+			return {
+				kind: "in",
+				slot: allocSlot(pred.columnId),
+				values: pred.values,
+			};
+		case "null_check":
+			return {
+				kind: "null_check",
+				slot: allocSlot(pred.columnId),
+				op: pred.op,
+			};
+		case "not":
+			return {
+				kind: "not",
+				child: serializePredicateSlots(pred.child, allocSlot),
+			};
+		case "and":
+		case "or":
+			return {
+				kind: pred.kind,
+				children: pred.children.map((c) =>
+					serializePredicateSlots(c, allocSlot),
+				),
+			};
+	}
+}
+
+function rebindPredicateSlots(
+	raw: unknown,
+	resolvedSlots: readonly (string | undefined)[],
+): FilterPredicate | null {
+	if (!raw || typeof raw !== "object") return null;
+	const obj = raw as Record<string, unknown>;
+	const resolveSlot = (slotTok: unknown): string | null => {
+		if (typeof slotTok !== "string" || !slotTok.startsWith("$slot"))
+			return null;
+		const idx = Number(slotTok.slice(5));
+		return Number.isInteger(idx) && idx >= 0
+			? (resolvedSlots[idx] ?? null)
+			: null;
+	};
+	if (obj.kind === "compare") {
+		const cid = resolveSlot(obj.slot);
+		if (!cid || !obj.op || !obj.value) return null;
+		return {
+			kind: "compare",
+			columnId: cid,
+			op: obj.op as "eq" | "neq" | "lt" | "lte" | "gt" | "gte",
+			value: obj.value as TypedLiteral,
+		};
+	}
+	if (obj.kind === "in") {
+		const cid = resolveSlot(obj.slot);
+		if (!cid || !Array.isArray(obj.values)) return null;
+		return {
+			kind: "in",
+			columnId: cid,
+			values: obj.values as TypedLiteral[],
+		};
+	}
+	if (obj.kind === "null_check") {
+		const cid = resolveSlot(obj.slot);
+		if (!cid || (obj.op !== "is_null" && obj.op !== "not_null")) return null;
+		return { kind: "null_check", columnId: cid, op: obj.op };
+	}
+	if (obj.kind === "not") {
+		const child = rebindPredicateSlots(obj.child, resolvedSlots);
+		return child ? { kind: "not", child } : null;
+	}
+	if (
+		(obj.kind === "and" || obj.kind === "or") &&
+		Array.isArray(obj.children)
+	) {
+		const children: FilterPredicate[] = [];
+		for (const item of obj.children) {
+			const bound = rebindPredicateSlots(item, resolvedSlots);
+			if (!bound) return null;
+			children.push(bound);
+		}
+		return children.length > 0 ? { kind: obj.kind, children } : null;
+	}
+	return null;
+}
+
+function serializeFormulaSlots(
+	ast: FormulaExprAst,
+	allocSlot: (
+		columnId: string,
+		fallback?: z.infer<typeof ColumnRoleSchema>,
+	) => string,
+): Record<string, unknown> {
+	switch (ast.kind) {
+		case "literal":
+			return { kind: "literal", value: ast.value };
+		case "column":
+			return { kind: "column", slot: allocSlot(ast.columnId, "metric") };
+		case "unary":
+			return {
+				kind: "unary",
+				op: ast.op,
+				operand: serializeFormulaSlots(ast.operand, allocSlot),
+			};
+		case "binary":
+			return {
+				kind: "binary",
+				op: ast.op,
+				left: serializeFormulaSlots(ast.left, allocSlot),
+				right: serializeFormulaSlots(ast.right, allocSlot),
+			};
+		case "sum":
+			return {
+				kind: "sum",
+				args: ast.args.map((a) => serializeFormulaSlots(a, allocSlot)),
+			};
+	}
+}
+
+function rebindFormulaSlots(
+	raw: unknown,
+	resolvedSlots: readonly (string | undefined)[],
+): FormulaExprAst | null {
+	if (!raw || typeof raw !== "object") return null;
+	const obj = raw as Record<string, unknown>;
+	if (obj.kind === "literal" && typeof obj.value === "string") {
+		return { kind: "literal", value: obj.value };
+	}
+	if (obj.kind === "column" && typeof obj.slot === "string") {
+		const idx = obj.slot.startsWith("$slot") ? Number(obj.slot.slice(5)) : -1;
+		const cid =
+			Number.isInteger(idx) && idx >= 0 ? resolvedSlots[idx] : undefined;
+		return cid ? { kind: "column", columnId: cid } : null;
+	}
+	if (obj.kind === "unary" && (obj.op === "+" || obj.op === "-")) {
+		const operand = rebindFormulaSlots(obj.operand, resolvedSlots);
+		return operand ? { kind: "unary", op: obj.op, operand } : null;
+	}
+	if (
+		obj.kind === "binary" &&
+		(obj.op === "+" || obj.op === "-" || obj.op === "*" || obj.op === "/")
+	) {
+		const left = rebindFormulaSlots(obj.left, resolvedSlots);
+		const right = rebindFormulaSlots(obj.right, resolvedSlots);
+		return left && right ? { kind: "binary", op: obj.op, left, right } : null;
+	}
+	if (obj.kind === "sum" && Array.isArray(obj.args)) {
+		const args: FormulaExprAst[] = [];
+		for (const item of obj.args) {
+			const bound = rebindFormulaSlots(item, resolvedSlots);
+			if (!bound) return null;
+			args.push(bound);
+		}
+		return args.length > 0 ? { kind: "sum", args } : null;
+	}
+	return null;
+}
+
 /**
  * Extracts a privacy-safe Recipe from a normalized Plan by replacing concrete column IDs
  * with role slots and stripping source-bound values.
@@ -64,6 +255,9 @@ export function extractRecipeFromPlan(
 		.filter((s) => s.enabled !== false)
 		.map((step) => {
 			let slotRole: z.infer<typeof ColumnRoleSchema> | undefined;
+			let secondarySlotRole: z.infer<typeof ColumnRoleSchema> | undefined;
+			const slotRoles: z.infer<typeof ColumnRoleSchema>[] = [];
+			const allocSlot = makeSlotAllocator(colById, slotRoles);
 			const config: Record<string, unknown> = { op: step.op };
 
 			if (
@@ -72,7 +266,9 @@ export function extractRecipeFromPlan(
 				step.op === "parse_currency" ||
 				step.op === "fill_missing" ||
 				step.op === "standardize_categories" ||
-				step.op === "winsorize_outliers"
+				step.op === "winsorize_outliers" ||
+				step.op === "rename_column" ||
+				step.op === "mask_pii"
 			) {
 				slotRole = colById.get(step.columnId)?.inferredRole ?? "unknown";
 				if (step.op === "trim_and_case") {
@@ -93,6 +289,8 @@ export function extractRecipeFromPlan(
 					if (step.source.kind === "statistic") {
 						config.stat = step.source.stat;
 						config.scale = step.source.scale;
+					} else {
+						config.literalValue = step.source.value;
 					}
 				} else if (step.op === "standardize_categories") {
 					config.mode = step.mode;
@@ -104,6 +302,12 @@ export function extractRecipeFromPlan(
 					if (step.upperBound !== undefined)
 						config.upperBound = step.upperBound;
 					config.scale = step.scale;
+				} else if (step.op === "rename_column") {
+					config.newLabel = step.newLabel;
+				} else if (step.op === "mask_pii") {
+					config.strategy = step.strategy;
+					config.preserveLast = step.preserveLast;
+					config.salt = step.salt;
 				}
 			} else if (step.op === "deduplicate") {
 				config.mode = step.mode;
@@ -118,18 +322,53 @@ export function extractRecipeFromPlan(
 				config.partIndex = step.partIndex;
 				config.trimParts = step.trimParts;
 				if (step.targetLabel) config.targetLabel = step.targetLabel;
+			} else if (step.op === "extract_code_pattern") {
+				slotRole = colById.get(step.sourceColumnId)?.inferredRole ?? "text";
+				config.strategy = step.strategy;
+				if (step.targetLabel) config.targetLabel = step.targetLabel;
 			} else if (step.op === "lookup_join") {
 				slotRole = colById.get(step.leftKeyColumnId)?.inferredRole ?? "id";
 				config.rightKeyColumn = step.rightKeyColumn;
 				config.bringColumns = step.bringColumns;
 				config.prefix = step.prefix;
 				config.flagOrphans = step.flagOrphans;
+			} else if (step.op === "filter_rows") {
+				config.unknownPolicy = step.unknownPolicy;
+				config.predicate = serializePredicateSlots(step.predicate, allocSlot);
+			} else if (step.op === "derive_formula_check") {
+				config.mode = step.mode;
+				if (step.businessRule) config.businessRule = step.businessRule;
+				config.scale = step.scale;
+				config.tolerance = step.tolerance;
+				if (step.targetLabel) config.targetLabel = step.targetLabel;
+				config.expression = serializeFormulaSlots(step.expression, allocSlot);
+				if (step.mode === "check") {
+					secondarySlotRole =
+						colById.get(step.targetColumnId)?.inferredRole ?? "metric";
+				}
+			} else if (step.op === "aggregate_group") {
+				config.aggregation = step.aggregation;
+				config.includeMissingGroup = step.includeMissingGroup;
+				if (step.unit) config.unit = step.unit;
+				for (const gid of step.groupColumnIds) {
+					allocSlot(gid, "category");
+				}
+				if (step.measureColumnId) {
+					secondarySlotRole =
+						colById.get(step.measureColumnId)?.inferredRole ?? "metric";
+				}
+				if (step.dimension) {
+					config.dimensionKind = step.dimension.kind;
+					config.dimensionSlot = allocSlot(step.dimension.columnId, "category");
+				}
 			}
 
 			return {
 				stepId: step.id,
 				op: step.op,
 				...(slotRole ? { slotRole } : {}),
+				...(secondarySlotRole ? { secondarySlotRole } : {}),
+				...(slotRoles.length > 0 ? { slotRoles } : {}),
 				config,
 			};
 		});
@@ -143,6 +382,42 @@ export function extractRecipeFromPlan(
 	};
 }
 
+function allocateNonCollidingColId(base: string, usedIds: Set<string>): string {
+	const clean = base.replace(/[^A-Za-z0-9_-]+/g, "_").slice(0, 56) || "derived";
+	let cand = clean;
+	let seq = 2;
+	while (usedIds.has(cand)) {
+		cand = `${clean}_${seq++}`;
+	}
+	usedIds.add(cand);
+	return cand;
+}
+
+function resolveSingleSlot(
+	stepId: string,
+	slotKey: string,
+	role: z.infer<typeof ColumnRoleSchema>,
+	newColumns: readonly ColumnDescriptor[],
+	manualBindings: Record<string, string>,
+	ambiguousDecisions: RecipeRebindDecision[],
+	missingSlots: string[],
+): string | undefined {
+	const manual = manualBindings[slotKey] ?? manualBindings[stepId];
+	if (manual) return manual;
+	const candidates = newColumns.filter((c) => c.inferredRole === role);
+	if (candidates.length === 1) return candidates[0]?.columnId;
+	if (candidates.length > 1) {
+		ambiguousDecisions.push({
+			stepId: slotKey,
+			slotRole: role,
+			candidateColumnIds: candidates.map((c) => c.columnId),
+		});
+		return undefined;
+	}
+	missingSlots.push(slotKey);
+	return undefined;
+}
+
 /**
  * Rebinds a saved Recipe onto a new dataset's columns using role/type matching (never carrying old cN blindly).
  */
@@ -154,27 +429,65 @@ export function rebindRecipeToColumns(
 	const steps: PlanStep[] = [];
 	const ambiguousDecisions: RecipeRebindDecision[] = [];
 	const missingSlots: string[] = [];
+	const usedColIds = new Set(newColumns.map((c) => c.columnId));
 
 	for (const tpl of recipe.steps) {
 		let targetColId = manualBindings[tpl.stepId];
 		if (!targetColId && tpl.slotRole) {
-			const candidates = newColumns.filter(
-				(c) => c.inferredRole === tpl.slotRole,
+			targetColId = resolveSingleSlot(
+				tpl.stepId,
+				tpl.stepId,
+				tpl.slotRole,
+				newColumns,
+				manualBindings,
+				ambiguousDecisions,
+				missingSlots,
 			);
-			if (candidates.length === 1) {
-				targetColId = candidates[0]?.columnId;
-			} else if (candidates.length > 1) {
-				ambiguousDecisions.push({
-					stepId: tpl.stepId,
-					slotRole: tpl.slotRole,
-					candidateColumnIds: candidates.map((c) => c.columnId),
-				});
-				continue;
-			} else {
-				missingSlots.push(tpl.stepId);
-				continue;
+			if (!targetColId) continue;
+		}
+
+		let secondaryColId = manualBindings[`${tpl.stepId}:secondary`];
+		if (!secondaryColId && tpl.secondarySlotRole) {
+			secondaryColId = resolveSingleSlot(
+				tpl.stepId,
+				`${tpl.stepId}:secondary`,
+				tpl.secondarySlotRole,
+				newColumns,
+				manualBindings,
+				ambiguousDecisions,
+				missingSlots,
+			);
+			if (!secondaryColId) continue;
+		}
+
+		const resolvedSlotArray: (string | undefined)[] = [];
+		let slotArrayOk = true;
+		if (tpl.slotRoles && tpl.slotRoles.length > 0) {
+			for (let i = 0; i < tpl.slotRoles.length; i++) {
+				const slotRole = tpl.slotRoles[i]!;
+				const key = `${tpl.stepId}:slot${i}`;
+				const manual = manualBindings[key];
+				if (manual) {
+					resolvedSlotArray.push(manual);
+					continue;
+				}
+				const cands = newColumns.filter((c) => c.inferredRole === slotRole);
+				if (cands.length === 1) {
+					resolvedSlotArray.push(cands[0]?.columnId);
+				} else if (cands.length > 1) {
+					ambiguousDecisions.push({
+						stepId: key,
+						slotRole,
+						candidateColumnIds: cands.map((c) => c.columnId),
+					});
+					slotArrayOk = false;
+				} else {
+					missingSlots.push(key);
+					slotArrayOk = false;
+				}
 			}
 		}
+		if (!slotArrayOk) continue;
 
 		if (tpl.op === "deduplicate") {
 			const mode =
@@ -230,13 +543,37 @@ export function rebindRecipeToColumns(
 				op: "split_column",
 				sourceColumnId: targetColId,
 				delimiter: String(tpl.config.delimiter ?? ","),
-				targetColumnId: `${targetColId}_part${partIndex + 1}`,
+				targetColumnId: allocateNonCollidingColId(
+					`${targetColId}_part${partIndex + 1}`,
+					usedColIds,
+				),
 				...(typeof tpl.config.targetLabel === "string"
 					? { targetLabel: tpl.config.targetLabel }
 					: {}),
 				partIndex,
 				trimParts: Boolean(tpl.config.trimParts ?? true),
 			});
+		} else if (tpl.op === "extract_code_pattern" && targetColId) {
+			const strategy = tpl.config.strategy as Extract<
+				PlanStep,
+				{ op: "extract_code_pattern" }
+			>["strategy"];
+			if (strategy && typeof strategy === "object") {
+				steps.push({
+					id: tpl.stepId,
+					enabled: true,
+					op: "extract_code_pattern",
+					sourceColumnId: targetColId,
+					targetColumnId: allocateNonCollidingColId(
+						`${targetColId}_extracted`,
+						usedColIds,
+					),
+					...(typeof tpl.config.targetLabel === "string"
+						? { targetLabel: tpl.config.targetLabel }
+						: {}),
+					strategy,
+				});
+			}
 		} else if (tpl.op === "lookup_join" && targetColId) {
 			const bring = Array.isArray(tpl.config.bringColumns)
 				? tpl.config.bringColumns.filter(
@@ -283,22 +620,154 @@ export function rebindRecipeToColumns(
 						| "EXCEL_1904") ?? "DMY",
 				onInvalid: "keep_and_flag",
 			});
-		} else if (
-			tpl.op === "fill_missing" &&
-			targetColId &&
-			tpl.config.sourceKind === "statistic"
-		) {
+		} else if (tpl.op === "parse_currency" && targetColId) {
 			steps.push({
 				id: tpl.stepId,
 				enabled: true,
-				op: "fill_missing",
+				op: "parse_currency",
 				columnId: targetColId,
-				source: {
-					kind: "statistic",
-					stat: (tpl.config.stat as "median" | "mean") ?? "median",
-					scale: Number(tpl.config.scale ?? 2),
-				},
+				locale: (tpl.config.locale as "vi-VN" | "en-US") ?? "vi-VN",
+				currency: String(tpl.config.currency ?? "VND"),
+				scale: Number(tpl.config.scale ?? 2),
+				rounding: tpl.config.rounding === "half_even" ? "half_even" : "half_up",
+				onInvalid: "keep_and_flag",
 			});
+		} else if (tpl.op === "fill_missing" && targetColId) {
+			if (tpl.config.sourceKind === "literal" && tpl.config.literalValue) {
+				steps.push({
+					id: tpl.stepId,
+					enabled: true,
+					op: "fill_missing",
+					columnId: targetColId,
+					source: {
+						kind: "literal",
+						value: tpl.config.literalValue as TypedLiteral,
+					},
+				});
+			} else if (tpl.config.sourceKind === "statistic") {
+				steps.push({
+					id: tpl.stepId,
+					enabled: true,
+					op: "fill_missing",
+					columnId: targetColId,
+					source: {
+						kind: "statistic",
+						stat: (tpl.config.stat as "median" | "mean") ?? "median",
+						scale: Number(tpl.config.scale ?? 2),
+					},
+				});
+			}
+		} else if (tpl.op === "rename_column" && targetColId) {
+			if (typeof tpl.config.newLabel === "string" && tpl.config.newLabel) {
+				steps.push({
+					id: tpl.stepId,
+					enabled: true,
+					op: "rename_column",
+					columnId: targetColId,
+					newLabel: tpl.config.newLabel,
+				});
+			}
+		} else if (tpl.op === "mask_pii" && targetColId) {
+			const strategy =
+				tpl.config.strategy === "redact" ||
+				tpl.config.strategy === "hash_sha256"
+					? tpl.config.strategy
+					: "partial_mask";
+			steps.push({
+				id: tpl.stepId,
+				enabled: true,
+				op: "mask_pii",
+				columnId: targetColId,
+				strategy,
+				preserveLast: Number(tpl.config.preserveLast ?? 4),
+				salt: String(tpl.config.salt ?? "kndataflow-pii-v1"),
+			});
+		} else if (tpl.op === "filter_rows") {
+			const predicate = rebindPredicateSlots(
+				tpl.config.predicate,
+				resolvedSlotArray,
+			);
+			if (predicate) {
+				steps.push({
+					id: tpl.stepId,
+					enabled: true,
+					op: "filter_rows",
+					predicate,
+					unknownPolicy: tpl.config.unknownPolicy === "drop" ? "drop" : "keep",
+				});
+			}
+		} else if (tpl.op === "derive_formula_check") {
+			const expression = rebindFormulaSlots(
+				tpl.config.expression,
+				resolvedSlotArray,
+			);
+			const mode = tpl.config.mode === "check" ? "check" : "create";
+			const destColId =
+				mode === "check"
+					? secondaryColId
+					: allocateNonCollidingColId(`calc_${tpl.stepId}`, usedColIds);
+			if (expression && destColId) {
+				steps.push({
+					id: tpl.stepId,
+					enabled: true,
+					op: "derive_formula_check",
+					mode,
+					...(typeof tpl.config.businessRule === "string"
+						? {
+								businessRule: tpl.config.businessRule as
+									| "DOM03"
+									| "DOM08"
+									| "DOM10"
+									| "DOM12",
+							}
+						: {}),
+					expression,
+					targetColumnId: destColId,
+					...(typeof tpl.config.targetLabel === "string"
+						? { targetLabel: tpl.config.targetLabel }
+						: {}),
+					scale: Number(tpl.config.scale ?? 2),
+					tolerance: Number(tpl.config.tolerance ?? 0),
+				});
+			}
+		} else if (tpl.op === "aggregate_group") {
+			const dimSlot =
+				typeof tpl.config.dimensionSlot === "string" &&
+				tpl.config.dimensionSlot.startsWith("$slot")
+					? Number(tpl.config.dimensionSlot.slice(5))
+					: -1;
+			const groupCols = resolvedSlotArray.filter(
+				(cid, idx): cid is string => Boolean(cid) && idx !== dimSlot,
+			);
+			if (groupCols.length > 0) {
+				const dimCol = dimSlot >= 0 ? resolvedSlotArray[dimSlot] : undefined;
+				steps.push({
+					id: tpl.stepId,
+					enabled: true,
+					op: "aggregate_group",
+					groupColumnIds: groupCols,
+					...(secondaryColId ? { measureColumnId: secondaryColId } : {}),
+					aggregation:
+						(tpl.config.aggregation as Extract<
+							PlanStep,
+							{ op: "aggregate_group" }
+						>["aggregation"]) ?? "count_rows",
+					...(typeof tpl.config.unit === "string"
+						? { unit: tpl.config.unit }
+						: {}),
+					includeMissingGroup: Boolean(tpl.config.includeMissingGroup ?? true),
+					...(dimCol &&
+					(tpl.config.dimensionKind === "currency" ||
+						tpl.config.dimensionKind === "unit")
+						? {
+								dimension: {
+									kind: tpl.config.dimensionKind,
+									columnId: dimCol,
+								},
+							}
+						: {}),
+				});
+			}
 		}
 	}
 

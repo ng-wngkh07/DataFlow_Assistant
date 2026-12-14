@@ -230,23 +230,123 @@ interface CachedProposalEntry {
 	body: Record<string, unknown>;
 }
 
+export interface GatewayCacheStore {
+	get(
+		key: string,
+		nowMs: number,
+	): Promise<Record<string, unknown> | null> | Record<string, unknown> | null;
+	set(
+		key: string,
+		body: Record<string, unknown>,
+		ttlMs: number,
+		nowMs: number,
+	): Promise<void> | void;
+}
+
+export interface GatewayRateLimitStore {
+	consume(
+		clientKey: string,
+		nowMs: number,
+	):
+		| Promise<{ allowed: true } | { allowed: false; retryAfterSec: number }>
+		| { allowed: true }
+		| { allowed: false; retryAfterSec: number };
+}
+
+export class InMemoryGatewayCacheStore implements GatewayCacheStore {
+	private readonly entries = new Map<string, CachedProposalEntry>();
+	private readonly maxEntries: number;
+
+	constructor(maxEntries: number = AI_GATEWAY_LIMITS.maxCacheEntries) {
+		this.maxEntries = maxEntries;
+	}
+
+	get(key: string, nowMs: number): Record<string, unknown> | null {
+		const entry = this.entries.get(key);
+		if (!entry) return null;
+		if (nowMs >= entry.expiresAtMs) {
+			this.entries.delete(key);
+			return null;
+		}
+		return entry.body;
+	}
+
+	set(
+		key: string,
+		body: Record<string, unknown>,
+		ttlMs: number,
+		nowMs: number,
+	): void {
+		if (this.entries.size >= this.maxEntries) {
+			const oldestKey = this.entries.keys().next().value;
+			if (oldestKey) this.entries.delete(oldestKey);
+		}
+		this.entries.set(key, { expiresAtMs: nowMs + ttlMs, body });
+	}
+}
+
+export class InMemoryGatewayRateLimitStore implements GatewayRateLimitStore {
+	private readonly minuteWindow = new Map<string, number[]>();
+	private readonly dayWindow = new Map<string, number[]>();
+
+	private pruneExpired(window: Map<string, number[]>, cutoffMs: number): void {
+		for (const [key, events] of window) {
+			if ((events.at(-1) ?? -Infinity) > cutoffMs) break;
+			window.delete(key);
+		}
+	}
+
+	consume(
+		clientKey: string,
+		nowMs: number,
+	): { allowed: true } | { allowed: false; retryAfterSec: number } {
+		this.pruneExpired(this.minuteWindow, nowMs - 60_000);
+		this.pruneExpired(this.dayWindow, nowMs - 86_400_000);
+		const minEvents = (this.minuteWindow.get(clientKey) ?? []).filter(
+			(ts) => nowMs - ts < 60_000,
+		);
+		if (minEvents.length >= AI_GATEWAY_LIMITS.perMinuteLimit) {
+			const oldest = minEvents[0] ?? nowMs;
+			return {
+				allowed: false,
+				retryAfterSec: Math.max(
+					1,
+					Math.ceil((60_000 - (nowMs - oldest)) / 1000),
+				),
+			};
+		}
+		const dayEvents = (this.dayWindow.get(clientKey) ?? []).filter(
+			(ts) => nowMs - ts < 86_400_000,
+		);
+		if (dayEvents.length >= AI_GATEWAY_LIMITS.perDayLimit) {
+			return { allowed: false, retryAfterSec: 3600 };
+		}
+		minEvents.push(nowMs);
+		dayEvents.push(nowMs);
+		this.minuteWindow.delete(clientKey);
+		this.dayWindow.delete(clientKey);
+		this.minuteWindow.set(clientKey, minEvents);
+		this.dayWindow.set(clientKey, dayEvents);
+		return { allowed: true };
+	}
+}
+
 /**
  * Edge AI Gateway handler enforcing docs/contracts/interfaces.md (T11, T15, T16, T20):
  * - 405 method, 415 content-type, 403 origin, 413 byte-counted body > 16 KiB, 400 strict DTO.
  * - 0 provider attempts on any client validation/limit rejection or Exact Canonical-Digest Cache hit.
  * - 429 rate-limit (5/min, 30/day) with no auto-retry.
- * - Exact 24h Canonical-Digest Cache for minimal non-sensitive DTOs ONLY (never caches categorySample/OUTLIER).
+ * - Exact 24h Canonical-Digest Cache for minimal non-sensitive DTOs ONLY (never caches categorySample/OUTLIER/BYOK).
  * - Max 1 fallback provider attempt on recoverable primary timeout/503/invalid output within deadline.
- * - Cloud API keys live strictly on edge provider adapters, never in browser.
+ * - Cloud API keys live strictly on edge provider adapters, never stored in browser/cache.
  */
 export class AiGatewayService {
 	private readonly allowedOrigins: Set<string>;
 	private readonly primary?: EdgeProviderAdapter;
 	private readonly fallback?: EdgeProviderAdapter;
 	private readonly now: () => number;
-	private readonly minuteWindow = new Map<string, number[]>();
-	private readonly dayWindow = new Map<string, number[]>();
-	private readonly exactDigestCache = new Map<string, CachedProposalEntry>();
+	private readonly cacheStore: GatewayCacheStore;
+	private readonly rateLimitStore: GatewayRateLimitStore;
 	private readonly primaryTimeoutMs: number;
 	private readonly fallbackTimeoutMs: number;
 	private readonly minFallbackRemainingMs: number;
@@ -259,6 +359,8 @@ export class AiGatewayService {
 		allowedOrigins: string[];
 		primary?: EdgeProviderAdapter;
 		fallback?: EdgeProviderAdapter;
+		cacheStore?: GatewayCacheStore;
+		rateLimitStore?: GatewayRateLimitStore;
 		now?: () => number;
 		primaryTimeoutMs?: number;
 		fallbackTimeoutMs?: number;
@@ -269,6 +371,9 @@ export class AiGatewayService {
 		this.allowedOrigins = new Set(options.allowedOrigins);
 		this.primary = options.primary;
 		this.fallback = options.fallback;
+		this.cacheStore = options.cacheStore ?? new InMemoryGatewayCacheStore();
+		this.rateLimitStore =
+			options.rateLimitStore ?? new InMemoryGatewayRateLimitStore();
 		this.now = options.now ?? (() => Date.now());
 		this.primaryTimeoutMs =
 			options.primaryTimeoutMs ?? AI_GATEWAY_LIMITS.primaryTimeoutMs;
@@ -319,72 +424,30 @@ export class AiGatewayService {
 		);
 	}
 
-	private readCache(key: string | null): Record<string, unknown> | null {
+	private async readCache(
+		key: string | null,
+	): Promise<Record<string, unknown> | null> {
 		if (!key) return null;
-		const entry = this.exactDigestCache.get(key);
-		if (!entry) return null;
-		if (this.now() >= entry.expiresAtMs) {
-			this.exactDigestCache.delete(key);
-			return null;
-		}
-		return entry.body;
+		return await this.cacheStore.get(key, this.now());
 	}
 
-	private writeCache(key: string | null, body: Record<string, unknown>): void {
+	private async writeCache(
+		key: string | null,
+		body: Record<string, unknown>,
+	): Promise<void> {
 		if (!key) return;
-		if (this.exactDigestCache.size >= AI_GATEWAY_LIMITS.maxCacheEntries) {
-			const oldestKey = this.exactDigestCache.keys().next().value;
-			if (oldestKey) this.exactDigestCache.delete(oldestKey);
-		}
-		this.exactDigestCache.set(key, {
-			expiresAtMs: this.now() + AI_GATEWAY_LIMITS.cacheTtlMs,
+		await this.cacheStore.set(
+			key,
 			body,
-		});
+			AI_GATEWAY_LIMITS.cacheTtlMs,
+			this.now(),
+		);
 	}
 
-	private pruneExpiredRateKeys(
-		window: Map<string, number[]>,
-		cutoffMs: number,
-	): void {
-		// Accepted requests move their keys to the end, ordered by last use.
-		for (const [key, events] of window) {
-			if ((events.at(-1) ?? -Infinity) > cutoffMs) break;
-			window.delete(key);
-		}
-	}
-
-	private checkRateLimit(
+	private async checkRateLimit(
 		clientKey: string,
-	): { allowed: true } | { allowed: false; retryAfterSec: number } {
-		const nowMs = this.now();
-		this.pruneExpiredRateKeys(this.minuteWindow, nowMs - 60_000);
-		this.pruneExpiredRateKeys(this.dayWindow, nowMs - 86_400_000);
-		const minEvents = (this.minuteWindow.get(clientKey) ?? []).filter(
-			(ts) => nowMs - ts < 60_000,
-		);
-		if (minEvents.length >= AI_GATEWAY_LIMITS.perMinuteLimit) {
-			const oldest = minEvents[0] ?? nowMs;
-			return {
-				allowed: false,
-				retryAfterSec: Math.max(
-					1,
-					Math.ceil((60_000 - (nowMs - oldest)) / 1000),
-				),
-			};
-		}
-		const dayEvents = (this.dayWindow.get(clientKey) ?? []).filter(
-			(ts) => nowMs - ts < 86_400_000,
-		);
-		if (dayEvents.length >= AI_GATEWAY_LIMITS.perDayLimit) {
-			return { allowed: false, retryAfterSec: 3600 };
-		}
-		minEvents.push(nowMs);
-		dayEvents.push(nowMs);
-		this.minuteWindow.delete(clientKey);
-		this.dayWindow.delete(clientKey);
-		this.minuteWindow.set(clientKey, minEvents);
-		this.dayWindow.set(clientKey, dayEvents);
-		return { allowed: true };
+	): Promise<{ allowed: true } | { allowed: false; retryAfterSec: number }> {
+		return await this.rateLimitStore.consume(clientKey, this.now());
 	}
 
 	private async runWithTimeout<T>(
@@ -438,6 +501,7 @@ export class AiGatewayService {
 		rawBodyBytes: Uint8Array;
 		clientKey: string;
 		requestId: string;
+		byokProvider?: EdgeProviderAdapter;
 	}): Promise<AiGatewayHttpResult> {
 		if (params.method.toUpperCase() !== "POST") {
 			return {
@@ -526,8 +590,10 @@ export class AiGatewayService {
 				}
 			}
 
-			const cacheKey = this.getMinimalPlanCacheKey(dto.data);
-			const cached = this.readCache(cacheKey);
+			const cacheKey = params.byokProvider
+				? null
+				: this.getMinimalPlanCacheKey(dto.data);
+			const cached = await this.readCache(cacheKey);
 			if (cached) {
 				return {
 					status: 200,
@@ -541,18 +607,20 @@ export class AiGatewayService {
 				};
 			}
 
-			const rl = this.checkRateLimit(params.clientKey);
-			if (!rl.allowed) {
-				return {
-					status: 429,
-					body: {
-						code: "AI_RATE_LIMIT",
-						retryable: false,
-						retryAfter: rl.retryAfterSec,
-					},
-					gatewayCalls: 1,
-					providerAttempts: 0,
-				};
+			if (!params.byokProvider) {
+				const rl = await this.checkRateLimit(params.clientKey);
+				if (!rl.allowed) {
+					return {
+						status: 429,
+						body: {
+							code: "AI_RATE_LIMIT",
+							retryable: false,
+							retryAfter: rl.retryAfterSec,
+						},
+						gatewayCalls: 1,
+						providerAttempts: 0,
+					};
+				}
 			}
 
 			return this.dispatchPlan(
@@ -560,6 +628,7 @@ export class AiGatewayService {
 				params.requestId,
 				colAliases,
 				cacheKey,
+				params.byokProvider,
 			);
 		}
 
@@ -574,8 +643,10 @@ export class AiGatewayService {
 				};
 			}
 
-			const cacheKey = this.getDashboardCacheKey(dto.data);
-			const cached = this.readCache(cacheKey);
+			const cacheKey = params.byokProvider
+				? null
+				: this.getDashboardCacheKey(dto.data);
+			const cached = await this.readCache(cacheKey);
 			if (cached) {
 				return {
 					status: 200,
@@ -589,21 +660,28 @@ export class AiGatewayService {
 				};
 			}
 
-			const rl = this.checkRateLimit(params.clientKey);
-			if (!rl.allowed) {
-				return {
-					status: 429,
-					body: {
-						code: "AI_RATE_LIMIT",
-						retryable: false,
-						retryAfter: rl.retryAfterSec,
-					},
-					gatewayCalls: 1,
-					providerAttempts: 0,
-				};
+			if (!params.byokProvider) {
+				const rl = await this.checkRateLimit(params.clientKey);
+				if (!rl.allowed) {
+					return {
+						status: 429,
+						body: {
+							code: "AI_RATE_LIMIT",
+							retryable: false,
+							retryAfter: rl.retryAfterSec,
+						},
+						gatewayCalls: 1,
+						providerAttempts: 0,
+					};
+				}
 			}
 
-			return this.dispatchDashboard(dto.data, params.requestId, cacheKey);
+			return this.dispatchDashboard(
+				dto.data,
+				params.requestId,
+				cacheKey,
+				params.byokProvider,
+			);
 		}
 
 		// /api/suggest
@@ -617,21 +695,27 @@ export class AiGatewayService {
 			};
 		}
 
-		const rl = this.checkRateLimit(params.clientKey);
-		if (!rl.allowed) {
-			return {
-				status: 429,
-				body: {
-					code: "AI_RATE_LIMIT",
-					retryable: false,
-					retryAfter: rl.retryAfterSec,
-				},
-				gatewayCalls: 1,
-				providerAttempts: 0,
-			};
+		if (!params.byokProvider) {
+			const rl = await this.checkRateLimit(params.clientKey);
+			if (!rl.allowed) {
+				return {
+					status: 429,
+					body: {
+						code: "AI_RATE_LIMIT",
+						retryable: false,
+						retryAfter: rl.retryAfterSec,
+					},
+					gatewayCalls: 1,
+					providerAttempts: 0,
+				};
+			}
 		}
 
-		return this.dispatchSuggest(dto.data, params.requestId);
+		return this.dispatchSuggest(
+			dto.data,
+			params.requestId,
+			params.byokProvider,
+		);
 	}
 
 	private recordPrimaryFailure(): void {
@@ -648,7 +732,8 @@ export class AiGatewayService {
 			attemptsSoFar: number,
 			signal: AbortSignal,
 		) => Promise<TBody | null>,
-		onSuccess?: (body: TBody) => void,
+		onSuccess?: (body: TBody) => Promise<void> | void,
+		byokProvider?: EdgeProviderAdapter,
 	): Promise<AiGatewayHttpResult> {
 		const startMs = this.now();
 		let attempts = 0;
@@ -659,7 +744,11 @@ export class AiGatewayService {
 			timeoutMs: number,
 		): Promise<AiGatewayHttpResult | null> => {
 			if (!provider) return null;
-			if (origin === "primary" && this.now() < this.primaryCircuitOpenUntilMs) {
+			if (
+				!byokProvider &&
+				origin === "primary" &&
+				this.now() < this.primaryCircuitOpenUntilMs
+			) {
 				return null;
 			}
 			const elapsed = this.now() - startMs;
@@ -677,14 +766,15 @@ export class AiGatewayService {
 					!validated ||
 					scanObjectDeepForPromptInjection(validated) !== null
 				) {
-					if (origin === "primary") this.recordPrimaryFailure();
+					if (!byokProvider && origin === "primary")
+						this.recordPrimaryFailure();
 					return null;
 				}
-				if (origin === "primary") {
+				if (!byokProvider && origin === "primary") {
 					this.primaryConsecutiveFailures = 0;
 					this.primaryCircuitOpenUntilMs = 0;
 				}
-				onSuccess?.(validated);
+				await onSuccess?.(validated);
 				return {
 					status: 200,
 					body: validated,
@@ -695,24 +785,33 @@ export class AiGatewayService {
 				if (error instanceof ProviderRateLimitError) {
 					return upstreamRateLimitResult(attempts);
 				}
-				if (origin === "primary") this.recordPrimaryFailure();
+				if (!byokProvider && origin === "primary") this.recordPrimaryFailure();
 				return null;
 			}
 		};
 
-		const primaryRes = await tryProvider(
-			this.primary,
-			"primary",
-			this.primaryTimeoutMs,
-		);
-		if (primaryRes) return primaryRes;
+		if (byokProvider) {
+			const byokRes = await tryProvider(
+				byokProvider,
+				"primary",
+				this.totalDeadlineMs,
+			);
+			if (byokRes) return byokRes;
+		} else {
+			const primaryRes = await tryProvider(
+				this.primary,
+				"primary",
+				this.primaryTimeoutMs,
+			);
+			if (primaryRes) return primaryRes;
 
-		const fallbackRes = await tryProvider(
-			this.fallback,
-			"fallback",
-			this.fallbackTimeoutMs,
-		);
-		if (fallbackRes) return fallbackRes;
+			const fallbackRes = await tryProvider(
+				this.fallback,
+				"fallback",
+				this.fallbackTimeoutMs,
+			);
+			if (fallbackRes) return fallbackRes;
+		}
 
 		const timedOut = this.now() - startMs >= this.totalDeadlineMs;
 		return {
@@ -732,6 +831,7 @@ export class AiGatewayService {
 		requestId: string,
 		allowedAliases: Set<string>,
 		cacheKey: string | null,
+		byokProvider?: EdgeProviderAdapter,
 	): Promise<AiGatewayHttpResult> {
 		return this.executeWithFallback(
 			async (provider, origin, attempts, sig) => {
@@ -765,51 +865,58 @@ export class AiGatewayService {
 				return allAliasesValid ? validated.data : null;
 			},
 			(body) => this.writeCache(cacheKey, body),
+			byokProvider,
 		);
 	}
 
 	private async dispatchSuggest(
 		req: AiSuggestRequest,
 		requestId: string,
+		byokProvider?: EdgeProviderAdapter,
 	): Promise<AiGatewayHttpResult> {
 		const schema =
 			req.branch === "PLAN_CHANGE"
 				? AiSuggestChangeResponseSchema
 				: AiSuggestOutlierResponseSchema;
-		return this.executeWithFallback(async (provider, origin, attempts, sig) => {
-			const raw = await provider.callSuggest(req, sig);
-			const unwrapped = this.unwrapProviderJson(raw);
-			if (!unwrapped || scanObjectDeepForPromptInjection(unwrapped)) {
-				return null;
-			}
-			const validated = schema.safeParse({
-				...unwrapped,
-				version: 1,
-				requestId,
-				proposalId: `sug-${canonicalDigestHex(canonicalJsonStringify(unwrapped)).slice(0, 10)}`,
-				origin,
-				providerAttempts: attempts,
-			});
-			if (!validated.success) return null;
-			if (
-				req.branch === "PLAN_CHANGE" &&
-				"recommendations" in validated.data &&
-				validated.data.recommendations.some(
-					(r) =>
-						r.columnAlias &&
-						!req.deltas.some((d) => d.columnAlias === r.columnAlias),
-				)
-			) {
-				return null;
-			}
-			return validated.data;
-		});
+		return this.executeWithFallback(
+			async (provider, origin, attempts, sig) => {
+				const raw = await provider.callSuggest(req, sig);
+				const unwrapped = this.unwrapProviderJson(raw);
+				if (!unwrapped || scanObjectDeepForPromptInjection(unwrapped)) {
+					return null;
+				}
+				const validated = schema.safeParse({
+					...unwrapped,
+					version: 1,
+					requestId,
+					proposalId: `sug-${canonicalDigestHex(canonicalJsonStringify(unwrapped)).slice(0, 10)}`,
+					origin,
+					providerAttempts: attempts,
+				});
+				if (!validated.success) return null;
+				if (
+					req.branch === "PLAN_CHANGE" &&
+					"recommendations" in validated.data &&
+					validated.data.recommendations.some(
+						(r) =>
+							r.columnAlias &&
+							!req.deltas.some((d) => d.columnAlias === r.columnAlias),
+					)
+				) {
+					return null;
+				}
+				return validated.data;
+			},
+			undefined,
+			byokProvider,
+		);
 	}
 
 	private async dispatchDashboard(
 		req: AiDashboardRequest,
 		requestId: string,
-		cacheKey: string,
+		cacheKey: string | null,
+		byokProvider?: EdgeProviderAdapter,
 	): Promise<AiGatewayHttpResult> {
 		const colMap = new Map(req.columns.map((c) => [c.id, c]));
 		const isNumeric = (id: string | undefined) => {
@@ -866,6 +973,7 @@ export class AiGatewayService {
 				return validated.data;
 			},
 			(body) => this.writeCache(cacheKey, body),
+			byokProvider,
 		);
 	}
 }

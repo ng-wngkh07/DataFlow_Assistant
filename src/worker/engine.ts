@@ -259,6 +259,16 @@ export function createDataFlowScheduler(options?: {
 					if (!res.ok) return { kind: "error", fault: res.fault };
 					return { kind: "ok", data: { ...res.artifact } };
 				}
+				if (format === "parquet") {
+					return {
+						kind: "error",
+						fault: createFault({
+							code: "EXPORT_FAILED",
+							reason: "parquet_export_requires_duckdb_worker",
+							phase: "EXPORT",
+						}),
+					};
+				}
 				const rawChartSpecs = Array.isArray(options.charts)
 					? (options.charts as {
 							title: string;

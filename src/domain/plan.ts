@@ -398,6 +398,19 @@ export const PlanStepSchema = z.discriminatedUnion("op", [
 			flagOrphans: z.boolean().default(true),
 		})
 		.strict(),
+	z
+		.object({
+			id: AsciiIdSchema,
+			enabled: z.boolean().default(true),
+			op: z.literal("mask_pii"),
+			columnId: AsciiIdSchema,
+			strategy: z
+				.enum(["redact", "partial_mask", "hash_sha256"])
+				.default("partial_mask"),
+			preserveLast: z.number().int().min(0).max(8).default(4),
+			salt: z.string().max(64).default("kndataflow-pii-v1"),
+		})
+		.strict(),
 ]);
 
 export function lookupJoinDerivedColId(

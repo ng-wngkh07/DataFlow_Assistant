@@ -16,7 +16,7 @@ import {
 	type VerifiedRunManifest,
 } from "../domain/index.ts";
 import { validateAndNormalizePlan } from "../planner/planner.ts";
-import { computeHealthScore } from "../profiler/profile.ts";
+import { computeHealthScore, profileSnapshot } from "../profiler/profile.ts";
 
 export interface StageReadback {
 	columns: StageState["columns"];
@@ -263,8 +263,7 @@ export function verifyStageReadback(
 	}
 
 	// Compute health scores: raw_full, retained_before, retained_after
-	const retainedRids = new Set(observedRows.map((r) => r.rid));
-	const retainedRawRows = snapshot.rows.filter((r) => retainedRids.has(r.rid));
+	const allRetained = observedRows.length === snapshot.rows.length;
 	const removedRatio =
 		snapshot.rows.length > 0
 			? (snapshot.rows.length - observedRows.length) / snapshot.rows.length
@@ -276,24 +275,35 @@ export function verifyStageReadback(
 		policy,
 		"raw_full",
 	);
-	const healthBeforeRetained = computeHealthScore(
-		snapshot.descriptor.columns,
-		retainedRawRows,
+	const healthBeforeRetained = allRetained
+		? { ...healthRaw, scope: "retained_before" as const }
+		: computeHealthScore(
+				snapshot.descriptor.columns,
+				snapshot.rows.filter((r) => seenObservedRids.has(r.rid)),
+				policy,
+				"retained_before",
+				{ removedRatio },
+			);
+	// Re-evaluate the retained output. Source diagnostics may have been resolved
+	// and step warnings alone cannot attest that unchanged cells are safe.
+	const retained = profileSnapshot(
+		{
+			...snapshot,
+			descriptor: {
+				...snapshot.descriptor,
+				columns: expectedState.columns,
+				rowCount: observedRows.length,
+			},
+			rows: observedRows,
+			importDiagnostics: [],
+			formulas: [],
+		},
 		policy,
-		"retained_before",
-		{ removedRatio },
 	);
-	const healthAfterRetained = computeHealthScore(
-		expectedState.columns,
-		observedRows,
-		policy,
-		"retained_after",
-		{ removedRatio },
-	);
-
-	const remainingDiagnostics = observedStage.stepEffects.flatMap(
-		(e) => e.warnings,
-	);
+	const remainingDiagnostics = [
+		...retained.diagnostics,
+		...observedStage.stepEffects.flatMap((e) => e.warnings),
+	];
 
 	const manifest: VerifiedRunManifest = {
 		runId,
@@ -308,10 +318,14 @@ export function verifyStageReadback(
 		stepEffects: observedStage.stepEffects,
 		healthRaw,
 		healthBeforeRetained,
-		healthAfterRetained,
+		healthAfterRetained: {
+			...retained.health,
+			scope: "retained_after",
+			removedRatio,
+		},
 		remainingDiagnostics,
 		aggregateViewIds: Object.keys(expectedState.aggregateViews),
-		availableFormats: ["csv", "xlsx", "json", "html"],
+		availableFormats: ["csv", "xlsx", "json", "html", "parquet"],
 		verifiedAtIso: new Date().toISOString(),
 	};
 

@@ -1,5 +1,6 @@
 node_modules/
 dist/
+/public/duckdb/
 coverage/
 playwright-report/
 test-results/

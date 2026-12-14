@@ -30,6 +30,7 @@ import {
 	type FormulaExprAst,
 	foldVi,
 	lookupJoinDerivedColId,
+	maskPiiValue,
 	type OutlierSummary,
 	type Plan,
 	type PlanStep,
@@ -38,8 +39,10 @@ import {
 	type PreviewRowSample,
 	type ProfileReport,
 	type SnapshotDescriptor,
+	type SourceLocator,
 	type StepEffectSummary,
 	scanTextForPromptInjection,
+	type UniversalFileFormat,
 } from "../domain/index.ts";
 import {
 	dimensionWarning,
@@ -54,6 +57,17 @@ import {
 	type PhysicalRow,
 	verifyColumnarReadback,
 } from "../verifier/columnar.ts";
+import {
+	type BarOrLineDatum,
+	type ChartFamily,
+	type DashboardChartSeries,
+	type DonutDatum,
+	GROUPED_CHART_LIMITS,
+	type GroupedStackedDatum,
+	type HistogramBinDatum,
+	type ScatterPointDatum,
+	type ViewFilterSpec,
+} from "../views/dashboard/series.ts";
 import {
 	quoteCsvField,
 	rejectedCsvColumns,
@@ -222,7 +236,9 @@ export class DuckDbColumnarSession {
 
 	async ensureRuntime(): Promise<DuckDbRuntime> {
 		if (!this.runtime) {
-			this.runtime = await createLocalDuckDbRuntime();
+			this.runtime = await createLocalDuckDbRuntime({
+				opfsPath: "opfs://kndataflow_session.duckdb",
+			});
 		}
 		return this.runtime;
 	}
@@ -616,6 +632,393 @@ export class DuckDbColumnarSession {
 					phase: "IMPORT",
 				}),
 			};
+		}
+	}
+
+	private async finalizeRawTableFromStage(
+		rt: DuckDbRuntime,
+		rawCols: string[],
+		sourceLabels: string[],
+		file: Pick<File, "name" | "size" | "lastModified">,
+		format: UniversalFileFormat,
+		settingsDigest: string,
+		workspace: { generation: number; epoch: number },
+	): Promise<
+		| {
+				kind: "ok";
+				descriptor: SnapshotDescriptor;
+				importDiagnostics: DiagnosticRecord[];
+		  }
+		| { kind: "error"; fault: Fault }
+	> {
+		if (rawCols.length === 0) {
+			return {
+				kind: "error",
+				fault: createFault({
+					code: "EMPTY_TABLE",
+					family: "IMP03",
+					reason: "header_only_or_no_columns",
+					phase: "IMPORT",
+				}),
+			};
+		}
+		if (rawCols.length > BUDGET_LIMITS.maxColumns) {
+			return {
+				kind: "error",
+				fault: createFault({
+					code: "RESOURCE_LIMIT",
+					family: "IMP04",
+					reason: "column_limit_exceeded",
+					phase: "IMPORT",
+					safeArgs: {
+						columns: rawCols.length,
+						limit: BUDGET_LIMITS.maxColumns,
+					},
+				}),
+			};
+		}
+		const countRes = await rt.conn.query(
+			"SELECT COUNT(*)::BIGINT AS cnt FROM raw_stage;",
+		);
+		const rowCount = Number(countRes.toArray()[0]?.toJSON().cnt ?? 0);
+		if (rowCount === 0) {
+			return {
+				kind: "error",
+				fault: createFault({
+					code: "EMPTY_TABLE",
+					family: "IMP03",
+					reason: "header_only_zero_data_rows",
+					phase: "IMPORT",
+				}),
+			};
+		}
+		if (
+			rowCount > BUDGET_LIMITS.maxRows ||
+			rowCount * rawCols.length > BUDGET_LIMITS.maxLogicalCells
+		) {
+			return {
+				kind: "error",
+				fault: createFault({
+					code: "RESOURCE_LIMIT",
+					family: "IMP04",
+					reason: "row_or_cell_limit_exceeded",
+					phase: "IMPORT",
+					safeArgs: {
+						rows: rowCount,
+						columns: rawCols.length,
+						cells: rowCount * rawCols.length,
+						limitRows: BUDGET_LIMITS.maxRows,
+						limitCells: BUDGET_LIMITS.maxLogicalCells,
+					},
+				}),
+			};
+		}
+
+		const selectCols = rawCols
+			.map((orig, idx) => `CAST(${quoteIdent(orig)} AS VARCHAR) AS c${idx + 1}`)
+			.join(", ");
+		await rt.conn.query(`
+			CREATE OR REPLACE TABLE raw_table AS
+			SELECT row_number() OVER ()::BIGINT AS _rid, ${selectCols}
+			FROM raw_stage;
+			DROP TABLE raw_stage;
+		`);
+
+		const sampleSql =
+			rowCount <= 1000
+				? "SELECT * FROM raw_table ORDER BY _rid;"
+				: `SELECT * FROM raw_table WHERE _rid <= 200 OR ((_rid - 1) % ${Math.max(1, Math.floor(rowCount / 800))}) = 0 ORDER BY _rid LIMIT 1000;`;
+		const sampleRes = await rt.conn.query(sampleSql);
+		const sampleObjects = sampleRes
+			.toArray()
+			.map((r) => r.toJSON() as Record<string, unknown>);
+
+		const fullTableLzSet = new Set<string>();
+		for (let bStart = 0; bStart < rawCols.length; bStart += 32) {
+			const bCols = rawCols.slice(bStart, bStart + 32);
+			const lzExprs = bCols.map((_, idx) => {
+				const cid = `c${bStart + idx + 1}`;
+				return `COUNT(*) FILTER (WHERE regexp_matches(COALESCE(trim(${quoteIdent(cid)}), ''), '^0[0-9]+$'))::BIGINT AS ${quoteIdent(cid)}`;
+			});
+			const lzRes = await rt.conn.query(
+				`SELECT ${lzExprs.join(", ")} FROM raw_table;`,
+			);
+			const lzRow = lzRes.toArray()[0]?.toJSON() ?? {};
+			for (const [cid, cnt] of Object.entries(lzRow)) {
+				if (Number(cnt ?? 0) > 0) fullTableLzSet.add(cid);
+			}
+		}
+
+		const importDiagnostics: DiagnosticRecord[] = [];
+		const labelCounts = new Map<string, number>();
+		const columns: ColumnDescriptor[] = sourceLabels.map(
+			(sourceLabel, ordinal) => {
+				const columnId = `c${ordinal + 1}`;
+				const trimmed = sourceLabel.trim();
+				const base = trimmed.length > 0 ? trimmed : `Column ${ordinal + 1}`;
+				const seen = labelCounts.get(base) ?? 0;
+				labelCounts.set(base, seen + 1);
+				const displayLabel = seen === 0 ? base : `${base} (${seen + 1})`;
+				if (trimmed.length === 0 || seen > 0) {
+					importDiagnostics.push({
+						id: `imp-sch01-${columnId}`,
+						family: "SCH01",
+						reason: trimmed.length === 0 ? "empty_header" : "duplicate_header",
+						ruleVersion: 1,
+						status: "VIOLATION",
+						severity: "warning",
+						scope: `column:${columnId}`,
+						columnId,
+						count: 1,
+						messageKey:
+							trimmed.length === 0
+								? "diag.sch01.empty"
+								: "diag.sch01.duplicate",
+						safeArgs: { columnId, displayLabel },
+						suggestedOp: "rename_column",
+					});
+				}
+				const sampleCells: CanonicalCell[] = sampleObjects.map((obj) => {
+					const v = obj[columnId];
+					if (v === null || v === undefined) return { tag: "null" };
+					const s = String(v);
+					if (s.trim().length === 0) return { tag: "blank", lexeme: s };
+					return { tag: "text", value: s, lexeme: s };
+				});
+				const inferred = inferColumnRoleAndType(sourceLabel, sampleCells);
+				const hasLeadingZeroEvidence =
+					inferred.hasLeadingZeroEvidence || fullTableLzSet.has(columnId);
+				return {
+					columnId,
+					ordinal,
+					sourceLabel,
+					displayLabel,
+					inferredType: hasLeadingZeroEvidence ? "text" : inferred.inferredType,
+					inferredRole: hasLeadingZeroEvidence ? "id" : inferred.inferredRole,
+					hasLeadingZeroEvidence,
+				};
+			},
+		);
+
+		const revision = canonicalDigestHex(
+			`${file.name}:${file.size}:${file.lastModified}:${settingsDigest}`,
+		);
+		this.sourceLines = null;
+		this.descriptor = {
+			workspaceKey: {
+				generation: workspace.generation,
+				epoch: workspace.epoch,
+				revision,
+			},
+			format,
+			parserSettingsDigest: settingsDigest,
+			fileByteLength: file.size,
+			columns,
+			rowCount,
+			inferredContext: inferTableContext(columns),
+		};
+		this.importDiagnostics = importDiagnostics;
+		return { kind: "ok", descriptor: this.descriptor, importDiagnostics };
+	}
+
+	async importParquetFile(
+		file: File,
+		workspace: { generation: number; epoch: number },
+	): Promise<
+		| {
+				kind: "ok";
+				descriptor: SnapshotDescriptor;
+				importDiagnostics: DiagnosticRecord[];
+		  }
+		| { kind: "error"; fault: Fault }
+	> {
+		if (file.size === 0) {
+			return {
+				kind: "error",
+				fault: createFault({
+					code: "EMPTY_TABLE",
+					family: "IMP03",
+					reason: "empty_file_zero_bytes",
+					phase: "IMPORT",
+				}),
+			};
+		}
+		if (file.size > BUDGET_LIMITS.maxCsvJsonBytes) {
+			return {
+				kind: "error",
+				fault: createFault({
+					code: "RESOURCE_LIMIT",
+					family: "IMP04",
+					reason: "parquet_file_exceeds_byte_budget",
+					phase: "IMPORT",
+					safeArgs: {
+						bytes: file.size,
+						limit: BUDGET_LIMITS.maxCsvJsonBytes,
+					},
+				}),
+			};
+		}
+		const magic = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+		if (
+			magic[0] !== 0x50 ||
+			magic[1] !== 0x41 ||
+			magic[2] !== 0x52 ||
+			magic[3] !== 0x31
+		) {
+			return {
+				kind: "error",
+				fault: createFault({
+					code: "INPUT_MALFORMED",
+					family: "IMP01",
+					reason: "invalid_parquet_magic_bytes",
+					phase: "IMPORT",
+				}),
+			};
+		}
+
+		await this.reset();
+		let rt: DuckDbRuntime;
+		try {
+			rt = await this.ensureRuntime();
+		} catch {
+			return {
+				kind: "error",
+				fault: createFault({
+					code: "BROWSER_UNSUPPORTED",
+					reason: "duckdb_wasm_bootstrap_failed",
+					phase: "IMPORT",
+				}),
+			};
+		}
+		const vfile = `input_${workspace.generation}_${workspace.epoch}.parquet`;
+		this.registeredFileName = vfile;
+		try {
+			await rt.db.registerFileHandle(
+				vfile,
+				file,
+				duckdb.DuckDBDataProtocol.BROWSER_FILEREADER,
+				true,
+			);
+			await rt.conn.query(
+				`CREATE OR REPLACE TABLE raw_stage AS SELECT * FROM read_parquet(${quoteLiteral(vfile)});`,
+			);
+			const schemaRes = await rt.conn.query("DESCRIBE raw_stage;");
+			const rawCols = schemaRes
+				.toArray()
+				.map((row) => String(row.toJSON().column_name ?? ""));
+			const settingsDigest = canonicalDigestHex(
+				canonicalJsonStringify({ format: "parquet_columnar" }),
+			);
+			return await this.finalizeRawTableFromStage(
+				rt,
+				rawCols,
+				rawCols,
+				file,
+				"parquet",
+				settingsDigest,
+				workspace,
+			);
+		} catch (err) {
+			return {
+				kind: "error",
+				fault: createFault({
+					code: "INPUT_MALFORMED",
+					family: "IMP06",
+					reason:
+						err instanceof Error
+							? err.message.slice(0, 120)
+							: "duckdb_parquet_parse_failed",
+					phase: "IMPORT",
+				}),
+			};
+		}
+	}
+
+	async importJsonOrNdjsonFile(
+		file: File,
+		format: "json" | "ndjson",
+		workspace: { generation: number; epoch: number },
+	): Promise<
+		| {
+				kind: "ok";
+				descriptor: SnapshotDescriptor;
+				importDiagnostics: DiagnosticRecord[];
+		  }
+		| { kind: "fallback_js" }
+		| { kind: "error"; fault: Fault }
+	> {
+		if (file.size === 0) {
+			return {
+				kind: "error",
+				fault: createFault({
+					code: "EMPTY_TABLE",
+					family: "IMP03",
+					reason: "empty_file_zero_bytes",
+					phase: "IMPORT",
+				}),
+			};
+		}
+		if (file.size > BUDGET_LIMITS.maxJsonBytes) {
+			return {
+				kind: "error",
+				fault: createFault({
+					code: "RESOURCE_LIMIT",
+					family: "IMP04",
+					reason: "json_file_exceeds_byte_budget",
+					phase: "IMPORT",
+					safeArgs: {
+						bytes: file.size,
+						limit: BUDGET_LIMITS.maxJsonBytes,
+					},
+				}),
+			};
+		}
+		await this.reset();
+		let rt: DuckDbRuntime;
+		try {
+			rt = await this.ensureRuntime();
+		} catch {
+			return { kind: "fallback_js" };
+		}
+		const vfile = `input_${workspace.generation}_${workspace.epoch}.${format}`;
+		this.registeredFileName = vfile;
+		try {
+			await rt.db.registerFileHandle(
+				vfile,
+				file,
+				duckdb.DuckDBDataProtocol.BROWSER_FILEREADER,
+				true,
+			);
+			const jsonFmt = format === "ndjson" ? "newline_delimited" : "array";
+			await rt.conn.query(
+				`CREATE OR REPLACE TABLE raw_stage AS SELECT * FROM read_json_auto(${quoteLiteral(vfile)}, format=${quoteLiteral(jsonFmt)});`,
+			);
+			const schemaRes = await rt.conn.query("DESCRIBE raw_stage;");
+			const rows = schemaRes.toArray().map((r) => r.toJSON());
+			if (
+				rows.some((r) =>
+					/STRUCT|MAP|LIST|\[\]/i.test(String(r.column_type ?? "")),
+				)
+			) {
+				await this.reset();
+				return { kind: "fallback_js" };
+			}
+			const rawCols = rows.map((r) => String(r.column_name ?? ""));
+			const settingsDigest = canonicalDigestHex(
+				canonicalJsonStringify({ format: `${format}_columnar` }),
+			);
+			return await this.finalizeRawTableFromStage(
+				rt,
+				rawCols,
+				rawCols,
+				file,
+				format,
+				settingsDigest,
+				workspace,
+			);
+		} catch {
+			await this.reset();
+			return { kind: "fallback_js" };
 		}
 	}
 
@@ -1374,14 +1777,22 @@ export class DuckDbColumnarSession {
 		};
 	}
 
-	private csvLocator(rid: number) {
+	private safeLocator(rid: number): SourceLocator {
 		const startLine = this.sourceLines?.starts[rid - 1];
-		if (!startLine || !this.sourceLines) throw new Error("unknown_source_row");
-		return {
-			kind: "csv" as const,
-			record: this.sourceLines.firstRecord + rid - 1,
-			startLine,
-		};
+		if (startLine && this.sourceLines) {
+			return {
+				kind: "csv" as const,
+				record: this.sourceLines.firstRecord + rid - 1,
+				startLine,
+			};
+		}
+		if (
+			this.descriptor?.format === "json" ||
+			this.descriptor?.format === "ndjson"
+		) {
+			return { kind: "json" as const, pointer: `/${rid - 1}` };
+		}
+		return { kind: "csv" as const, record: rid, startLine: rid + 1 };
 	}
 
 	async getPagedRawRows(
@@ -1437,7 +1848,7 @@ export class DuckDbColumnarSession {
 			}
 			return {
 				rid,
-				locator: this.csvLocator(rid),
+				locator: this.safeLocator(rid),
 				values,
 				tags,
 				diffs: {},
@@ -1484,7 +1895,7 @@ export class DuckDbColumnarSession {
 			}
 			return {
 				rid,
-				locator: this.csvLocator(rid),
+				locator: this.safeLocator(rid),
 				values,
 				tags,
 				diffs: {},
@@ -1557,7 +1968,7 @@ export class DuckDbColumnarSession {
 			}
 			return {
 				rid,
-				locator: this.csvLocator(rid),
+				locator: this.safeLocator(rid),
 				values,
 				tags,
 				diffs: {},
@@ -2661,6 +3072,40 @@ export class DuckDbColumnarSession {
 						});
 				}
 				writtenColumns = [step.targetColumnId];
+			} else if (step.op === "mask_pii") {
+				const cid = quoteIdent(step.columnId);
+				const missing = this.missingSql(step.columnId, policy);
+				let cursor = 0;
+				while (true) {
+					checkCancelled();
+					const batch = await rt.conn.query(
+						`SELECT _rid, CAST(${cid} AS VARCHAR) AS raw FROM working_table WHERE _rid > ${cursor} AND NOT ${missing} ORDER BY _rid LIMIT 32768`,
+					);
+					if (!batch.numRows) break;
+					const ids: number[] = [];
+					const values: string[] = [];
+					for (const row of batch) {
+						cursor = Number(row._rid);
+						const raw = row.raw == null ? "" : String(row.raw);
+						const masked = maskPiiValue(
+							raw,
+							step.strategy,
+							step.preserveLast,
+							step.salt,
+						);
+						if (masked !== raw) {
+							ids.push(cursor);
+							values.push(quoteLiteral(masked));
+						}
+					}
+					if (ids.length) {
+						await rt.conn.query(
+							`UPDATE working_table SET ${cid}=patch.value FROM (SELECT unnest([${ids.join(",")}]) AS rid, unnest([${values.join(",")}]) AS value) patch WHERE working_table._rid=patch.rid;`,
+						);
+						modifiedCellCount += ids.length;
+					}
+				}
+				writtenColumns = [step.columnId];
 			} else if (step.op === "lookup_join") {
 				const refTbl = this.referenceTable;
 				const derivedIds: Array<{ sourceKey: string; targetColId: string }> =
@@ -3130,7 +3575,7 @@ export class DuckDbColumnarSession {
 			}
 			return {
 				rid,
-				locator: this.csvLocator(rid),
+				locator: this.safeLocator(rid),
 				values,
 				tags,
 				diffs,
@@ -3317,7 +3762,7 @@ export class DuckDbColumnarSession {
 					}
 					return {
 						rid,
-						locator: this.csvLocator(rid),
+						locator: this.safeLocator(rid),
 						values,
 						tags,
 						diffs,
@@ -3547,6 +3992,565 @@ export class DuckDbColumnarSession {
 		return { bytes, writtenDataRows };
 	}
 
+	async exportVerifiedTableParquetBytes(
+		exportColumns?: readonly ColumnDescriptor[],
+		table: "verified_table" | "working_table" = "verified_table",
+		checkCancelled: () => void = () => {},
+	): Promise<{
+		bytes: Uint8Array;
+		writtenDataRows: number;
+	}> {
+		const rt = await this.ensureRuntime();
+		const desc = this.descriptor;
+		if (!desc) throw new Error("NO_COLUMNAR_TABLE");
+		const cols =
+			exportColumns && exportColumns.length > 0 ? exportColumns : desc.columns;
+		const countRes = await rt.conn.query(
+			`SELECT COUNT(*)::BIGINT AS c FROM ${table};`,
+		);
+		const writtenDataRows = Number(countRes.toArray()[0]?.toJSON().c ?? 0);
+		checkCancelled();
+		const outFile = `export_${Date.now()}.parquet`;
+		const selectExprs = cols
+			.map((c) => {
+				const cid = quoteIdent(c.columnId);
+				const alias = quoteIdent(c.displayLabel);
+				if (c.inferredType === "integer") {
+					return `COALESCE(TRY_CAST(${cid} AS BIGINT)::VARCHAR, ${cid}) AS ${alias}`;
+				}
+				return `${cid} AS ${alias}`;
+			})
+			.join(", ");
+		try {
+			await rt.conn.query(
+				`COPY (SELECT ${selectExprs} FROM ${table} ORDER BY _rid) TO ${quoteLiteral(outFile)} (FORMAT PARQUET);`,
+			);
+			checkCancelled();
+			const rawBytes = await rt.db.copyFileToBuffer(outFile);
+			return { bytes: new Uint8Array(rawBytes), writtenDataRows };
+		} finally {
+			await rt.db.dropFile(outFile).catch(() => undefined);
+		}
+	}
+
+	async exportCanonicalRowsParquetBytes(
+		columns: readonly ColumnDescriptor[],
+		rows: readonly CanonicalRow[],
+		checkCancelled: () => void = () => {},
+	): Promise<{
+		bytes: Uint8Array;
+		writtenDataRows: number;
+	}> {
+		const rt = await this.ensureRuntime();
+		const tempTbl = "mem_export_stage";
+		const outFile = `mem_export_${Date.now()}.parquet`;
+		const colDefs = [
+			"_rid BIGINT",
+			...columns.map((c) => `${quoteIdent(c.columnId)} VARCHAR`),
+		].join(", ");
+		await rt.conn.query(
+			`CREATE OR REPLACE TEMP TABLE ${tempTbl} (${colDefs});`,
+		);
+		try {
+			for (let i = 0; i < rows.length; i += 2000) {
+				checkCancelled();
+				const batch = rows.slice(i, i + 2000);
+				const valuesSql = batch
+					.map((r) => {
+						const cellsSql = columns
+							.map((c) => {
+								const cell = r.cells[c.columnId];
+								if (!cell || cell.tag === "missing" || cell.tag === "null") {
+									return "NULL";
+								}
+								return quoteLiteral(
+									cell.tag === "blank"
+										? cell.lexeme
+										: canonicalCellDisplay(cell),
+								);
+							})
+							.join(", ");
+						return `(${r.rid}, ${cellsSql})`;
+					})
+					.join(", ");
+				await rt.conn.query(`INSERT INTO ${tempTbl} VALUES ${valuesSql};`);
+			}
+			const selectExprs = columns
+				.map(
+					(c) => `${quoteIdent(c.columnId)} AS ${quoteIdent(c.displayLabel)}`,
+				)
+				.join(", ");
+			await rt.conn.query(
+				`COPY (SELECT ${selectExprs} FROM ${tempTbl} ORDER BY _rid) TO ${quoteLiteral(outFile)} (FORMAT PARQUET);`,
+			);
+			const rawBytes = await rt.db.copyFileToBuffer(outFile);
+			return { bytes: new Uint8Array(rawBytes), writtenDataRows: rows.length };
+		} finally {
+			await rt.conn
+				.query(`DROP TABLE IF EXISTS ${tempTbl};`)
+				.catch(() => undefined);
+			await rt.db.dropFile(outFile).catch(() => undefined);
+		}
+	}
+
+	async buildColumnarChartSeries(
+		manifestColumns: readonly ColumnDescriptor[],
+		verifiedRowCount: number,
+		spec: {
+			family: ChartFamily;
+			xColumnId: string;
+			yColumnId?: string;
+			seriesColumnId?: string;
+			aggregation?: "sum" | "mean" | "count";
+			topN?: number;
+			maxHistogramBins?: number;
+			maxScatterPoints?: number;
+			unit?: string;
+			viewFilter?: ViewFilterSpec;
+		},
+		checkCancelled: () => void = () => {},
+	): Promise<DashboardChartSeries> {
+		const rt = await this.ensureRuntime();
+		const agg = spec.aggregation ?? "sum";
+		const colSet = new Set(manifestColumns.map((c) => c.columnId));
+		const xValid = colSet.has(spec.xColumnId);
+		const filterSql =
+			spec.viewFilter?.columnId &&
+			spec.viewFilter.equalsValue !== "" &&
+			colSet.has(spec.viewFilter.columnId)
+				? `COALESCE(CAST(${quoteIdent(spec.viewFilter.columnId)} AS VARCHAR), '') = ${quoteLiteral(spec.viewFilter.equalsValue)}`
+				: "TRUE";
+
+		const countRes = await rt.conn.query(
+			`SELECT COUNT(*)::BIGINT AS c FROM verified_table WHERE ${filterSql};`,
+		);
+		const totalRowsInView = Number(countRes.toArray()[0]?.toJSON().c ?? 0);
+		checkCancelled();
+
+		if (!xValid || totalRowsInView === 0) {
+			return {
+				family: spec.family,
+				totalRowsInView:
+					filterSql === "TRUE" ? verifiedRowCount : totalRowsInView,
+				validObservations: 0,
+				excludedObservations: totalRowsInView,
+				unit: spec.unit,
+				genreAttribution: "none",
+				...(spec.family === "line_area" || spec.family === "bar"
+					? { barOrLine: [] }
+					: spec.family === "donut"
+						? { donut: [] }
+						: spec.family === "grouped_stacked"
+							? { groupedStacked: { seriesKeys: [], points: [] } }
+							: spec.family === "histogram"
+								? { histogram: [] }
+								: {
+										scatter: { points: [], renderedCount: 0, sampled: false },
+									}),
+			};
+		}
+
+		const xId = quoteIdent(spec.xColumnId);
+		const xPresent = `${xId} IS NOT NULL AND TRIM(CAST(${xId} AS VARCHAR)) <> ''`;
+		const yId =
+			spec.yColumnId && colSet.has(spec.yColumnId)
+				? quoteIdent(spec.yColumnId)
+				: null;
+		const yNum = yId ? `TRY_CAST(${yId} AS DOUBLE)` : null;
+		const yValid = yNum ? `${yNum} IS NOT NULL AND isfinite(${yNum})` : "FALSE";
+
+		if (spec.family === "line_area" || spec.family === "bar") {
+			if (agg !== "count" && !yNum) {
+				return {
+					family: spec.family,
+					totalRowsInView,
+					validObservations: 0,
+					excludedObservations: totalRowsInView,
+					unit: spec.unit,
+					genreAttribution: "none",
+					barOrLine: [],
+				};
+			}
+			const rowCond = agg === "count" ? xPresent : `${xPresent} AND ${yValid}`;
+			const sumExpr =
+				agg === "count" ? "COUNT(*)::DOUBLE" : `SUM(${yNum})::DOUBLE`;
+			const res = await rt.conn.query(`
+				SELECT CAST(${xId} AS VARCHAR) AS k, ${sumExpr} AS s, COUNT(*)::BIGINT AS cnt
+				FROM verified_table
+				WHERE ${filterSql} AND ${rowCond}
+				GROUP BY k
+			`);
+			checkCancelled();
+			let validObservations = 0;
+			const entries = res.toArray().map((r) => {
+				const obj = r.toJSON() as {
+					k: string;
+					s: number;
+					cnt: number | bigint;
+				};
+				const cnt = Number(obj.cnt);
+				const sum = Number(obj.s);
+				validObservations += cnt;
+				return {
+					key: String(obj.k),
+					sum,
+					count: cnt,
+					value: agg === "mean" ? sum / cnt : sum,
+				};
+			});
+
+			if (spec.family === "line_area") {
+				entries.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+				return {
+					family: "line_area",
+					totalRowsInView,
+					validObservations,
+					excludedObservations: totalRowsInView - validObservations,
+					unit: spec.unit,
+					genreAttribution: "none",
+					barOrLine: entries.map(({ key, value, count }) => ({
+						key,
+						value,
+						count,
+					})),
+				};
+			}
+
+			entries.sort((a, b) =>
+				b.value !== a.value
+					? b.value - a.value
+					: a.key < b.key
+						? -1
+						: a.key > b.key
+							? 1
+							: 0,
+			);
+			const topN = spec.topN ?? 12;
+			const result: BarOrLineDatum[] = entries
+				.slice(0, topN)
+				.map(({ key, value, count }) => ({ key, value, count }));
+			if (entries.length > topN) {
+				const rest = entries.slice(topN);
+				const restSum = rest.reduce((acc, r) => acc + r.sum, 0);
+				const restCount = rest.reduce((acc, r) => acc + r.count, 0);
+				result.push({
+					key: `Other (${rest.length})`,
+					value: agg === "mean" ? restSum / restCount : restSum,
+					count: restCount,
+					isOther: true,
+				});
+			}
+			return {
+				family: "bar",
+				totalRowsInView,
+				validObservations,
+				excludedObservations: totalRowsInView - validObservations,
+				unit: spec.unit,
+				genreAttribution: "none",
+				barOrLine: result,
+			};
+		}
+
+		if (spec.family === "donut") {
+			const isCountMode = agg === "count" || !yNum;
+			const rowCond = isCountMode
+				? xPresent
+				: `${xPresent} AND ${yValid} AND ${yNum} >= 0`;
+			const sumExpr = isCountMode ? "COUNT(*)::DOUBLE" : `SUM(${yNum})::DOUBLE`;
+			const res = await rt.conn.query(`
+				SELECT CAST(${xId} AS VARCHAR) AS k, ${sumExpr} AS s, COUNT(*)::BIGINT AS cnt
+				FROM verified_table
+				WHERE ${filterSql} AND ${rowCond}
+				GROUP BY k
+			`);
+			checkCancelled();
+			let validObservations = 0;
+			const entries = res
+				.toArray()
+				.map((r) => {
+					const obj = r.toJSON() as {
+						k: string;
+						s: number;
+						cnt: number | bigint;
+					};
+					const count = Number(obj.cnt);
+					validObservations += count;
+					return { key: String(obj.k), value: Number(obj.s), count };
+				})
+				.sort((a, b) =>
+					b.value !== a.value ? b.value - a.value : a.key < b.key ? -1 : 1,
+				);
+			const totalSum = entries.reduce((acc, e) => acc + e.value, 0);
+			if (totalSum <= 0) {
+				return {
+					family: "donut",
+					totalRowsInView,
+					validObservations,
+					excludedObservations: totalRowsInView - validObservations,
+					unit: spec.unit,
+					genreAttribution: "none",
+					donut: [],
+				};
+			}
+			const maxSlices = 8;
+			const slices: DonutDatum[] = [];
+			const head =
+				entries.length <= maxSlices ? entries : entries.slice(0, maxSlices - 1);
+			for (const e of head) {
+				slices.push({
+					key: e.key,
+					value: e.value,
+					count: e.count,
+					percentage: (e.value / totalSum) * 100,
+				});
+			}
+			if (entries.length > maxSlices) {
+				const rest = entries.slice(maxSlices - 1);
+				const restVal = rest.reduce((acc, e) => acc + e.value, 0);
+				const restCount = rest.reduce((acc, e) => acc + e.count, 0);
+				slices.push({
+					key: `Other (${rest.length})`,
+					value: restVal,
+					count: restCount,
+					percentage: (restVal / totalSum) * 100,
+					isOther: true,
+				});
+			}
+			return {
+				family: "donut",
+				totalRowsInView,
+				validObservations,
+				excludedObservations: totalRowsInView - validObservations,
+				unit: spec.unit,
+				genreAttribution: "none",
+				donut: slices,
+			};
+		}
+
+		if (spec.family === "grouped_stacked") {
+			const sCol =
+				spec.seriesColumnId && colSet.has(spec.seriesColumnId)
+					? quoteIdent(spec.seriesColumnId)
+					: null;
+			if (!sCol) {
+				return {
+					family: "grouped_stacked",
+					totalRowsInView,
+					validObservations: 0,
+					excludedObservations: totalRowsInView,
+					unit: spec.unit,
+					genreAttribution: "none",
+					groupedStacked: { seriesKeys: [], points: [] },
+				};
+			}
+			const isCountMode = agg === "count" || !yNum;
+			const sPresent = `${sCol} IS NOT NULL AND TRIM(CAST(${sCol} AS VARCHAR)) <> ''`;
+			const rowCond = isCountMode
+				? `${xPresent} AND ${sPresent}`
+				: `${xPresent} AND ${sPresent} AND ${yValid}`;
+			const valExpr = isCountMode ? "COUNT(*)::DOUBLE" : `SUM(${yNum})::DOUBLE`;
+			const res = await rt.conn.query(`
+				SELECT CAST(${xId} AS VARCHAR) AS xk, CAST(${sCol} AS VARCHAR) AS sk, ${valExpr} AS v, COUNT(*)::BIGINT AS cnt
+				FROM verified_table
+				WHERE ${filterSql} AND ${rowCond}
+				GROUP BY xk, sk
+			`);
+			checkCancelled();
+			let validObservations = 0;
+			const catSet = new Set<string>();
+			const seriesKeySet = new Set<string>();
+			const matrix = new Map<string, Map<string, number>>();
+			for (const r of res.toArray()) {
+				const obj = r.toJSON() as {
+					xk: string;
+					sk: string;
+					v: number;
+					cnt: number | bigint;
+				};
+				validObservations += Number(obj.cnt);
+				catSet.add(String(obj.xk));
+				seriesKeySet.add(String(obj.sk));
+				const bucket = matrix.get(String(obj.xk)) ?? new Map<string, number>();
+				bucket.set(String(obj.sk), Number(obj.v));
+				matrix.set(String(obj.xk), bucket);
+			}
+			if (
+				catSet.size > GROUPED_CHART_LIMITS.categories ||
+				seriesKeySet.size > GROUPED_CHART_LIMITS.series
+			) {
+				return {
+					family: "grouped_stacked",
+					totalRowsInView,
+					validObservations,
+					excludedObservations: totalRowsInView - validObservations,
+					unit: spec.unit,
+					genreAttribution: "none",
+					groupedLimitExceeded: true,
+				};
+			}
+			const seriesKeys = [...seriesKeySet].sort();
+			const points: GroupedStackedDatum[] = [...matrix.entries()]
+				.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+				.map(([key, bucket]) => ({
+					key,
+					series: Object.fromEntries(
+						seriesKeys.map((sk) => [sk, bucket.get(sk) ?? 0]),
+					),
+				}));
+			return {
+				family: "grouped_stacked",
+				totalRowsInView,
+				validObservations,
+				excludedObservations: totalRowsInView - validObservations,
+				unit: spec.unit,
+				genreAttribution: "none",
+				groupedStacked: { seriesKeys, points },
+			};
+		}
+
+		if (spec.family === "histogram") {
+			const xNum = `TRY_CAST(${xId} AS DOUBLE)`;
+			const xFin = `${xNum} IS NOT NULL AND isfinite(${xNum})`;
+			const statsRes = await rt.conn.query(`
+				SELECT
+					COUNT(*)::BIGINT AS n,
+					MIN(${xNum}) AS min_v,
+					MAX(${xNum}) AS max_v,
+					QUANTILE_CONT(${xNum}, 0.25) AS q1,
+					QUANTILE_CONT(${xNum}, 0.75) AS q3
+				FROM verified_table
+				WHERE ${filterSql} AND ${xFin}
+			`);
+			checkCancelled();
+			const st = statsRes.toArray()[0]?.toJSON() as
+				| {
+						n: number | bigint;
+						min_v: number | null;
+						max_v: number | null;
+						q1: number | null;
+						q3: number | null;
+				  }
+				| undefined;
+			const n = Number(st?.n ?? 0);
+			if (n === 0 || st?.min_v == null || st?.max_v == null) {
+				return {
+					family: "histogram",
+					totalRowsInView,
+					validObservations: 0,
+					excludedObservations: totalRowsInView,
+					unit: spec.unit,
+					histogram: [],
+				};
+			}
+			const min = Number(st.min_v);
+			const max = Number(st.max_v);
+			if (min === max) {
+				return {
+					family: "histogram",
+					totalRowsInView,
+					validObservations: n,
+					excludedObservations: totalRowsInView - n,
+					unit: spec.unit,
+					methodNote: "single_bin_constant",
+					histogram: [{ label: `${min}`, start: min, end: max, count: n }],
+				};
+			}
+			const iqr = Number(st.q3 ?? 0) - Number(st.q1 ?? 0);
+			const maxBins = spec.maxHistogramBins ?? 24;
+			let binCount: number;
+			let methodNote: string;
+			if (iqr > 0) {
+				const fdWidth = (2 * iqr) / Math.cbrt(n);
+				binCount = Math.max(
+					2,
+					Math.min(maxBins, Math.ceil((max - min) / fdWidth)),
+				);
+				methodNote = "freedman_diaconis";
+			} else {
+				binCount = Math.max(2, Math.min(maxBins, Math.ceil(Math.sqrt(n))));
+				methodNote = "sqrt_fallback_iqr_zero";
+			}
+			const width = (max - min) / binCount;
+			const binRes = await rt.conn.query(`
+				SELECT
+					LEAST(${binCount - 1}, GREATEST(0, FLOOR((${xNum} - ${min}) / ${width})::INTEGER)) AS b,
+					COUNT(*)::BIGINT AS cnt
+				FROM verified_table
+				WHERE ${filterSql} AND ${xFin}
+				GROUP BY b
+			`);
+			checkCancelled();
+			const countsByBin = new Map<number, number>();
+			for (const r of binRes.toArray()) {
+				const obj = r.toJSON() as { b: number; cnt: number | bigint };
+				countsByBin.set(Number(obj.b), Number(obj.cnt));
+			}
+			const bins: HistogramBinDatum[] = Array.from(
+				{ length: binCount },
+				(_, idx) => {
+					const start = min + idx * width;
+					const end = idx === binCount - 1 ? max : min + (idx + 1) * width;
+					return {
+						label: `${start.toFixed(1)}–${end.toFixed(1)}`,
+						start,
+						end,
+						count: countsByBin.get(idx) ?? 0,
+					};
+				},
+			);
+			return {
+				family: "histogram",
+				totalRowsInView,
+				validObservations: n,
+				excludedObservations: totalRowsInView - n,
+				unit: spec.unit,
+				methodNote,
+				histogram: bins,
+			};
+		}
+
+		// Scatter plot pushed to DuckDB SQL (deterministic hash order when exceeding cap)
+		if (!yNum) {
+			return {
+				family: "scatter",
+				totalRowsInView,
+				validObservations: 0,
+				excludedObservations: totalRowsInView,
+				unit: spec.unit,
+				scatter: { points: [], renderedCount: 0, sampled: false },
+			};
+		}
+		const xNum = `TRY_CAST(${xId} AS DOUBLE)`;
+		const xFin = `${xNum} IS NOT NULL AND isfinite(${xNum})`;
+		const validCond = `${filterSql} AND ${xFin} AND ${yValid}`;
+		const validRes = await rt.conn.query(
+			`SELECT COUNT(*)::BIGINT AS n FROM verified_table WHERE ${validCond};`,
+		);
+		const validObservations = Number(validRes.toArray()[0]?.toJSON().n ?? 0);
+		const maxPoints = spec.maxScatterPoints ?? 2_000;
+		const sampled = validObservations > maxPoints;
+		const ptsRes = await rt.conn.query(`
+			SELECT _rid, ${xNum} AS x, ${yNum} AS y
+			FROM verified_table
+			WHERE ${validCond}
+			ORDER BY ${sampled ? "hash(_rid), _rid" : "_rid"}
+			LIMIT ${maxPoints}
+		`);
+		checkCancelled();
+		const points: ScatterPointDatum[] = ptsRes.toArray().map((r) => {
+			const obj = r.toJSON() as { _rid: number | bigint; x: number; y: number };
+			return { rid: Number(obj._rid), x: Number(obj.x), y: Number(obj.y) };
+		});
+		return {
+			family: "scatter",
+			totalRowsInView,
+			validObservations,
+			excludedObservations: totalRowsInView - validObservations,
+			unit: spec.unit,
+			scatter: { points, renderedCount: points.length, sampled },
+		};
+	}
+
 	async readRawSampleCanonicalRows(limit: number): Promise<CanonicalRow[]> {
 		return this.readCanonicalRows(
 			"raw_table",
@@ -3620,7 +4624,7 @@ export class DuckDbColumnarSession {
 			}
 			return {
 				rid,
-				locator: this.csvLocator(rid),
+				locator: this.safeLocator(rid),
 				cells,
 			};
 		});

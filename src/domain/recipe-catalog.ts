@@ -7,6 +7,8 @@ export type RecipeDomainCategory =
 	| "finance"
 	| "marketing"
 	| "inventory"
+	| "ecommerce"
+	| "compliance"
 	| "generic";
 
 export interface CuratedRecipeTemplate {
@@ -589,6 +591,220 @@ export const CURATED_RECIPE_CATALOG: readonly CuratedRecipeTemplate[] = [
 					collapseSpaces: true,
 					casing: "none",
 					locale: policy.locale,
+				});
+			}
+			return steps;
+		},
+	},
+	{
+		id: "tpl_vn_ecommerce_reconcile",
+		category: "ecommerce",
+		nameVi: "Đối Soát Đơn Hàng TMĐT & Tiền Tệ VND",
+		nameEn: "VN/SEA E-Commerce Order & Currency Reconciliation",
+		descVi:
+			"Gỡ khoảng trắng mã đơn (giữ số 0 đầu), khử trùng mã đơn giữ bản ghi đầy đủ nhất, chuẩn hóa ngày DMY→ISO và quy đổi tiền tệ VND.",
+		descEn:
+			"Trim order IDs (preserving leading zeros), deduplicate keeping most complete row, normalize DMY dates to ISO, and parse VND currency.",
+		tags: [
+			"ecommerce",
+			"shopee",
+			"tiktok",
+			"reconcile",
+			"vnd",
+			"doi soat",
+			"tmđt",
+		],
+		stepSummaryVi: [
+			"Làm sạch khoảng trắng & NFC mã đơn hàng",
+			"Khử trùng theo mã đơn (giữ dòng đầy đủ nhất)",
+			"Chuẩn hóa ngày giao dịch về YYYY-MM-DD",
+			"Chuẩn hóa cột tiền tệ VND (half_up)",
+		],
+		stepSummaryEn: [
+			"Trim & NFC normalize order ID column",
+			"Deduplicate by order ID keeping most complete row",
+			"Normalize transaction date to ISO YYYY-MM-DD",
+			"Parse VND currency column",
+		],
+		buildSteps(columns, policy, seqStart) {
+			const steps: PlanStep[] = [];
+			let seq = seqStart;
+			const idCol =
+				findCol(
+					columns,
+					(c) =>
+						c.inferredRole === "id" ||
+						/order|ma_don|tracking|sku/i.test(c.displayLabel),
+				) ?? columns[0];
+			const dateCol = findCol(
+				columns,
+				(c) => c.inferredRole === "date" || c.inferredType === "date",
+			);
+			const curCol = findCol(
+				columns,
+				(c) =>
+					c.inferredRole === "currency" ||
+					/amount|price|revenue|total|doanh_thu|tien/i.test(c.displayLabel),
+			);
+			if (idCol) {
+				steps.push({
+					id: `tpl_ecom_trim_${seq++}`,
+					enabled: true,
+					op: "trim_and_case",
+					columnId: idCol.columnId,
+					nfc: true,
+					trim: true,
+					collapseSpaces: false,
+					casing: "none",
+					locale: policy.locale,
+				});
+				steps.push({
+					id: `tpl_ecom_dedup_${seq++}`,
+					enabled: true,
+					op: "deduplicate",
+					mode: "key",
+					columnIds: [idCol.columnId],
+					keep: "most_complete",
+					incompleteKey: "keep",
+				});
+			}
+			if (dateCol) {
+				steps.push({
+					id: `tpl_ecom_date_${seq++}`,
+					enabled: true,
+					op: "normalize_date",
+					columnId: dateCol.columnId,
+					inputFormat: "DMY",
+					onInvalid: "keep_and_flag",
+				});
+			}
+			if (curCol) {
+				steps.push({
+					id: `tpl_ecom_cur_${seq++}`,
+					enabled: true,
+					op: "parse_currency",
+					columnId: curCol.columnId,
+					locale: "vi-VN",
+					currency: "VND",
+					scale: 0,
+					rounding: "half_up",
+					onInvalid: "keep_and_flag",
+				});
+			}
+			return steps;
+		},
+	},
+	{
+		id: "tpl_hipaa_gdpr_pii_compliance",
+		category: "compliance",
+		nameVi: "Ẩn Danh & Tuân Thủ PII (HIPAA / GDPR Zero-Egress)",
+		nameEn: "HIPAA / GDPR Zero-Egress PII Masking",
+		descVi:
+			"Chuẩn hóa văn bản, xóa bản ghi trùng và ẩn danh tự động cột Email/SĐT/CCCD/Tên bằng mask_pii & SHA-256 cục bộ.",
+		descEn:
+			"Normalize text, deduplicate rows, and deterministically mask Email/Phone/ID/Name PII columns locally.",
+		tags: ["pii", "hipaa", "gdpr", "privacy", "mask", "an danh", "compliance"],
+		stepSummaryVi: [
+			"Xóa dòng trùng lặp hoàn toàn",
+			"Ẩn danh một phần cột SĐT / Email / Định danh",
+			"Băm SHA-256 hoặc che tên khách hàng",
+		],
+		stepSummaryEn: [
+			"Remove exact duplicate rows",
+			"Partial-mask phone / email / ID columns",
+			"Deterministic mask / SHA-256 on PII fields",
+		],
+		buildSteps(columns, _policy, seqStart) {
+			const steps: PlanStep[] = [];
+			let seq = seqStart;
+			steps.push({
+				id: `tpl_pii_dedup_${seq++}`,
+				enabled: true,
+				op: "deduplicate",
+				mode: "whole_row",
+				keep: "first_source",
+				incompleteKey: "keep",
+			});
+			const piiCols = columns.filter((c) =>
+				/(email|mail|phone|sdt|tel|cccd|cmnd|ssn|passport|customer|name|ho_ten|address|dia_chi)/i.test(
+					c.displayLabel,
+				),
+			);
+			const targets =
+				piiCols.length > 0 ? piiCols.slice(0, 4) : columns.slice(0, 1);
+			for (const col of targets) {
+				const useHash = /(cccd|cmnd|ssn|passport)/i.test(col.displayLabel);
+				steps.push({
+					id: `tpl_pii_mask_${seq++}`,
+					enabled: true,
+					op: "mask_pii",
+					columnId: col.columnId,
+					strategy: useHash ? "hash_sha256" : "partial_mask",
+					preserveLast: 4,
+					salt: "kndataflow-pii-v1",
+				});
+			}
+			return steps;
+		},
+	},
+	{
+		id: "tpl_finance_crm_audit",
+		category: "finance",
+		nameVi: "Kiểm Toán Tài Chính & Chuẩn Hóa Danh Mục CRM",
+		nameEn: "Financial & CRM Category Audit Pack",
+		descVi:
+			"Gom biến thể danh mục bị lệch chính tả (key_collision), khử trùng mờ giữ bản ghi đầy đủ nhất và làm tròn số liệu.",
+		descEn:
+			"Cluster misspelled category labels, fuzzy-deduplicate keeping most complete records, and clean metrics.",
+		tags: ["finance", "crm", "audit", "fuzzy", "standardize", "kiem toan"],
+		stepSummaryVi: [
+			"Gom cụm biến thể cột danh mục",
+			"Khử trùng mờ giữ dòng đầy đủ thông tin nhất",
+			"Điền trung vị cho cột số còn thiếu",
+		],
+		stepSummaryEn: [
+			"Cluster & standardize category spelling variants",
+			"Fuzzy deduplicate keeping most complete rows",
+			"Impute missing numeric metrics with median",
+		],
+		buildSteps(columns, _policy, seqStart) {
+			const steps: PlanStep[] = [];
+			let seq = seqStart;
+			const catCol = findCol(columns, (c) => c.inferredRole === "category");
+			const idCol = findCol(columns, (c) => c.inferredRole === "id");
+			const numCol = findCol(
+				columns,
+				(c) => c.inferredType === "integer" || c.inferredType === "decimal",
+			);
+			if (catCol) {
+				steps.push({
+					id: `tpl_fin_cat_${seq++}`,
+					enabled: true,
+					op: "standardize_categories",
+					columnId: catCol.columnId,
+					mode: "key_collision",
+					canonicalChoice: "most_frequent",
+				});
+			}
+			if (idCol) {
+				steps.push({
+					id: `tpl_fin_dedup_${seq++}`,
+					enabled: true,
+					op: "deduplicate",
+					mode: "key",
+					columnIds: [idCol.columnId],
+					fuzzy: true,
+					keep: "most_complete",
+					incompleteKey: "keep",
+				});
+			}
+			if (numCol) {
+				steps.push({
+					id: `tpl_fin_fill_${seq++}`,
+					enabled: true,
+					op: "fill_missing",
+					columnId: numCol.columnId,
+					source: { kind: "statistic", stat: "median", scale: 2 },
 				});
 			}
 			return steps;

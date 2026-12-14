@@ -8,6 +8,7 @@ export interface DuckDbRuntime {
 	db: duckdb.AsyncDuckDB;
 	conn: duckdb.AsyncDuckDBConnection;
 	variant: "eh" | "mvp";
+	storageMode: "opfs" | "memory";
 	close(): Promise<void>;
 }
 
@@ -86,7 +87,9 @@ export async function warmDuckDbCache(): Promise<void> {
  * Bootstraps single-thread DuckDB-WASM in-memory using same-origin bundled assets only.
  * Never loads external CDN bundles or remote extensions (DF-R01).
  */
-export async function createLocalDuckDbRuntime(): Promise<DuckDbRuntime> {
+export async function createLocalDuckDbRuntime(options?: {
+	opfsPath?: string;
+}): Promise<DuckDbRuntime> {
 	if (typeof Worker === "undefined" || typeof WebAssembly === "undefined") {
 		throw new Error(
 			"BROWSER_UNSUPPORTED: Web Worker or WebAssembly unavailable",
@@ -127,19 +130,56 @@ export async function createLocalDuckDbRuntime(): Promise<DuckDbRuntime> {
 	} finally {
 		if (moduleUrl.startsWith("blob:")) URL.revokeObjectURL(moduleUrl);
 	}
-	await db.open({
-		path: ":memory:",
-		query: {
-			castBigIntToDouble: false,
-		},
-	});
+
+	let storageMode: "opfs" | "memory" = "memory";
+	const canTryOpfs =
+		Boolean(options?.opfsPath) &&
+		typeof navigator !== "undefined" &&
+		Boolean(navigator.storage?.getDirectory);
+	if (canTryOpfs && options?.opfsPath) {
+		try {
+			await db.open({
+				path: options.opfsPath,
+				accessMode: duckdb.DuckDBAccessMode.READ_WRITE,
+				query: {
+					castBigIntToDouble: false,
+				},
+			});
+			storageMode = "opfs";
+		} catch {
+			// Private browsing, Safari OPFS restrictions, or lock conflicts safely fall back to in-memory.
+			storageMode = "memory";
+		}
+	}
+	if (storageMode === "memory") {
+		await db.open({
+			path: ":memory:",
+			query: {
+				castBigIntToDouble: false,
+			},
+		});
+	}
 
 	const conn = await db.connect();
+	// Keep DuckDB's signature checks and forbid fallback to the public registry.
+	try {
+		const repository = new URL("/duckdb", self.location.origin).href.replaceAll(
+			"'",
+			"''",
+		);
+		await conn.query(
+			`SET custom_extension_repository='${repository}'; SET autoinstall_extension_repository='${repository}';`,
+		);
+	} catch (error) {
+		await db.terminate();
+		throw error;
+	}
 
 	return {
 		db,
 		conn,
 		variant,
+		storageMode,
 		async close() {
 			await conn.close();
 			await db.terminate();

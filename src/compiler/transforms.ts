@@ -18,6 +18,7 @@ import {
 	interpolateQuantile,
 	isNullishCell,
 	lookupJoinDerivedColId,
+	maskPiiValue,
 	type PlanStep,
 	type PolicySnapshot,
 	type StepEffectSummary,
@@ -1697,6 +1698,51 @@ function executePlanStepInner(
 				flaggedCellCount: orphanRids.length,
 				unknownCount: orphanRids.length,
 				writtenColumns: writtenCols,
+				warnings,
+			},
+		};
+	}
+
+	if (step.op === "mask_pii") {
+		const nextRows: CanonicalRow[] = [];
+		for (const row of state.rows) {
+			const cell = row.cells[step.columnId];
+			if (!cell || isCellMissingByPolicy(cell, step.columnId, policy)) {
+				nextRows.push(row);
+				continue;
+			}
+			const raw = canonicalCellDisplay(cell);
+			const masked = maskPiiValue(
+				raw,
+				step.strategy,
+				step.preserveLast,
+				step.salt,
+			);
+			if (masked !== raw || cell.tag !== "text") {
+				modifiedCellCount += 1;
+				nextRows.push(
+					withUpdatedCell(row, step.columnId, { tag: "text", value: masked }),
+				);
+			} else {
+				nextRows.push(row);
+			}
+		}
+		return {
+			nextState: {
+				columns: state.columns.map((c) => ({ ...c })),
+				rows: nextRows,
+				aggregateViews: { ...state.aggregateViews },
+			},
+			effect: {
+				stepId: step.id,
+				op: step.op,
+				inputRowCount,
+				outputRowCount: nextRows.length,
+				removedRowCount: 0,
+				modifiedCellCount,
+				flaggedCellCount: 0,
+				unknownCount: 0,
+				writtenColumns: [step.columnId],
 				warnings,
 			},
 		};

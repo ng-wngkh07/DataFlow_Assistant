@@ -66,12 +66,22 @@ const FORMAT_CARDS: Array<{
 		descEn: "Self-contained report with charts that opens offline.",
 		badge: "Zero CDN",
 	},
+	{
+		format: "parquet",
+		ext: ".PARQUET",
+		titleVi: "Apache Parquet",
+		titleEn: "Columnar Parquet",
+		descVi: "Định dạng cột nén tốc độ cao cho DuckDB, Polars, Snowflake.",
+		descEn: "Compressed columnar format for DuckDB, Polars & data warehouses.",
+		badge: "Columnar",
+	},
 ];
 
 function FormatIcon({ format }: { format: ExportFormatId }) {
 	if (format === "xlsx") return <FileSpreadsheet size={18} />;
 	if (format === "csv") return <FileText size={18} />;
 	if (format === "json") return <FileJson size={18} />;
+	if (format === "parquet") return <Database size={18} />;
 	return <FileCode2 size={18} />;
 }
 
@@ -84,7 +94,10 @@ export function ExportStage({ ws }: ExportStageProps) {
 	const manifest = ws.manifest;
 	const rawFmt = ws.descriptor?.format;
 	const sourceFormat: ExportFormatId =
-		rawFmt === "xlsx" || rawFmt === "json" || rawFmt === "html"
+		rawFmt === "xlsx" ||
+		rawFmt === "json" ||
+		rawFmt === "html" ||
+		rawFmt === "parquet"
 			? rawFmt
 			: "csv";
 
@@ -176,6 +189,15 @@ export function ExportStage({ ws }: ExportStageProps) {
 							{manifest.columns.length} cols ·{" "}
 							{manifest.verifiedRowCount.toLocaleString()} rows
 						</span>
+						<button
+							type="button"
+							data-testid="export-btn-sql"
+							onClick={() => ws.exportSqlScript()}
+							className="kn-btn kn-btn-sm kn-btn-secondary"
+						>
+							<FileCode2 size={14} />
+							{tr(ws.locale, "Xuất SQL (.sql)", "Export SQL (.sql)")}
+						</button>
 					</div>
 				</section>
 

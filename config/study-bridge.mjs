@@ -51,11 +51,13 @@ async function readBodyBytes(request, maxBytes) {
 }
 
 function resolveBridgeTarget(endpoint, method) {
-	if (endpoint === "/api/bridge/study-agent/health" && method === "GET") {
+	const normalized = endpoint
+		.replace(/^\/api\/bridge\/local-ocr\//, "/api/bridge/study-agent/");
+	if (normalized === "/api/bridge/study-agent/health" && method === "GET") {
 		return { targetPath: "/api/dataflow/health", maxBody: 0 };
 	}
 	if (
-		endpoint === "/api/bridge/study-agent/extract-document" &&
+		normalized === "/api/bridge/study-agent/extract-document" &&
 		method === "POST"
 	) {
 		return {
@@ -64,7 +66,7 @@ function resolveBridgeTarget(endpoint, method) {
 		};
 	}
 	if (
-		endpoint === "/api/bridge/study-agent/private-enrichment" &&
+		normalized === "/api/bridge/study-agent/private-enrichment" &&
 		method === "POST"
 	) {
 		return {
@@ -73,7 +75,7 @@ function resolveBridgeTarget(endpoint, method) {
 		};
 	}
 	if (
-		endpoint === "/api/bridge/study-agent/private-enrichment/stats" &&
+		normalized === "/api/bridge/study-agent/private-enrichment/stats" &&
 		method === "GET"
 	) {
 		return {
@@ -87,7 +89,8 @@ function resolveBridgeTarget(endpoint, method) {
 export function createStudyBridgeApi(
 	requestOrigin,
 	allowedOrigins = [],
-	rawStudyBaseUrl = process.env.DATAFLOW_STUDY_AGENT_URL ||
+	rawStudyBaseUrl = process.env.DATAFLOW_OCR_SIDECAR_URL ||
+		process.env.DATAFLOW_STUDY_AGENT_URL ||
 		"http://127.0.0.1:8000",
 ) {
 	const studyOrigin = validateLoopbackStudyUrl(rawStudyBaseUrl);
@@ -95,7 +98,10 @@ export function createStudyBridgeApi(
 
 	return async (request, response) => {
 		const endpoint = new URL(request.url ?? "/", requestOrigin).pathname;
-		if (!endpoint.startsWith("/api/bridge/study-agent/")) {
+		if (
+			!endpoint.startsWith("/api/bridge/study-agent/") &&
+			!endpoint.startsWith("/api/bridge/local-ocr/")
+		) {
 			return false;
 		}
 
