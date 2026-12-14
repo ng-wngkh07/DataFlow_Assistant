@@ -99,6 +99,8 @@ Mặc định `npm run start` và bản tĩnh trong `dist/` chỉ dùng tài ngu
 
 Với Tailscale Funnel, trỏ HTTPS đến máy chủ Node ở loopback. Trang khởi tạo tải song song giao diện, worker xử lý và JavaScript DuckDB EH cùng nguồn trên trình duyệt hỗ trợ. Safari chỉ tải mã DuckDB khi cần để tránh truyền hai lần. Giữ cache HTTP cho các tệp có hash. Khi dùng Excel lần đầu, trình duyệt cần truy cập máy chủ để lấy mô-đun bảng tính. Nếu triển khai nội bộ, phục vụ đầy đủ `dist/assets/` ngay cả sau khi trang đầu đã mở. Mục tiêu dưới 5 giây tính từ mở trang đến khi có bảng 100.000 dòng trong phép đo tự động. Độ trễ đường truyền có thể vượt mốc này ngay trước khi chọn tệp.
 
+Để giảm số lượt tải lúc mở trang qua Funnel, dùng Node với `DATAFLOW_FUNNEL=1 DATAFLOW_WASM_CDN=1 npm run start` sau khi build. Với trình duyệt chấp nhận Brotli, máy chủ gửi trang chứa sẵn CSS, mã ứng dụng và hai worker cho DuckDB EH. Chỉ WASM được phép dùng CDN như mô tả ở trên. Cần cho phép script nội tuyến, mô-đun và worker từ `blob:` trong chính sách của máy chủ. Tắt `DATAFLOW_FUNNEL` nếu proxy áp dụng chính sách chặt hơn. Tùy chọn này giữ nguyên tên miền và máy chủ API. Mạng chậm vẫn có thể khiến lượt mở đầu vượt 5 giây.
+
 Ứng dụng kiểm tra SHA-256 trước khi dùng bản tải từ CDN hoặc bộ nhớ đệm. Nếu CDN bị chặn, sai nội dung hoặc quá 8 giây, worker dùng tệp cùng nguồn. Luôn giữ cả hai bản EH và MVP trên máy chủ. Muốn tắt kết nối CDN, bỏ biến môi trường rồi khởi động lại máy chủ và mở lại trang. Khi triển khai nội bộ, giữ cấu hình mặc định và kiểm tra mạng bằng hồ sơ mới.
 
 ## Checklist triển khai cho khách hàng

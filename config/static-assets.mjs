@@ -22,14 +22,17 @@ export function createAssetHandler(dist) {
 		if (!asset) return false;
 		response.setHeader("Vary", "Accept-Encoding");
 		response.setHeader("Cache-Control", "public, max-age=31536000, immutable");
-		const accepts = (request.headers["accept-encoding"] || "").split(",");
-		const brotli = accepts.some(part => {
-			const match = /^br(?:\s*;\s*q=(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?$/i.exec(part.trim());
-			return match && (match[1] === undefined || Number(match[1]) > 0);
-		});
-		if (!brotli || request.headers.range) return false;
+		if (!acceptsBrotli(request)) return false;
 		response.writeHead(200, { "Content-Type": asset.type, "Content-Encoding": "br", "Content-Length": asset.compressed.length });
 		response.end(request.method === "HEAD" ? undefined : asset.compressed);
 		return true;
 	};
+}
+
+export function acceptsBrotli(request) {
+	const accepts = (request.headers["accept-encoding"] || "").split(",");
+	return !request.headers.range && accepts.some(part => {
+		const match = /^br(?:\s*;\s*q=(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?$/i.exec(part.trim());
+		return match && (match[1] === undefined || Number(match[1]) > 0);
+	});
 }

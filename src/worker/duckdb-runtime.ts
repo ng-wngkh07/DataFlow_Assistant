@@ -105,19 +105,22 @@ async function readModule(url: URL, variant: Variant, bootstrap: boolean) {
 		// Cache Storage can be unavailable in private browsing.
 	}
 	const blob = await download(url, variant, bootstrap);
-	if (cache) {
-		try {
-			await cache.put(
-				url,
-				new Response(blob, { headers: { "Content-Type": "application/wasm" } }),
-			);
-			for (const key of await cache.keys())
-				if (key.url !== url.href) await cache.delete(key);
-		} catch {
-			// Quota exhaustion must not discard a usable download.
-		}
-	}
+	// Instantiation does not depend on persisting this already validated Blob.
+	if (cache) void persistModule(cache, url, blob);
 	return blob;
+}
+
+async function persistModule(cache: Cache, url: URL, blob: Blob) {
+	try {
+		await cache.put(
+			url,
+			new Response(blob, { headers: { "Content-Type": "application/wasm" } }),
+		);
+		for (const key of await cache.keys())
+			if (key.url !== url.href) await cache.delete(key);
+	} catch {
+		// Quota exhaustion must not discard a usable download.
+	}
 }
 
 function selectLocalBundle() {
@@ -166,7 +169,22 @@ export async function createLocalDuckDbRuntime(options?: {
 		);
 	}
 
-	const worker = new Worker(new URL(selected.mainWorker, self.location.origin));
+	// The optional Funnel page embeds the exact same local EH worker.
+	const embedded = (self as typeof self & { __dataFlowEH?: string })
+		.__dataFlowEH;
+	let worker: Worker;
+	if (embedded && selected.mainWorker === ehWorkerUrl) {
+		const script = URL.createObjectURL(
+			new Blob([embedded], { type: "text/javascript" }),
+		);
+		try {
+			worker = new Worker(script);
+		} finally {
+			URL.revokeObjectURL(script);
+		}
+	} else {
+		worker = new Worker(new URL(selected.mainWorker, self.location.origin));
+	}
 	const logger = new duckdb.VoidLogger();
 	const db = new duckdb.AsyncDuckDB(logger, worker);
 	const variant = selected.mainModule === ehWasmUrl ? "eh" : "mvp";

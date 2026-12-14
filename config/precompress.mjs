@@ -1,3 +1,4 @@
+import { buildFunnelPage } from "./funnel-page.mjs";
 import { createHash } from "node:crypto";
 import { duckDbVersion, pins } from "../src/worker/duckdb-pins.ts";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
@@ -49,6 +50,7 @@ try {
 } catch {}
 </script>`;
 await writeFile(join(host, "index.html"), html.replace(marker, bootstrap + marker));
+await buildFunnelPage(dir, host, files, html, workers[0], engines[0]);
 for (const name of files) {
 	if (![".js", ".css", ".wasm"].includes(extname(name))) continue;
 	const path = join(dir, name);
