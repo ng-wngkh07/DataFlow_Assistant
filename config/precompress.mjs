@@ -22,6 +22,13 @@ if (workers.length !== 1) throw new Error("Expected one DataFlow worker");
 const html = await readFile(join(dir, "..", "index.html"), "utf8");
 const host = join(dir, "..", "..", "dist-bootstrap");
 await mkdir(host, { recursive: true });
+const engines = files.filter(name => /^duckdb-browser-eh\.worker-[\w-]{8}\.js$/.test(name));
+if (engines.length !== 1) throw new Error("Expected one DuckDB EH worker");
+const marker = '<script type="module"';
+if (!html.includes(marker) || html.indexOf(marker) > html.indexOf('<link rel="stylesheet"'))
+	throw new Error("Expected module entry before stylesheets");
+// Start both requests before CSS can block the inline bootstrap. The nested
+// worker still uses its original hashed URL even if the HTTP cache is disabled.
 const bootstrap = `<script>
 try {
   const worker = new Worker("/assets/${workers[0]}", {type:"module", name:"dataflow-wasm-bootstrap"});
@@ -32,9 +39,13 @@ try {
       worker.terminate();
     }
   }, {once:true});
+  if (!navigator.connection?.saveData && typeof globalThis.WebAssembly?.Exception === "function") {
+    fetch("/assets/${engines[0]}", {mode:"same-origin", cache:"force-cache"})
+      .then(response => response.arrayBuffer()).catch(() => {});
+  }
 } catch {}
 </script>`;
-	await writeFile(join(host, "index.html"), html.replace("</head>", bootstrap + "</head>"));
+await writeFile(join(host, "index.html"), html.replace(marker, bootstrap + marker));
 for (const name of files) {
 	if (![".js", ".css", ".wasm"].includes(extname(name))) continue;
 	const path = join(dir, name);

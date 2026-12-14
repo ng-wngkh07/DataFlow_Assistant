@@ -1,5 +1,4 @@
 import { importCsvBytes } from "../adapters/csv.ts";
-import { importUniversalBytes } from "../adapters/universal.ts";
 import {
 	executePlanStep,
 	type StageReferenceTable,
@@ -48,11 +47,11 @@ import {
 } from "../views/export-genres.ts";
 import { exportVerifiedHtml } from "../views/export-html.ts";
 import { createVerifiedJsonWriter } from "../views/export-json.ts";
-import { createVerifiedXlsxWriter } from "../views/export-xlsx.ts";
 import { countCsvRecordsFast } from "./csv-size-preflight.ts";
 import { DuckDbColumnarSession } from "./duckdb-columnar.ts";
 import { warmDuckDbCache } from "./duckdb-runtime.ts";
 import { createDataFlowScheduler } from "./engine.ts";
+import { importWorkerBytes } from "./import-bytes.ts";
 
 // Only the server-created first worker can opt into a mirrored bootstrap.
 if (
@@ -294,7 +293,8 @@ async function handleMessage(msg: Record<string, unknown>) {
 			typeof msg.mimeType === "string" ? msg.mimeType : undefined;
 		const bytes = msg.bytes as Uint8Array;
 		const fmt = detectUniversalFormat(filename, mimeType);
-		const res = importUniversalBytes(
+
+		const res = await importWorkerBytes(
 			bytes,
 			filename,
 			fmt,
@@ -304,7 +304,7 @@ async function handleMessage(msg: Record<string, unknown>) {
 				epoch: wsKey?.epoch ?? 1,
 			},
 		);
-		if (res.kind !== "ok") {
+		if (res.kind !== "ok" || !isAuxRequestCurrent(msg)) {
 			self.postMessage({
 				type: "LOAD_REFERENCE_TABLE_RESULT",
 				requestId,
@@ -1607,6 +1607,10 @@ async function handleMessage(msg: Record<string, unknown>) {
 				return;
 			}
 			if (format === "xlsx") {
+				const { createVerifiedXlsxWriter } = await import(
+					"../views/export-xlsx.ts"
+				);
+				checkCancelled();
 				const writer = createVerifiedXlsxWriter(manifest);
 				let afterRid = 0;
 				for (let written = 0; written < manifest.verifiedRowCount; ) {
