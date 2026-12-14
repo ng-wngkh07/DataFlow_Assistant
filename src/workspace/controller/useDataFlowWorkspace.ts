@@ -18,6 +18,7 @@ import {
 	type PlanStep,
 	type PolicySnapshot,
 	type PreviewReport,
+	type PreviewRowSample,
 	type ProfileReport,
 	parseExtractedGenresCell,
 	parseNaturalIntentRich,
@@ -515,30 +516,41 @@ export function useDataFlowWorkspace() {
 	}, [nextDraftSeq, abortPendingAiRequests]);
 
 	const loadRawRowsWindow = useCallback(
-		async (limit = BUDGET_LIMITS.maxPreviewRows) => {
+		async (snapshot: SnapshotDescriptor) => {
 			const client = clientRef.current;
-			if (!client) return;
-			setRawGrid((prev) => ({ ...prev, loading: true }));
+			if (!client) return false;
+			const current = () =>
+				descriptorRef.current === snapshot && clientRef.current === client;
+			const target = Math.min(snapshot.rowCount, BUDGET_LIMITS.maxPreviewRows);
+			const collected: PreviewRowSample[] = [];
+			setRawGrid({ total: snapshot.rowCount, rows: [], loading: true });
 			try {
-				const batchSize = 200;
-				const first = await client.getRawPage(0, Math.min(batchSize, limit));
-				if (!first) {
-					setRawGrid({ total: 0, rows: [], loading: false });
-					return;
-				}
-				const collected = [...first.rows];
-				const targetTotal = Math.min(first.total, limit);
-				for (let off = collected.length; off < targetTotal; off += batchSize) {
-					const next = await client.getRawPage(
-						off,
-						Math.min(batchSize, targetTotal - off),
+				// Publish a real first page without mutating the array React now owns.
+				while (collected.length < target) {
+					const page = await client.getRawPage(
+						collected.length,
+						Math.min(200, target - collected.length),
 					);
-					if (!next || next.rows.length === 0) break;
-					collected.push(...next.rows);
+					if (
+						!current() ||
+						!page?.rows.length ||
+						page.total !== snapshot.rowCount
+					)
+						return false;
+					const first = collected.length === 0;
+					collected.push(...page.rows);
+					if (first && collected.length < target) {
+						setRawGrid({ total: page.total, rows: page.rows, loading: true });
+					}
 				}
-				setRawGrid({ total: first.total, rows: collected, loading: false });
-			} catch {
-				setRawGrid((prev) => ({ ...prev, loading: false }));
+				return true;
+			} finally {
+				if (current())
+					setRawGrid({
+						total: snapshot.rowCount,
+						rows: collected,
+						loading: false,
+					});
 			}
 		},
 		[],
@@ -548,7 +560,9 @@ export function useDataFlowWorkspace() {
 		async (nextPolicy: PolicySnapshot) => {
 			const client = clientRef.current;
 			if (!client) return null;
+			const snapshot = descriptorRef.current;
 			const res = await client.send("PROFILE", { policy: nextPolicy });
+			if (descriptorRef.current !== snapshot) return null;
 			if (res.status === "OK" && res.data) {
 				const prof = res.data as ProfileReport;
 				setProfileReport(prof);
@@ -731,6 +745,7 @@ export function useDataFlowWorkspace() {
 
 				descriptorRef.current = payload.descriptor;
 				setDescriptor(payload.descriptor);
+				setProfileReport(null);
 				setEngineMode(payload.engineMode ?? "canonical_memory");
 				setImportDiagnostics(payload.importDiagnostics ?? []);
 				setActiveFileName(file.name);
@@ -752,10 +767,24 @@ export function useDataFlowWorkspace() {
 				setOutliers({ byColumn: {}, loadingColumnId: null });
 				if (defaultGoal) setPromptText(defaultGoal);
 
-				await Promise.all([
+				// Queue the first raw page before the full profile on the same connection.
+				const [loaded, profile] = await Promise.all([
+					loadRawRowsWindow(payload.descriptor),
 					refreshProfile(freshPolicy),
-					loadRawRowsWindow(BUDGET_LIMITS.maxPreviewRows),
 				]);
+				if (descriptorRef.current !== payload.descriptor) return false;
+				if (!loaded || !profile) {
+					if (!loaded)
+						setStatusBanner({
+							kind: "error",
+							text:
+								locale === "vi"
+									? "Không thể tải đủ dữ liệu xem trước."
+									: "Could not load the full preview.",
+						});
+					setBusyLabel(null);
+					return false;
+				}
 
 				setStatusBanner({
 					kind: "success",

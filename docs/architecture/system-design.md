@@ -57,4 +57,9 @@ Khi cập nhật DuckDB, so sánh bản khóa npm với cả hai tệp WASM và 
 
 ### Trang khởi động cho Funnel
 
-Khi bật cả hai cờ `DATAFLOW_FUNNEL` và `DATAFLOW_WASM_CDN`, máy chủ ưu tiên `dist-bootstrap/funnel.html.br` cho GET và HEAD trang đầu có hỗ trợ Brotli. Yêu cầu Range, Save-Data bật hoặc thiếu tệp nén dùng trang tiêu chuẩn. HTML dùng ETag và xác thực lại theo Accept-Encoding và Save-Data. Tệp nén chứa mã sinh từ chính đầu ra Vite. Import map giữ cùng một mô-đun ứng dụng khi các bước sau nhập ngược từ URL có hash. Worker được tạo từ Blob, các import động vẫn trỏ về cùng nguồn. Worker MVP, mô-đun Excel, các bước sau và extension tiếp tục dùng tệp riêng. Tải WASM vẫn qua kiểm tra pin khi dùng CDN hoặc đọc cache. Ghi cache chạy song song với khởi tạo và có thể chưa hoàn tất khi đóng trang sớm.
+Khi bật cả hai cờ `DATAFLOW_FUNNEL` và `DATAFLOW_WASM_CDN`, máy chủ ưu tiên `dist-bootstrap/funnel.html.br` cho GET và HEAD trang đầu có hỗ trợ Brotli. Yêu cầu Range, Save-Data bật hoặc thiếu tệp nén dùng trang tiêu chuẩn. HTML dùng ETag và xác thực lại theo Accept-Encoding và Save-Data. Tệp nén chứa mã sinh từ chính đầu ra Vite và biểu tượng SVG nhúng để tránh yêu cầu phụ khi khởi động. Import map giữ cùng một mô-đun ứng dụng khi các bước sau nhập ngược từ URL có hash. Worker được tạo từ Blob, các import động vẫn trỏ về cùng nguồn. Worker MVP, mô-đun Excel, các bước sau và extension tiếp tục dùng tệp riêng. Tải WASM vẫn qua kiểm tra pin khi dùng CDN hoặc đọc cache. Ghi cache chạy song song với khởi tạo và có thể chưa hoàn tất khi đóng trang sớm.
+
+
+### Hiển thị trang dữ liệu đầu tiên
+
+Sau khi nhận descriptor, giao diện gửi RAW_PAGE trước PROFILE. Bảng hiển thị trang đầu tối đa 200 dòng trong lúc tiếp tục đọc đến giới hạn xem trước và tính hồ sơ. Các trang chỉ thuộc về snapshot hiện tại. Khi đổi snapshot, giao diện bỏ kết quả cũ. Bảng chỉ cho phép thao tác sau khi tải và chỉ báo thành công khi nhận đủ dữ liệu xem trước cùng hồ sơ. DataGrid dùng trực tiếp các cột đang hiển thị và các dòng đã lọc, sắp xếp. TanStack Virtual quyết định những dòng cần dựng trong vùng cuộn.

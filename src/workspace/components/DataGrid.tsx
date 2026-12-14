@@ -1,9 +1,3 @@
-import { flexRender } from "@tanstack/react-table";
-import {
-	getCoreRowModel,
-	type LegacyColumnDef,
-	useLegacyTable,
-} from "@tanstack/react-table/legacy";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
 	AlertCircle,
@@ -390,30 +384,10 @@ export function DataGrid({
 		serverSearchState,
 	]);
 
-	const tableColumns = useMemo<LegacyColumnDef<PreviewRowSample>[]>(() => {
-		const ridCol: LegacyColumnDef<PreviewRowSample> = {
-			id: "__rid",
-			header: () => (
-				<span
-					className="font-mono-code text-[11px] font-bold"
-					style={{ color: "var(--color-text-secondary)" }}
-				>
-					#
-				</span>
-			),
-			size: 56,
-			cell: ({ row }) => (
-				<span
-					className="font-mono-code text-[11.5px]"
-					style={{ color: "var(--color-text-secondary)" }}
-				>
-					{row.original.rid}
-				</span>
-			),
-		};
-
-		const dataCols: LegacyColumnDef<PreviewRowSample>[] = activeCols.map(
-			(col) => {
+	// Sorting, filtering and column selection are already applied above.
+	const headers = useMemo(
+		() =>
+			activeCols.map((col) => {
 				const stat = profileByCol.get(col.columnId);
 				const badCount = stat ? stat.missingCount + stat.invalidCount : 0;
 				const invalidPenalty =
@@ -428,139 +402,118 @@ export function DataGrid({
 							? "var(--color-warning)"
 							: "var(--color-error)";
 
-				return {
-					id: col.columnId,
-					size: 168,
-					header: () => {
-						const activeSort =
-							sortState?.columnId === col.columnId ? sortState.dir : null;
-						return (
-							<div className="flex flex-col gap-1 min-w-0">
-								<div className="flex items-center justify-between gap-1 min-w-0">
-									{enableSort ? (
-										<button
-											type="button"
-											className="flex items-center gap-1 min-w-0 bg-transparent border-0 p-0 text-left cursor-pointer hover:opacity-80"
-											data-testid={`col-sort-btn-${col.columnId}`}
-											title={tr(
-												locale,
-												"Sắp xếp theo cột này",
-												"Sort by column",
-											)}
-											onClick={() => {
-												setSortState((prev) => {
-													if (!prev || prev.columnId !== col.columnId) {
-														return { columnId: col.columnId, dir: "asc" };
-													}
-													if (prev.dir === "asc") {
-														return { columnId: col.columnId, dir: "desc" };
-													}
-													return null;
-												});
-											}}
-										>
-											<span className="font-semibold text-[12px] truncate">
-												{col.displayLabel}
-											</span>
-											{activeSort === "asc" ? (
-												<ArrowUp
-													size={11}
-													className="shrink-0"
-													style={{ color: "var(--color-primary)" }}
-												/>
-											) : activeSort === "desc" ? (
-												<ArrowDown
-													size={11}
-													className="shrink-0"
-													style={{ color: "var(--color-primary)" }}
-												/>
-											) : (
-												<ArrowUpDown
-													size={11}
-													className="shrink-0 opacity-45"
-												/>
-											)}
-										</button>
-									) : (
+				const activeSort =
+					sortState?.columnId === col.columnId ? sortState.dir : null;
+				return (
+					<th
+						key={col.columnId}
+						className="px-2.5 py-2 border-r align-top"
+						style={{ minWidth: 168 }}
+					>
+						<div className="flex flex-col gap-1 min-w-0">
+							<div className="flex items-center justify-between gap-1 min-w-0">
+								{enableSort ? (
+									<button
+										type="button"
+										className="flex items-center gap-1 min-w-0 bg-transparent border-0 p-0 text-left cursor-pointer hover:opacity-80"
+										data-testid={`col-sort-btn-${col.columnId}`}
+										title={tr(locale, "Sắp xếp theo cột này", "Sort by column")}
+										onClick={() => {
+											setSortState((prev) => {
+												if (!prev || prev.columnId !== col.columnId) {
+													return { columnId: col.columnId, dir: "asc" };
+												}
+												if (prev.dir === "asc") {
+													return { columnId: col.columnId, dir: "desc" };
+												}
+												return null;
+											});
+										}}
+									>
 										<span className="font-semibold text-[12px] truncate">
 											{col.displayLabel}
 										</span>
-									)}
-									<div className="flex items-center gap-1 shrink-0">
-										<span
-											className="font-mono-code text-[10px] px-1.5 py-0.5 rounded border shrink-0"
-											style={{
-												background: "var(--color-surface)",
-												color: "var(--color-text-secondary)",
-											}}
-										>
-											{col.inferredType}
-										</span>
-										<button
-											type="button"
-											className="p-0.5 rounded bg-transparent border-0 cursor-pointer hover:opacity-80"
-											style={{
-												color:
-													colProfileOpenId === col.columnId
-														? "var(--color-primary)"
-														: "var(--color-text-secondary)",
-											}}
-											data-testid={`col-profile-btn-${col.columnId}`}
-											aria-label={tr(
-												locale,
-												`Hồ sơ cột ${col.displayLabel}`,
-												`Column profile ${col.displayLabel}`,
-											)}
-											onClick={() =>
-												setColProfileOpenId((prev) =>
-													prev === col.columnId ? null : col.columnId,
-												)
-											}
-										>
-											<Info size={12} />
-										</button>
-									</div>
-								</div>
-								<div
-									className="w-full h-1 rounded-full overflow-hidden"
-									style={{ background: "var(--color-border)" }}
-									title={`${tr(locale, "Chất lượng cột", "Column health")}: ${healthPct}%`}
-								>
-									<div
-										className="h-full rounded-full"
+										{activeSort === "asc" ? (
+											<ArrowUp
+												size={11}
+												className="shrink-0"
+												style={{ color: "var(--color-primary)" }}
+											/>
+										) : activeSort === "desc" ? (
+											<ArrowDown
+												size={11}
+												className="shrink-0"
+												style={{ color: "var(--color-primary)" }}
+											/>
+										) : (
+											<ArrowUpDown size={11} className="shrink-0 opacity-45" />
+										)}
+									</button>
+								) : (
+									<span className="font-semibold text-[12px] truncate">
+										{col.displayLabel}
+									</span>
+								)}
+								<div className="flex items-center gap-1 shrink-0">
+									<span
+										className="font-mono-code text-[10px] px-1.5 py-0.5 rounded border shrink-0"
 										style={{
-											width: `${healthPct}%`,
-											background: healthColor,
+											background: "var(--color-surface)",
+											color: "var(--color-text-secondary)",
 										}}
-									/>
+									>
+										{col.inferredType}
+									</span>
+									<button
+										type="button"
+										className="p-0.5 rounded bg-transparent border-0 cursor-pointer hover:opacity-80"
+										style={{
+											color:
+												colProfileOpenId === col.columnId
+													? "var(--color-primary)"
+													: "var(--color-text-secondary)",
+										}}
+										data-testid={`col-profile-btn-${col.columnId}`}
+										aria-label={tr(
+											locale,
+											`Hồ sơ cột ${col.displayLabel}`,
+											`Column profile ${col.displayLabel}`,
+										)}
+										onClick={() =>
+											setColProfileOpenId((prev) =>
+												prev === col.columnId ? null : col.columnId,
+											)
+										}
+									>
+										<Info size={12} />
+									</button>
 								</div>
 							</div>
-						);
-					},
-					cell: ({ row }) => row.original.values[col.columnId] ?? "",
-				};
-			},
-		);
-
-		return [ridCol, ...dataCols];
-	}, [
-		activeCols,
-		profileByCol,
-		locale,
-		enableSort,
-		sortState,
-		colProfileOpenId,
-	]);
-
-	const table = useLegacyTable({
-		data: filteredRows,
-		columns: tableColumns,
-		getCoreRowModel: getCoreRowModel(),
-	});
-
-	const tableRows = table.getRowModel().rows;
+							<div
+								className="w-full h-1 rounded-full overflow-hidden"
+								style={{ background: "var(--color-border)" }}
+								title={
+									stat
+										? `${tr(locale, "Chất lượng cột", "Column health")}: ${healthPct}%`
+										: undefined
+								}
+							>
+								<div
+									className="h-full rounded-full"
+									style={{
+										width: stat ? `${healthPct}%` : 0,
+										background: healthColor,
+									}}
+								/>
+							</div>
+						</div>
+					</th>
+				);
+			}),
+		[activeCols, profileByCol, locale, enableSort, sortState, colProfileOpenId],
+	);
 	const rowVirtualizer = useVirtualizer({
-		count: tableRows.length,
+		count: filteredRows.length,
 		getScrollElement: () => scrollParentRef.current,
 		estimateSize: () => 36,
 		overscan: 6,
@@ -651,79 +604,68 @@ export function DataGrid({
 						className="sticky top-0 z-10 border-b"
 						style={{ background: "var(--color-card)" }}
 					>
-						{table.getHeaderGroups().map((hg) => (
-							<tr key={hg.id}>
-								{hg.headers.map((header) => (
-									<th
-										key={header.id}
-										className="px-2.5 py-2 border-r align-top"
-										style={{ minWidth: header.getSize() }}
-									>
-										{header.isPlaceholder
-											? null
-											: flexRender(
-													header.column.columnDef.header,
-													header.getContext(),
-												)}
-									</th>
-								))}
-							</tr>
-						))}
+						<tr>
+							<th
+								className="px-2.5 py-2 border-r align-top"
+								style={{ minWidth: 56 }}
+							>
+								<span
+									className="font-mono-code text-[11px] font-bold"
+									style={{ color: "var(--color-text-secondary)" }}
+								>
+									#
+								</span>
+							</th>
+							{headers}
+						</tr>
 					</thead>
 
 					<tbody>
 						{paddingTop > 0 ? (
 							<tr>
 								<td
-									colSpan={tableColumns.length}
+									colSpan={activeCols.length + 1}
 									style={{ height: paddingTop, padding: 0 }}
 								/>
 							</tr>
 						) : null}
 
 						{virtualItems.map((vItem) => {
-							const r = tableRows[vItem.index];
+							const r = filteredRows[vItem.index];
 							if (!r) return null;
 							return (
 								<tr
-									key={r.id}
+									key={r.rid}
 									className="border-b kn-grid-row transition-colors"
 									style={{ height: 36 }}
 								>
-									{r.getVisibleCells().map((cell) => {
-										if (cell.column.id === "__rid") {
-											return (
-												<td key={cell.id} className="px-2.5 py-1.5 border-r">
-													{flexRender(
-														cell.column.columnDef.cell,
-														cell.getContext(),
-													)}
-												</td>
-											);
-										}
-
-										const colDef = activeCols.find(
-											(c) => c.columnId === cell.column.id,
-										);
-										if (!colDef) return null;
-										const val = r.original.values[colDef.columnId] ?? "";
-										const diff = r.original.diffs?.[colDef.columnId];
+									<td className="px-2.5 py-1.5 border-r">
+										<span
+											className="font-mono-code text-[11.5px]"
+											style={{ color: "var(--color-text-secondary)" }}
+										>
+											{r.rid}
+										</span>
+									</td>
+									{activeCols.map((colDef) => {
+										const val = r.values[colDef.columnId] ?? "";
+										const diff = r.diffs?.[colDef.columnId];
 										const anomaly = detectCellAnomaly(
 											colDef,
 											val,
-											r.original,
+											r,
 											diagByCol,
 										);
-										const cellKey = `${r.original.rid}:${colDef.columnId}`;
+										const cellKey = `${r.rid}:${colDef.columnId}`;
 
 										return (
 											<td
-												key={cell.id}
+												key={colDef.columnId}
 												data-testid={
 													anomaly
-														? `grid-cell-anomaly-${r.original.rid}-${colDef.columnId}`
+														? `grid-cell-anomaly-${r.rid}-${colDef.columnId}`
 														: diff?.kind === "modified"
-															? `grid-cell-modified-${r.original.rid}-${colDef.columnId}`
+															? `grid-cell-modified-${r.rid}-${colDef.columnId}`
 															: undefined
 												}
 												data-anomaly-code={anomaly?.code}
@@ -786,7 +728,7 @@ export function DataGrid({
 																		? "var(--color-error-ink)"
 																		: "var(--color-warning-ink)",
 															}}
-															data-testid={`anomaly-beacon-${r.original.rid}-${colDef.columnId}`}
+															data-testid={`anomaly-beacon-${r.rid}-${colDef.columnId}`}
 															aria-label={`${anomaly.code}: ${
 																locale === "vi"
 																	? anomaly.titleVi
@@ -795,7 +737,7 @@ export function DataGrid({
 															onClick={() =>
 																setActivePopover({
 																	key: cellKey,
-																	rid: r.original.rid,
+																	rid: r.rid,
 																	colLabel: colDef.displayLabel,
 																	columnId: colDef.columnId,
 																	rawVal: val,
@@ -821,7 +763,7 @@ export function DataGrid({
 						{paddingBottom > 0 ? (
 							<tr>
 								<td
-									colSpan={tableColumns.length}
+									colSpan={activeCols.length + 1}
 									style={{ height: paddingBottom, padding: 0 }}
 								/>
 							</tr>
@@ -830,7 +772,7 @@ export function DataGrid({
 						{filteredRows.length === 0 ? (
 							<tr>
 								<td
-									colSpan={tableColumns.length}
+									colSpan={activeCols.length + 1}
 									className="p-6 text-center text-[12.5px]"
 									style={{ color: "var(--color-text-secondary)" }}
 								>
