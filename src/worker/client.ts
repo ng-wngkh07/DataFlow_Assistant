@@ -143,7 +143,11 @@ export class DataFlowWorkerClient {
 		this.pendingAux.clear();
 
 		const gen = this.generation;
-		const worker = new DataFlowWorker();
+		const host = globalThis as typeof globalThis & {
+			__dataFlowStartup?: Worker;
+		};
+		const worker = host.__dataFlowStartup ?? new DataFlowWorker();
+		delete host.__dataFlowStartup;
 
 		worker.onmessage = (event: MessageEvent) => {
 			const data = event.data as Record<string, unknown> | null;

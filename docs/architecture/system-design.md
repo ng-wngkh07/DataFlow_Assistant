@@ -42,6 +42,13 @@ CSV lớn có header và các trường được bao nháy đồng nhất có th
 
 ### Khởi động worker và tải tài nguyên
 
-Worker chọn một biến thể DuckDB cùng origin. Khi trình duyệt cho phép, worker chuẩn bị module ngay lúc khởi động. Lượt mở bảng đồng thời dùng chung Promise theo URL có hash. Mỗi runtime tạo và thu hồi URL blob riêng. Cache Storage chỉ chứa module, tách khỏi tệp nhập và dữ liệu OPFS. Nếu trình duyệt báo tiết kiệm dữ liệu, worker đợi đến khi cần DuckDB. Lỗi cache không được làm mất nội dung đã tải thành công.
+Máy chủ Node trả HTML nén khi hỗ trợ Brotli, yêu cầu xác thực lại HTML và khởi động worker có tên tệp gắn hash song song với UI. Client tiếp nhận worker này một lần. Worker chọn đúng một biến thể DuckDB. Khi trình duyệt cho phép, worker chuẩn bị module ngay lúc khởi động. Lượt mở bảng đồng thời dùng chung Promise theo URL có hash. Mỗi runtime tạo và thu hồi URL blob riêng. Cache Storage chỉ chứa module, tách khỏi tệp nhập và dữ liệu OPFS. Nếu trình duyệt báo tiết kiệm dữ liệu, worker đợi đến khi cần DuckDB. Lỗi cache không được làm mất nội dung đã tải thành công.
 
 Giao diện tải sơ đồ và biểu đồ theo bước sử dụng. Thư viện tạo tệp Excel mẫu được tải khi chọn mẫu đó. Máy chủ đóng gói sẵn Brotli cho cả EH và MVP. Việc phân tuyến dữ liệu, kiểm chứng toàn bộ dòng và duyệt kế hoạch vẫn theo hợp đồng worker hiện tại.
+
+
+### Khởi tạo có CDN tùy chọn
+
+Chỉ máy chủ bật `DATAFLOW_WASM_CDN=1` mới đặt tên worker đầu tiên là `dataflow-wasm-bootstrap`. Khi chưa có cache hợp lệ và không ở chế độ tiết kiệm dữ liệu, worker có thể lấy WASM từ đường dẫn phiên bản cố định của jsDelivr. Yêu cầu loại bỏ thông tin đăng nhập và referrer, cấm chuyển hướng, giới hạn kích thước giải nén theo từng biến thể và hết hạn sau 8 giây. CDN có thể thấy IP và origin. Kiểm MIME, kích thước và SHA-256 trước khi lưu hoặc thực thi. Lỗi chuyển về cùng nguồn. Cache dùng khóa URL cục bộ có hash và kiểm lại nội dung khi đọc. Các worker thay thế, mã JS, extension và thao tác sau khởi tạo không dùng CDN.
+
+Khi cập nhật DuckDB, so sánh bản khóa npm với cả hai tệp WASM và cập nhật phiên bản, số byte, SHA-256 trong `src/worker/duckdb-pins.ts`. Bước đóng gói từ chối phiên bản hoặc digest không khớp. Cấu hình mặc định và máy chủ tĩnh vẫn hoạt động khi không có jsDelivr.

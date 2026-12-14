@@ -25,7 +25,7 @@ KNdataflow giúp kiểm tra và làm sạch bảng dữ liệu ngay trong trình
 
 ### Dữ liệu nào rời thiết bị?
 
-- Đọc bảng CSV, TSV, XLSX, JSON và Parquet thông thường diễn ra tại máy người dùng. Trình duyệt tải mã ứng dụng, worker và tài nguyên DuckDB từ máy chủ cùng nguồn.
+- Đọc bảng CSV, TSV, XLSX, JSON và Parquet thông thường diễn ra tại máy người dùng. Mã ứng dụng, worker và extension Parquet đến từ máy chủ cùng nguồn. Bản live bật tăng tốc tải DuckDB ở lần mở trang. Khi thiếu bộ nhớ đệm, jsDelivr có thể thấy địa chỉ IP, origin và phiên bản WASM ngay cả khi bạn chưa chọn tệp. Yêu cầu này không chứa cookie, tên tệp hay dữ liệu bảng.
 - **PDF và ảnh** được gửi tới máy chủ khi chọn tệp để chuyển tiếp sang dịch vụ OCR. Địa chỉ loopback của dịch vụ nằm trên máy chủ. Với tài liệu nhạy cảm, dùng bản tự triển khai có dịch vụ được phê duyệt hoặc chuyển thành CSV cục bộ trước.
 - Khi dùng AI, đọc nội dung dự kiến chia sẻ trước khi đồng ý. Tính năng đồng bộ tri thức riêng chuyển thông tin tới Study Agent. Bỏ qua các chức năng này nếu chính sách yêu cầu giữ toàn bộ nội dung tại thiết bị.
 - Tệp xuất, audit, manifest và dòng loại có thể chứa thông tin nhạy cảm. Lưu ngoài repository, giới hạn quyền truy cập và quy định thời hạn lưu.
@@ -92,6 +92,12 @@ node src/mcp/server.ts --root "$HOME/kndf-demo"
 ```
 
 Chỉ đặt dữ liệu được phép xử lý trong thư mục này. Dùng `kndf_inspect_dataset`, `kndf_list_recipes` và `kndf_preview_recipe` trước `kndf_run_verified_recipe`. Công cụ `kndf_export_sql` tạo SQL để xem xét.
+
+## Phân phối DuckDB khi mở trang
+
+Mặc định `npm run start` và bản tĩnh trong `dist/` chỉ dùng tài nguyên cùng nguồn. Khi được phép kết nối ra ngoài, chạy `DATAFLOW_WASM_CDN=1 npm run start` sau khi build. Máy chủ Node khởi động worker song song với giao diện. Chỉ worker đầu tiên được thử tải một bản WASM phù hợp từ jsDelivr trong lúc khởi tạo. Khi bật tiết kiệm dữ liệu và trình duyệt báo được trạng thái này, ứng dụng bỏ qua tải trước.
+
+Ứng dụng kiểm tra SHA-256 trước khi dùng bản tải từ CDN hoặc bộ nhớ đệm. Nếu CDN bị chặn, sai nội dung hoặc quá 8 giây, worker dùng tệp cùng nguồn. Luôn giữ cả hai bản EH và MVP trên máy chủ. Muốn tắt kết nối CDN, bỏ biến môi trường rồi khởi động lại máy chủ và mở lại trang. Khi triển khai nội bộ, giữ cấu hình mặc định và kiểm tra mạng bằng hồ sơ mới.
 
 ## Checklist triển khai cho khách hàng
 

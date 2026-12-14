@@ -54,12 +54,14 @@ import { DuckDbColumnarSession } from "./duckdb-columnar.ts";
 import { warmDuckDbCache } from "./duckdb-runtime.ts";
 import { createDataFlowScheduler } from "./engine.ts";
 
-// The UI has mounted. Start only the selected engine, unless the user saves data.
+// Only the server-created first worker can opt into a mirrored bootstrap.
 if (
 	!(navigator as typeof navigator & { connection?: { saveData?: boolean } })
 		.connection?.saveData
 ) {
-	void warmDuckDbCache().catch(() => undefined);
+	void warmDuckDbCache(self.name === "dataflow-wasm-bootstrap").catch(
+		() => undefined,
+	);
 }
 
 let generation = 1;

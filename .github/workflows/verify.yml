@@ -33,6 +33,7 @@ jobs:
           name: dataflow-host-${{ github.sha }}
           path: |
             dist/
+            config/entry-page.mjs
             config/static-assets.mjs
             config/serve.mjs
             config/edge-api.mjs

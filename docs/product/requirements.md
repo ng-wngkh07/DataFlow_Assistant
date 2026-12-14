@@ -8,7 +8,7 @@
 
 | ID | Yêu cầu bắt buộc |
 |---|---|
-| DF-R01 | App mở qua HTTPS. Sau khởi tạo, toàn bộ đường import tới export hoạt động trong trình duyệt khi ngắt mạng. File và bản ghi nguồn giữ tại máy. |
+| DF-R01 | App mở qua HTTPS. Mặc định chỉ dùng tài nguyên cùng nguồn. Ngoại lệ khi máy chủ bật DATAFLOW_WASM_CDN=1 chỉ cho phép một GET ẩn danh tới jsDelivr để tải bản DuckDB-WASM đã ghim lúc khởi tạo, kiểm SHA-256 trước khi dùng và dự phòng cùng nguồn. Sau khởi tạo, toàn bộ đường import tới export hoạt động trong trình duyệt khi ngắt mạng. File và bản ghi nguồn giữ tại máy. |
 | DF-R02 | Bốn cổng nhập kiểm định dạng/ngân sách, bảng có dữ liệu, schema và kiểu/vai trò. Với lựa chọn mơ hồ, trả ngữ cảnh và điều kiện tiếp tục. |
 | DF-R03 | Giữ snapshot bất biến, định danh dòng/cột, biểu diễn nguồn, chẩn đoán có locator và mẫu số. Hồ sơ ghi phần đã kiểm, chưa kiểm, loại theo chính sách. Người dùng xác nhận cột bắt buộc và kiểu đích theo cột. Xem trước và nhật ký hiển thị mã chẩn đoán theo bước cùng dòng nguồn liên quan, kể cả dòng đã lọc khỏi kết quả. |
 | DF-R04 | Cho tạo và chỉnh draft, xem tác động, chọn cách xử lý mơ hồ và duyệt một plan cụ thể. Thu hồi grant khi dữ liệu, plan hoặc policy liên quan đổi. |
