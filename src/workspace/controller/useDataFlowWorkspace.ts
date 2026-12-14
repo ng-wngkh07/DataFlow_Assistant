@@ -790,7 +790,18 @@ export function useDataFlowWorkspace() {
 
 	const loadOfflineSample = useCallback(
 		async (sampleId: OfflineSampleId) => {
-			const { file, descriptor: sampleMeta } = buildOfflineSampleFile(sampleId);
+			const sample = await buildOfflineSampleFile(sampleId).catch(() => null);
+			if (!sample) {
+				setStatusBanner({
+					kind: "error",
+					text:
+						locale === "vi"
+							? "Không tải được dữ liệu mẫu. Hãy kiểm tra kết nối và thử lại."
+							: "Sample unavailable. Check your connection and retry.",
+				});
+				return false;
+			}
+			const { file, descriptor: sampleMeta } = sample;
 			const goal =
 				locale === "vi" ? sampleMeta.defaultGoalVi : sampleMeta.defaultGoalEn;
 			return importFile(

@@ -1,5 +1,3 @@
-import * as XLSX from "xlsx";
-
 export type OfflineSampleId =
 	| "arcane_orders_1250"
 	| "xlsx_sales_audit"
@@ -151,7 +149,8 @@ function buildArcane1250CsvBytes(): Uint8Array {
 	return new TextEncoder().encode(lines.join("\n"));
 }
 
-function buildXlsxAuditBytes(): Uint8Array {
+async function buildXlsxAuditBytes() {
+	const XLSX = await import("xlsx");
 	const wb = XLSX.utils.book_new();
 	const ordersRows: unknown[][] = [
 		["order_id", "client", "created_at", "region", "revenue", "formula_note"],
@@ -321,10 +320,12 @@ function buildNdjsonSecurityBytes(): Uint8Array {
 	);
 }
 
-export function buildOfflineSampleFile(sampleId: OfflineSampleId): {
+export async function buildOfflineSampleFile(
+	sampleId: OfflineSampleId,
+): Promise<{
 	file: File;
 	descriptor: OfflineSampleDescriptor;
-} {
+}> {
 	const desc =
 		OFFLINE_SAMPLES.find((s) => s.id === sampleId) ?? OFFLINE_SAMPLES[0]!;
 	let bytes: Uint8Array;
@@ -332,7 +333,7 @@ export function buildOfflineSampleFile(sampleId: OfflineSampleId): {
 	if (desc.id === "arcane_orders_1250") {
 		bytes = buildArcane1250CsvBytes();
 	} else if (desc.id === "xlsx_sales_audit") {
-		bytes = buildXlsxAuditBytes();
+		bytes = await buildXlsxAuditBytes();
 		mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 	} else if (desc.id === "json_customers") {
 		bytes = buildJsonCustomersBytes();

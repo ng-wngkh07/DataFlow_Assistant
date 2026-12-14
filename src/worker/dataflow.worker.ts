@@ -51,7 +51,16 @@ import { createVerifiedJsonWriter } from "../views/export-json.ts";
 import { createVerifiedXlsxWriter } from "../views/export-xlsx.ts";
 import { countCsvRecordsFast } from "./csv-size-preflight.ts";
 import { DuckDbColumnarSession } from "./duckdb-columnar.ts";
+import { warmDuckDbCache } from "./duckdb-runtime.ts";
 import { createDataFlowScheduler } from "./engine.ts";
+
+// The UI has mounted. Start only the selected engine, unless the user saves data.
+if (
+	!(navigator as typeof navigator & { connection?: { saveData?: boolean } })
+		.connection?.saveData
+) {
+	void warmDuckDbCache().catch(() => undefined);
+}
 
 let generation = 1;
 let activeReferenceTable: StageReferenceTable | null = null;

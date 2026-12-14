@@ -30,6 +30,8 @@ export function ImportStage({ ws }: ImportStageProps) {
 	const dropZoneRef = useRef<HTMLDivElement | null>(null);
 	const importFileRef = useRef(ws.importFile);
 	importFileRef.current = ws.importFile;
+	const busyRef = useRef(Boolean(ws.busyLabel));
+	busyRef.current = Boolean(ws.busyLabel);
 	const [dragOver, setDragOver] = useState(false);
 	const [quickGoal, setQuickGoal] = useState(ws.promptText);
 
@@ -49,7 +51,7 @@ export function ImportStage({ ws }: ImportStageProps) {
 			e.preventDefault();
 			setDragOver(false);
 			const file = e.dataTransfer?.files?.[0];
-			if (file) void importFileRef.current(file);
+			if (file && !busyRef.current) void importFileRef.current(file);
 		};
 		el.addEventListener("dragover", onDragOver);
 		el.addEventListener("dragleave", onDragLeave);
@@ -78,6 +80,7 @@ export function ImportStage({ ws }: ImportStageProps) {
 			accept={`${UNIVERSAL_FILE_ACCEPT},${STUDY_BRIDGE_FILE_ACCEPT}`}
 			className="hidden"
 			data-testid="file-upload-input"
+			disabled={Boolean(ws.busyLabel)}
 			onChange={(e) => {
 				const file = e.target.files?.[0];
 				if (file) void ws.importFile(file);
@@ -208,6 +211,32 @@ export function ImportStage({ ws }: ImportStageProps) {
 				<div className="max-w-4xl mx-auto w-full flex flex-col gap-6">
 					{needsInputPanel}
 
+					{ws.busyLabel ? (
+						<div
+							role="status"
+							data-testid="import-progress"
+							className="kn-surface flex items-center gap-3 p-4"
+						>
+							<span className="kn-pill kn-pill-accent shrink-0">
+								<RotateCcw size={15} className="motion-safe:animate-spin" />
+							</span>
+							<div className="min-w-0">
+								<div className="text-sm font-semibold truncate">
+									{ws.busyLabel}
+								</div>
+								<div
+									className="text-xs mt-1"
+									style={{ color: "var(--color-text-secondary)" }}
+								>
+									{tr(
+										ws.locale,
+										"Lần đầu mở bảng lớn, trình duyệt có thể cần tải DuckDB. Hãy giữ thẻ này mở.",
+										"Your browser may need to download DuckDB for the first large table. Keep this tab open.",
+									)}
+								</div>
+							</div>
+						</div>
+					) : null}
 					{/* Hero Dropzone */}
 					<section
 						ref={dropZoneRef}
@@ -236,8 +265,8 @@ export function ImportStage({ ws }: ImportStageProps) {
 							<h1 className="text-[20px] font-bold m-0 tracking-tight">
 								{tr(
 									ws.locale,
-									"Tải tệp dữ liệu lên để kiểm tra và làm sạch",
-									"Upload a spreadsheet to inspect and clean",
+									"Chọn tệp để kiểm tra và làm sạch",
+									"Choose a spreadsheet to inspect and clean",
 								)}
 							</h1>
 							<p
@@ -246,8 +275,8 @@ export function ImportStage({ ws }: ImportStageProps) {
 							>
 								{tr(
 									ws.locale,
-									"Kéo thả mọi định dạng (.CSV, .TSV, .XLSX, .ODS, .JSON, .NDJSON, .XML, .HTML, .MD, .YAML, .TXT/Log, .PDF/OCR qua Study Agent) — quét bảo mật & xử lý 100% tại máy.",
-									"Drag & drop any format (.CSV, .TSV, .XLSX, .ODS, .JSON, .NDJSON, .XML, .HTML, .MD, .YAML, .TXT/Log, .PDF/OCR via Study Agent) — security-scanned & processed 100% locally.",
+									"Kéo thả CSV, TSV, Excel, JSON hoặc bảng văn bản. PDF và ảnh sẽ được gửi tới dịch vụ OCR trên máy chủ khi chọn tệp.",
+									"Drop a CSV, TSV, Excel, JSON or text table. PDF and image files are sent to the server’s OCR service when selected.",
 								)}
 							</p>
 						</div>
@@ -257,6 +286,7 @@ export function ImportStage({ ws }: ImportStageProps) {
 								type="button"
 								className="kn-btn kn-btn-primary px-5 py-2.5"
 								data-testid="choose-file-btn"
+								disabled={Boolean(ws.busyLabel)}
 								onClick={() => fileInputRef.current?.click()}
 							>
 								<FileSpreadsheet size={16} />
@@ -294,6 +324,7 @@ export function ImportStage({ ws }: ImportStageProps) {
 							{OFFLINE_SAMPLES.map((sample) => (
 								<button
 									key={sample.id}
+									disabled={Boolean(ws.busyLabel)}
 									type="button"
 									data-testid={`sample-btn-${sample.id}`}
 									onClick={() => {
@@ -428,6 +459,7 @@ export function ImportStage({ ws }: ImportStageProps) {
 							type="button"
 							className="kn-btn kn-btn-sm w-full"
 							data-testid="choose-file-btn"
+							disabled={Boolean(ws.busyLabel)}
 							onClick={() => fileInputRef.current?.click()}
 						>
 							<UploadCloud size={13} />

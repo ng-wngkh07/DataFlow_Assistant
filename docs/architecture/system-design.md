@@ -39,3 +39,9 @@ flowchart TD
 Trình duyệt có thể lưu binary DuckDB-WASM theo URL chứa hash trong Cache Storage. Cache chỉ chứa engine tĩnh. Khi hết quota hoặc storage bị chặn, worker vẫn khởi tạo trực tiếp từ tài nguyên cùng origin. Bản build tạo Brotli trước khi triển khai cho JS, CSS và WASM. Gateway gửi thời gian xử lý request qua header Server-Timing.
 
 CSV lớn có header và các trường được bao nháy đồng nhất có thể được đếm theo luồng trước khi tải DuckDB. Worker chỉ từ chối khi số dòng và cột đã đếm vượt giới hạn. Ước lượng từ mẫu chỉ quyết định có chạy phép đếm. Với trường nhiều dòng, dialect khác hoặc không xác nhận được cấu trúc, worker chuyển sang parser chính.
+
+### Khởi động worker và tải tài nguyên
+
+Worker chọn một biến thể DuckDB cùng origin. Khi trình duyệt cho phép, worker chuẩn bị module ngay lúc khởi động. Lượt mở bảng đồng thời dùng chung Promise theo URL có hash. Mỗi runtime tạo và thu hồi URL blob riêng. Cache Storage chỉ chứa module, tách khỏi tệp nhập và dữ liệu OPFS. Nếu trình duyệt báo tiết kiệm dữ liệu, worker đợi đến khi cần DuckDB. Lỗi cache không được làm mất nội dung đã tải thành công.
+
+Giao diện tải sơ đồ và biểu đồ theo bước sử dụng. Thư viện tạo tệp Excel mẫu được tải khi chọn mẫu đó. Máy chủ đóng gói sẵn Brotli cho cả EH và MVP. Việc phân tuyến dữ liệu, kiểm chứng toàn bộ dòng và duyệt kế hoạch vẫn theo hợp đồng worker hiện tại.

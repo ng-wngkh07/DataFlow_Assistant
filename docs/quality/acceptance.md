@@ -131,3 +131,9 @@ Mọi vòng kiểm thử và cải tiến lặp (`Round 1`–`Round 10`) đối 
    - `C5` (tối đa `20`): Hiểu yêu cầu VI/EN & tạo biến mới (`FormulaExprAst`, `DisambiguationItem` chips, Safe Formula Studio).
    - `C6` (tối đa `20`): Backend/Worker/Verifier/API (`WorkerScheduler` thống nhất, Columnar Verifier, atomic `on_commit`/`on_rollback`, full export, Split-Quarantine, Edge `12s` + fallback).
 3. **Quy tắc tiến bộ giữa các vòng (Rules A–D):** Vòng `k` phải giữ `Gate 0 = PASS`, không lùi bất kỳ `C_i` quá `0,2` hay làm hỏng test cũ, tăng tổng điểm (`+0,5` tối thiểu khi `< 92,0`); nếu không đạt phải quay lại nghiên cứu nguồn tham chiếu cho tiêu chí thấp nhất trước vòng `k+1`. Mục tiêu vòng 10: **`>= 92,0 / 100`** với **`Gate 0 = PASS`** trên `T01`–`T23`, `T-K01`–`T-K08` và `NL-01`–`NL-10`.
+
+### Nghiệm thu lần nhập đầu tiên
+
+- Ghi phiên bản trình duyệt, commit và origin. Dùng cùng CSV tổng hợp 100.000 dòng, bốn cột, có mã số 0 đầu và Unicode NFC/NFD. Chạy tuần tự trong hồ sơ mới. Đo riêng từ mở trang đến khi chọn được tệp, từ chọn tệp đến khi có số dòng, và đến khi kiểm chứng xong. Không tính thời gian người dùng chọn tệp vào tốc độ xử lý.
+- Kiểm tra màn hình chờ trước khi có descriptor, chặn chọn hoặc thả tệp chồng nhau và phục hồi sau lỗi. Xác nhận một biến thể WASM và một lượt tải thành công trong worker cho mỗi phiên lạnh. Khi Cache Storage khả dụng, tải lại trong cùng hồ sơ và kiểm tra số lượt tải lại. Không quy đổi số request thành số byte nếu trình duyệt gộp lượt tải.
+- Kiểm chứng đủ dòng, thử che email và đối chiếu từng dòng CSV xuất. Kiểm tra mẫu Excel trên trang đầu sau khi tách thư viện tạo mẫu. Tách số đo HTTPS khỏi loopback và mô phỏng mạng. Ghi riêng timeout, ca lỗi, số mẫu, trung vị và khoảng biến thiên. Phân biệt Safari thật với WebKit và ghi rõ bản Firefox dùng cho tự động hóa.
