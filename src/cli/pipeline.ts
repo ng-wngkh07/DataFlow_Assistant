@@ -153,7 +153,7 @@ function loadSnapshotFromFile(
 			error: `Input file does not exist: ${filePath}`,
 		};
 	}
-	const bytes = new Uint8Array(fs.readFileSync(filePath));
+
 	const filename = path.basename(filePath);
 	const format = detectUniversalFormat(filename);
 	if (format === "parquet") {
@@ -164,6 +164,7 @@ function loadSnapshotFromFile(
 				"Parquet files require browser DuckDB-WASM columnar mode in this build; convert to CSV/XLSX/JSON or open in browser workspace.",
 		};
 	}
+	const bytes = fs.readFileSync(filePath);
 	const imported = importUniversalBytes(bytes, filename, format, { locale });
 	if (imported.kind === "needs_input") {
 		return {
@@ -400,8 +401,6 @@ export function runVerifiedPipelineHeadless(
 
 	const normalizedPlan = validated.normalized.plan;
 
-	const profileBefore = profileSnapshot(loaded.snapshot, policy);
-
 	let state: StageState = {
 		columns: loaded.snapshot.descriptor.columns.map((c) => ({ ...c })),
 		rows: loaded.snapshot.rows.map((r) => ({ ...r, cells: { ...r.cells } })),
@@ -456,7 +455,7 @@ export function runVerifiedPipelineHeadless(
 		};
 	}
 
-	const qualityGate = evaluateQualityGate(verified.manifest, profileBefore);
+	const qualityGate = evaluateQualityGate(verified.manifest, null);
 
 	let outputBytes: Uint8Array;
 	if (options.outputFormat === "csv") {
@@ -512,12 +511,13 @@ export function runVerifiedPipelineHeadless(
 		auditHtmlBytes = htmlRes.artifact.bytes;
 	}
 
-	const survivingRids = new Set(verified.rows.map((r) => r.rid));
-	const rejectedRows = loaded.snapshot.rows.filter(
-		(r) => !survivingRids.has(r.rid),
-	);
+	const rejectedRowCount = loaded.snapshot.rows.length - verified.rows.length;
 	let rejectedCsvBytes: Uint8Array | undefined;
 	if (options.includeRejectedCsv) {
+		const survivingRids = new Set(verified.rows.map((r) => r.rid));
+		const rejectedRows = loaded.snapshot.rows.filter(
+			(r) => !survivingRids.has(r.rid),
+		);
 		const rejRes = exportVerifiedCsv(
 			{
 				columns: loaded.snapshot.descriptor.columns,
@@ -551,7 +551,7 @@ export function runVerifiedPipelineHeadless(
 		outputSha256: sha256BytesHex(outputBytes),
 		verifiedManifest: verified.manifest,
 		qualityGate,
-		rejectedRowCount: rejectedRows.length,
+		rejectedRowCount,
 	});
 
 	const gateFailed = options.failOnGate && qualityGate.status === "FAIL";
@@ -567,7 +567,7 @@ export function runVerifiedPipelineHeadless(
 		outputFormat: options.outputFormat,
 		auditHtmlBytes,
 		rejectedCsvBytes,
-		rejectedRowCount: rejectedRows.length,
+		rejectedRowCount,
 		signedManifest,
 	};
 }

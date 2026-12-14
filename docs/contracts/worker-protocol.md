@@ -16,6 +16,10 @@ Tham chiếu [đặc tả](../product/requirements.md), DF-R02–DF-R06 và DF-R
 | NodeBundleReport | `targetNodeId`, `inputColumns`, `inputRowCount`, `inputSampleRows (<= 1.000)`, `outputColumns`, `outputRowCount`, `outputSampleRows (<= 1.000)`, `rejectedColumns`, `rejectedTotalCount`, `rejectedSampleRows (<= 1.000)`, `rejectedReason: "filtered_out" \| "duplicate_removed" \| "none"`, `stepEffect?`, `pinnedCacheHit?`. |
 | VerifiedRunManifest | `runId`, `WorkspaceKey`, `planDigest`, `policyDigest`, `ordered schema`, `rowCount`, `order by rid`, `audit counts`, `chart/views`, `rule versions`, `formula/health summary`, `formats` khả dụng, chứng thực `blocking=true`. |
 
+Trong hợp đồng v1, `remainingDiagnostics` của chế độ bộ nhớ gồm chẩn đoán khi quét lại bảng kết quả và cảnh báo từng bước. Chế độ cột dùng báo cáo của bảng đã xử lý. Không suy ra Quality Gate từ điểm sức khỏe hoặc trạng thái xác minh.
+
+Với `EXPORT` định dạng `parquet`, sau khi kiểm tra khóa workspace và run, chế độ cột đọc `verified_table` theo thứ tự rid và kiểm số dòng với manifest. Chế độ bộ nhớ dùng các hàng đã công bố của scheduler. Giữ nguyên DTO và mã `EXPORT_FAILED`.
+
 Schema biểu diễn label và giá trị text dạng Unicode đã decode. Kiểm equality của canonical có tag và phần biểu diễn đã cam kết. Các phép normalize chính sách có hiệu ứng rõ, bao gồm NFC hoặc coi tập missing-equivalent là giống nhau đối với thao tác cho phép.
 
 ## Envelope

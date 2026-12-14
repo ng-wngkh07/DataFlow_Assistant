@@ -61,6 +61,9 @@ Luồng chính là IMPORT → PROFILE → DRAFT → PREVIEW → APPROVE → RUN 
 
 ## 5. Mở rộng thương mại (Hướng B: CLI, MCP, License & Edge BYOK)
 
+- **DF-R01 và DF-R08.** Khi nhập hoặc xuất Parquet, DuckDB chỉ được lấy extension từ cùng origin của ứng dụng. Bản phát hành phải chứa đủ hai bản EH và MVP đã kiểm SHA-256. Nếu thiếu extension, báo lỗi tại thao tác tương ứng và giữ nguyên quyền xuất của các định dạng khác.
+- **DF-R06.** Sau khi đối chiếu toàn bộ dữ liệu, đánh giá Quality Gate trên kết quả còn lại. Một run đúng theo kế hoạch vẫn có thể còn dữ liệu nguy hiểm. CLI phải trả mã 2 khi có lỗi chất lượng và người gọi bật `--fail-on-gate`. Mã 3 có nghĩa là không có kết quả đã kiểm chứng để xuất.
+
 - **Headless CLI (`kndf` tại `src/cli/index.ts`):** Chạy trọn vẹn `inspect`, `run`, `batch`, `sql`, `recipes list` ngoài trình duyệt qua `importUniversalBytes` → `rebindRecipeToColumns` → `validateAndNormalizePlan` → `executePlanStep` → `verifyStageReadback` (`blocking=true`) → `evaluateQualityGate`, xuất CSV/XLSX/JSON/HTML/SQL, HTML audit, quarantined CSV và manifest SHA-256 chống giả mạo (`kndf.audit.v1`), kèm exit code riêng cho lỗi gate (`2`) và lỗi verifier (`3`).
 - **Deterministic MCP Server (`kndf-mcp` tại `src/mcp/server.ts`):** JSON-RPC 2.0 qua stdio bị giam chặt trong `--root <dir>` (`fs.realpathSync`), quét prompt-injection và không trả raw table rows qua 5 tool: `kndf_inspect_dataset`, `kndf_list_recipes`, `kndf_preview_recipe`, `kndf_run_verified_recipe`, `kndf_export_sql`.
 - **Offline Ed25519 License & Vertical Packs:** `src/domain/license.ts` xác thực token Ed25519 hoàn toàn offline qua WebCrypto (`community | pro | team`); `CURATED_RECIPE_CATALOG` bổ sung vertical packs `ecommerce` và `compliance` (`mask_pii`).

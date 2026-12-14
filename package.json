@@ -9,7 +9,9 @@
     "kndf-mcp": "./src/mcp/server.ts"
   },
   "scripts": {
+    "predev": "node config/prepare-parquet.mjs",
     "dev": "vite",
+    "prebuild": "node config/prepare-parquet.mjs",
     "build": "tsc --noEmit && vite build && node config/precompress.mjs",
     "preview": "vite preview",
     "test": "vitest run --config config/vitest.config.ts",

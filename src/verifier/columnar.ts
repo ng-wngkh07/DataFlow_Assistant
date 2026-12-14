@@ -150,6 +150,23 @@ function encodeCell(cell: CanonicalCell | undefined): string | null {
 	return canonicalCellDisplay(cell);
 }
 
+function completePage(
+	rows: readonly PhysicalRow[],
+	afterRid: number,
+	width: number,
+) {
+	for (const row of rows) {
+		if (
+			!Number.isSafeInteger(row.rid) ||
+			row.rid <= afterRid ||
+			row.values.length !== width
+		)
+			return false;
+		afterRid = row.rid;
+	}
+	return true;
+}
+
 function buildPageState(
 	raw: readonly PhysicalRow[],
 	snapshot: SnapshotDescriptor,
@@ -157,18 +174,22 @@ function buildPageState(
 ): StageState {
 	return {
 		...empty,
-		rows: raw.map(
-			(row): CanonicalRow => ({
+		rows: raw.map((row): CanonicalRow => {
+			// Avoid a temporary entry array per cell on every scan.
+			const cells: Record<string, CanonicalCell> = {};
+			let ordinal = 0;
+			for (const col of snapshot.columns) {
+				cells[col.columnId] = decodeColumnarCell(
+					row.values[ordinal++] ?? null,
+					col,
+				);
+			}
+			return {
 				rid: row.rid,
 				locator: { kind: "csv", record: row.rid + 1, startLine: row.rid + 1 },
-				cells: Object.fromEntries(
-					snapshot.columns.map((col, i) => [
-						col.columnId,
-						decodeColumnarCell(row.values[i] ?? null, col),
-					]),
-				),
-			}),
-		),
+				cells,
+			};
+		}),
 	};
 }
 
@@ -515,6 +536,7 @@ async function runGlobalPreScan(
 		const keyBytesRef = { value: 0 };
 		let afterRid = 0;
 
+		let scanned = 0;
 		const fillNums: number[] = [];
 		let fillSum = 0;
 		let fillCount = 0;
@@ -525,6 +547,19 @@ async function runGlobalPreScan(
 		for (;;) {
 			checkCancelled();
 			const raw = await stage.readRaw(afterRid, pageSize);
+			scanned += raw.length;
+			if (
+				scanned > snapshot.rowCount ||
+				!completePage(raw, afterRid, snapshot.columns.length)
+			)
+				return {
+					ok: false,
+					fault: createFault({
+						code: "UNVERIFIABLE",
+						phase: "VERIFY",
+						reason: "raw_readback_incomplete",
+					}),
+				};
 			const lastRid = raw.at(-1)?.rid;
 			if (lastRid === undefined && (afterRid > 0 || snapshot.rowCount > 0))
 				break;
@@ -642,6 +677,15 @@ async function runGlobalPreScan(
 			afterRid = lastRid;
 		}
 
+		if (scanned !== snapshot.rowCount)
+			return {
+				ok: false,
+				fault: createFault({
+					code: "UNVERIFIABLE",
+					phase: "VERIFY",
+					reason: "raw_readback_incomplete",
+				}),
+			};
 		if (target.op === "fill_missing" && target.source.kind === "statistic") {
 			let fillCell: CanonicalCell | null = null;
 			if (target.source.stat === "median" && fillNums.length > 0) {
@@ -772,6 +816,11 @@ export async function verifyColumnarReadback(
 	for (;;) {
 		checkCancelled();
 		const raw = await stage.readRaw(afterRid, pageSize);
+		if (
+			sourceCount + raw.length > snapshot.rowCount ||
+			!completePage(raw, afterRid, snapshot.columns.length)
+		)
+			return unavailable("raw_readback_incomplete");
 		const lastRid = raw.at(-1)?.rid;
 		if (lastRid === undefined && (afterRid > 0 || snapshot.rowCount > 0)) break;
 		let state = buildPageState(raw, snapshot, empty);
@@ -829,6 +878,8 @@ export async function verifyColumnarReadback(
 			const actual = observed[i];
 			if (!actual || actual.rid !== expected.rid)
 				return mismatch("rid_identity_mismatch", { rid: expected.rid });
+			if (actual.values.length !== state.columns.length)
+				return mismatch("schema_mismatch");
 			for (const [ordinal, col] of state.columns.entries()) {
 				if (
 					encodeCell(expected.cells[col.columnId]) !== actual.values[ordinal]

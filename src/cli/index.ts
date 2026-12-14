@@ -397,9 +397,25 @@ function main(): number {
 		const results: Array<Record<string, unknown>> = [];
 		let worstExitCode = 0;
 
+		// Reserve original stems before allocating names for mixed-format batches.
+		const key = (name: string) => name.normalize("NFC").toLowerCase();
+		const stems = entries.map((entry) => path.parse(entry.name).name);
+		const reserved = new Set<string>();
+		const duplicates = new Set<string>();
+		for (const stem of stems) {
+			const id = key(stem);
+			if (reserved.has(id)) duplicates.add(id);
+			reserved.add(id);
+		}
 		for (const entry of entries) {
 			const inputPath = path.join(inDir, entry.name);
-			const stem = path.basename(entry.name, path.extname(entry.name));
+			let stem = path.parse(entry.name).name;
+			if (duplicates.has(key(stem))) {
+				stem = entry.name;
+				let suffix = 2;
+				while (reserved.has(key(stem))) stem = `${entry.name}-${suffix++}`;
+				reserved.add(key(stem));
+			}
 			const outPath = path.join(outDir, `${stem}.verified.${format}`);
 			const res = runVerifiedPipelineHeadless({
 				inputPath,

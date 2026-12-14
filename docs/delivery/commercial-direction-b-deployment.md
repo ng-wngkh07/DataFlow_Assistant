@@ -9,6 +9,12 @@ Tài liệu triển khai sản xuất cho **KNdataflow (Hướng C + B)** sau kh
 - **BYOK (Bring Your Own Key):** Hỗ trợ header `X-DataFlow-BYOK-Provider: gemini | groq` và `X-DataFlow-BYOK-Key: <key>`. Yêu cầu BYOK đi trực tiếp tới provider upstream của khách hàng, **bỏ qua cache dùng chung và rate-limit dùng chung của edge**, và **không bao giờ lưu khóa vào log, cache hay disk**.
 - **DuckDB-WASM Columnar & OPFS:** `createLocalDuckDbRuntime` hỗ trợ `opfsPath` để giảm áp lực RAM với tập lớn `>= 5 MiB` / Parquet / JSON lớn, tự fallback im lặng về `:memory:` khi trình duyệt hoặc Worker không cấp OPFS.
 
+### Đóng gói Parquet
+
+Chạy `npm run build` trước khi phát hành. Hook `prebuild` và `predev` gọi [prepare-parquet.mjs](../../config/prepare-parquet.mjs). Lần chuẩn bị đầu tiên cần truy cập kho extension chính thức của DuckDB hoặc có sẵn hai tệp đã xác thực trong `public/duckdb/v1.5.4/wasm_{eh,mvp}/parquet.duckdb_extension.wasm`. Script kiểm SHA-256 cho cả cache và nội dung tải mới, dừng nếu sai. Khi nâng DuckDB, kiểm phiên bản engine và ABI rồi cập nhật cả hai digest sau khi xác thực nguồn.
+
+Phục vụ toàn bộ `dist/`, gồm `/duckdb/` cùng origin. Không chuyển hướng đường dẫn này sang CDN hoặc trang HTML. Giữ kiểm chữ ký của DuckDB. Với server loopback, máy có thể ngắt Internet và vẫn lấy được các tệp này. Nếu triển khai từ xa, tải theo yêu cầu từ cùng origin vẫn cần máy chủ hoặc cache cục bộ.
+
 ## 2. Self-Hosted Node Server & Loopback OCR Sidecar
 
 - Chạy production server local-first:
@@ -54,6 +60,10 @@ Quy ước exit code cho CI/CD:
 - `2`: Quality Gate trả trạng thái `FAIL` khi bật `--fail-on-gate`.
 - `3`: Independent Verifier từ chối kết quả (`VERIFY_FAILED` / `UNVERIFIABLE`).
 
+Khi nhiều tệp trong một batch có cùng tên gốc, CLI giữ phần mở rộng nguồn để phân biệt kết quả, audit và manifest. Ví dụ, `sales.csv` và `sales.xlsx` tạo `sales.csv.verified.csv` và `sales.xlsx.verified.csv`. Tên vẫn trùng sau chuẩn hóa Unicode và chữ thường được thêm số thứ tự. Tên gốc duy nhất giữ quy ước cũ. Đọc `outputPath` trong `batch-summary.json` để lấy đúng đường dẫn.
+
+CI cần đọc mã thoát trước khi công bố tệp. Mã 2 vẫn có thể đi kèm tệp đã xác minh để điều tra. SHA-256 giúp kiểm tra toàn vẹn khi có digest tham chiếu tin cậy và không xác thực danh tính người ký.
+
 ## 4. Deterministic MCP Server (`kndf-mcp`)
 
 Source tại [`src/mcp/server.ts`](../../src/mcp/server.ts) — JSON-RPC 2.0 qua stdio với rào giam thư mục `--root <dir>` (kiểm chứng `fs.realpathSync`, chặn thoát `..` và symlink trỏ ra ngoài) và quét prompt-injection.
@@ -79,6 +89,10 @@ Source tại [`src/mcp/server.ts`](../../src/mcp/server.ts) — JSON-RPC 2.0 qua
 3. `kndf_preview_recipe` — chạy thử trong RAM với Independent Verifier đầy đủ, trả tác động & Quality Gate.
 4. `kndf_run_verified_recipe` — ghi kết quả sạch, audit HTML, rejected CSV và signed manifest `kndf.audit.v1` trong `--root`.
 5. `kndf_export_sql` — biên dịch ra DuckDB SQL xác định.
+
+### Lỗi giao thức stdio
+
+Mỗi dòng chứa một thông điệp JSON-RPC 2.0. JSON sai cú pháp trả `-32700`, yêu cầu không hợp lệ trả `-32600` và tham số gọi tool không đúng cấu trúc trả `-32602`. Kiểm tra bằng một `ping` hợp lệ tiếp theo trên cùng tiến trình. Thông báo hợp lệ không mang id không nhận phản hồi.
 
 ## 5. Offline Ed25519 Licensing (`community | pro | team`)
 

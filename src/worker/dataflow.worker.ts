@@ -1275,53 +1275,6 @@ async function handleMessage(msg: Record<string, unknown>) {
 			return;
 		}
 
-		if (op === "EXPORT" && payload.format === "parquet") {
-			const wsKey = scheduler.getWorkspaceKey();
-			const runId = String(payload.runId ?? "");
-			const run = scheduler.getVerifiedRun(runId);
-			if (
-				Number(msg.generation) !== generation ||
-				!wsKey ||
-				Number(msg.epoch) !== wsKey.epoch ||
-				msg.revision !== wsKey.revision ||
-				!run
-			) {
-				self.postMessage({
-					v: 1,
-					requestId: String(msg.requestId ?? ""),
-					generation,
-					epoch: Number(msg.epoch ?? 0),
-					revision: wsKey?.revision,
-					status: "ERROR",
-					error: createFault({
-						code: "EXPORT_FAILED",
-						reason: "unverified_or_missing_run",
-						phase: "EXPORT",
-					}),
-				});
-				return;
-			}
-			if (!columnarSession) columnarSession = new DuckDbColumnarSession();
-			const exp = await columnarSession.exportCanonicalRowsParquetBytes(
-				run.manifest.columns,
-				run.rows,
-			);
-			const data = { format: "parquet", ...exp };
-			self.postMessage(
-				{
-					v: 1,
-					requestId: String(msg.requestId ?? ""),
-					generation,
-					epoch: wsKey.epoch,
-					revision: wsKey.revision,
-					status: "OK",
-					data,
-				},
-				transferableForExportData(data),
-			);
-			return;
-		}
-
 		if (op === "INVALIDATE_DRAFT") {
 			columnarDraftSeq = Math.max(
 				columnarDraftSeq,

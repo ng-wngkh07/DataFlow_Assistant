@@ -161,6 +161,19 @@ export async function createLocalDuckDbRuntime(options?: {
 	}
 
 	const conn = await db.connect();
+	// Keep DuckDB's signature checks and forbid fallback to the public registry.
+	try {
+		const repository = new URL("/duckdb", self.location.origin).href.replaceAll(
+			"'",
+			"''",
+		);
+		await conn.query(
+			`SET custom_extension_repository='${repository}'; SET autoinstall_extension_repository='${repository}';`,
+		);
+	} catch (error) {
+		await db.terminate();
+		throw error;
+	}
 
 	return {
 		db,

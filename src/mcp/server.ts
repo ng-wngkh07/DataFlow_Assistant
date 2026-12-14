@@ -546,16 +546,21 @@ function startServer(): void {
 			return;
 		}
 
-		const id = req.id;
-		const method = req.method;
-		if (!method) {
-			if (id !== undefined) {
-				sendJsonRpc({
-					jsonrpc: "2.0",
-					id,
-					error: { code: -32600, message: "Invalid Request" },
-				});
-			}
+		const id = req?.id;
+		const method = req?.method;
+		const validId =
+			id === undefined || typeof id === "string" || Number.isSafeInteger(id);
+		if (
+			req?.jsonrpc !== "2.0" ||
+			!validId ||
+			typeof method !== "string" ||
+			!method
+		) {
+			sendJsonRpc({
+				jsonrpc: "2.0",
+				id: validId ? (id ?? null) : null,
+				error: { code: -32600, message: "Invalid Request" },
+			});
 			return;
 		}
 
@@ -592,12 +597,25 @@ function startServer(): void {
 		}
 
 		if (method === "tools/call") {
-			const params = req.params ?? {};
-			const toolName = typeof params.name === "string" ? params.name : "";
-			const toolArgs =
-				params.arguments && typeof params.arguments === "object"
-					? (params.arguments as Record<string, unknown>)
-					: {};
+			const params = req.params;
+			if (
+				!params ||
+				typeof params.name !== "string" ||
+				!params.name ||
+				(params.arguments !== undefined &&
+					(!params.arguments ||
+						typeof params.arguments !== "object" ||
+						Array.isArray(params.arguments)))
+			) {
+				sendJsonRpc({
+					jsonrpc: "2.0",
+					id,
+					error: { code: -32602, message: "Invalid params" },
+				});
+				return;
+			}
+			const toolName = params.name;
+			const toolArgs = (params.arguments ?? {}) as Record<string, unknown>;
 			try {
 				const outcome = handleToolCall(rootReal, toolName, toolArgs);
 				sendJsonRpc({
@@ -637,10 +655,6 @@ function startServer(): void {
 			id,
 			error: { code: -32601, message: `Method not found: ${method}` },
 		});
-	});
-
-	rl.on("close", () => {
-		process.exit(0);
 	});
 }
 
