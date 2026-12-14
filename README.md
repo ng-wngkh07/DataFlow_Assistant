@@ -95,7 +95,7 @@ Chỉ đặt dữ liệu được phép xử lý trong thư mục này. Dùng `k
 
 ## Phân phối DuckDB khi mở trang
 
-Mặc định `npm run start` và bản tĩnh trong `dist/` chỉ dùng tài nguyên cùng nguồn. Khi được phép kết nối ra ngoài, chạy `DATAFLOW_WASM_CDN=1 npm run start` sau khi build. Máy chủ Node khởi động worker song song với giao diện. Chỉ worker đầu tiên được thử tải một bản WASM phù hợp từ jsDelivr trong lúc khởi tạo. Khi bật tiết kiệm dữ liệu và trình duyệt báo được trạng thái này, ứng dụng bỏ qua tải trước.
+Mặc định `npm run start` và bản tĩnh trong `dist/` chỉ dùng tài nguyên cùng nguồn. Khi được phép kết nối ra ngoài, chạy `DATAFLOW_WASM_CDN=1 npm run start` sau khi build. Khi bật tùy chọn này, giữ thư mục `dist-bootstrap/` cạnh `dist/` từ cùng bản build. Máy chủ Node dùng trang khởi tạo riêng để khởi động worker song song với giao diện. Chỉ worker đầu tiên được thử tải một bản WASM phù hợp từ jsDelivr trong lúc khởi tạo. Khi bật tiết kiệm dữ liệu và trình duyệt báo được trạng thái này, ứng dụng bỏ qua tải trước.
 
 Ứng dụng kiểm tra SHA-256 trước khi dùng bản tải từ CDN hoặc bộ nhớ đệm. Nếu CDN bị chặn, sai nội dung hoặc quá 8 giây, worker dùng tệp cùng nguồn. Luôn giữ cả hai bản EH và MVP trên máy chủ. Muốn tắt kết nối CDN, bỏ biến môi trường rồi khởi động lại máy chủ và mở lại trang. Khi triển khai nội bộ, giữ cấu hình mặc định và kiểm tra mạng bằng hồ sơ mới.
 

@@ -42,7 +42,7 @@ CSV lớn có header và các trường được bao nháy đồng nhất có th
 
 ### Khởi động worker và tải tài nguyên
 
-Máy chủ Node trả HTML nén khi hỗ trợ Brotli, yêu cầu xác thực lại HTML và khởi động worker có tên tệp gắn hash song song với UI. Client tiếp nhận worker này một lần. Worker chọn đúng một biến thể DuckDB. Khi trình duyệt cho phép, worker chuẩn bị module ngay lúc khởi động. Lượt mở bảng đồng thời dùng chung Promise theo URL có hash. Mỗi runtime tạo và thu hồi URL blob riêng. Cache Storage chỉ chứa module, tách khỏi tệp nhập và dữ liệu OPFS. Nếu trình duyệt báo tiết kiệm dữ liệu, worker đợi đến khi cần DuckDB. Lỗi cache không được làm mất nội dung đã tải thành công.
+Máy chủ Node yêu cầu xác thực lại HTML. Nếu bật CDN, máy chủ chọn trang dựng sẵn từ dist-bootstrap/ ngoài thư mục tĩnh mặc định. Trang này khởi động worker có tên tệp gắn hash song song với UI. Client tiếp nhận worker này một lần. Worker chọn đúng một biến thể DuckDB. Khi trình duyệt cho phép, worker chuẩn bị module ngay lúc khởi động. Lượt mở bảng đồng thời dùng chung Promise theo URL có hash. Mỗi runtime tạo và thu hồi URL blob riêng. Cache Storage chỉ chứa module, tách khỏi tệp nhập và dữ liệu OPFS. Nếu trình duyệt báo tiết kiệm dữ liệu, worker đợi đến khi cần DuckDB. Lỗi cache không được làm mất nội dung đã tải thành công.
 
 Giao diện tải sơ đồ và biểu đồ theo bước sử dụng. Thư viện tạo tệp Excel mẫu được tải khi chọn mẫu đó. Máy chủ đóng gói sẵn Brotli cho cả EH và MVP. Việc phân tuyến dữ liệu, kiểm chứng toàn bộ dòng và duyệt kế hoạch vẫn theo hợp đồng worker hiện tại.
 

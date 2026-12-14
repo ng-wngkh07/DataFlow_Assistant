@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { duckDbVersion, pins } from "../src/worker/duckdb-pins.ts";
-import { readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliCompressSync, constants } from "node:zlib";
@@ -16,6 +16,25 @@ for (const [variant, pin] of Object.entries(pins)) {
 	if (bytes.length !== pin.size || createHash("sha256").update(bytes).digest("hex") !== pin.digest)
 		throw new Error("DuckDB pin mismatch for " + variant);
 }
+// Keep the optional launch page outside the default static root.
+const workers = files.filter(name => /^dataflow\.worker-[\w-]{8}\.js$/.test(name));
+if (workers.length !== 1) throw new Error("Expected one DataFlow worker");
+const html = await readFile(join(dir, "..", "index.html"), "utf8");
+const host = join(dir, "..", "..", "dist-bootstrap");
+await mkdir(host, { recursive: true });
+const bootstrap = `<script>
+try {
+  const worker = new Worker("/assets/${workers[0]}", {type:"module", name:"dataflow-wasm-bootstrap"});
+  window.__dataFlowStartup = worker;
+  worker.addEventListener("error", () => {
+    if (window.__dataFlowStartup === worker) {
+      delete window.__dataFlowStartup;
+      worker.terminate();
+    }
+  }, {once:true});
+} catch {}
+</script>`;
+	await writeFile(join(host, "index.html"), html.replace("</head>", bootstrap + "</head>"));
 for (const name of files) {
 	if (![".js", ".css", ".wasm"].includes(extname(name))) continue;
 	const path = join(dir, name);

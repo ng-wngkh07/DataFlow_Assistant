@@ -25,7 +25,9 @@ jobs:
       - run: npm run verify:code
       - run: npm run build
       - name: Scan browser distribution
-        run: '"$(go env GOPATH)/bin/gitleaks" dir --config .gitleaks.toml --redact dist'
+        run: |
+          "$(go env GOPATH)/bin/gitleaks" dir --config .gitleaks.toml --redact dist
+          "$(go env GOPATH)/bin/gitleaks" dir --config .gitleaks.toml --redact dist-bootstrap
       - name: Deliver verified Mac-host package
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
@@ -33,7 +35,7 @@ jobs:
           name: dataflow-host-${{ github.sha }}
           path: |
             dist/
-            config/entry-page.mjs
+            dist-bootstrap/
             config/static-assets.mjs
             config/serve.mjs
             config/edge-api.mjs
