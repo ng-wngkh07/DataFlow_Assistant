@@ -1,4 +1,4 @@
-import { Component, lazy, type ReactNode, Suspense, useEffect } from "react";
+import { Component, lazy, type ReactNode, Suspense } from "react";
 import { AiConsentModal } from "./components/AiConsentModal.tsx";
 import { ImportStage } from "./components/ImportStage.tsx";
 import { OnboardingGuide } from "./components/OnboardingGuide.tsx";
@@ -68,27 +68,6 @@ class WorkspaceErrorBoundary extends Component<
 
 export function App() {
 	const ws = useDataFlowWorkspace();
-
-	useEffect(() => {
-		const w = window as unknown as {
-			requestIdleCallback?: (
-				cb: () => void,
-				opts?: { timeout: number },
-			) => number;
-			cancelIdleCallback?: (id: number) => void;
-		};
-		const warm = () => {
-			void import("../worker/duckdb-runtime.ts")
-				.then((m) => m.warmDuckDbCache())
-				.catch(() => undefined);
-		};
-		if (typeof w.requestIdleCallback === "function") {
-			const id = w.requestIdleCallback(warm, { timeout: 2500 });
-			return () => w.cancelIdleCallback?.(id);
-		}
-		const timer = window.setTimeout(warm, 800);
-		return () => window.clearTimeout(timer);
-	}, []);
 
 	return (
 		<WorkspaceErrorBoundary>

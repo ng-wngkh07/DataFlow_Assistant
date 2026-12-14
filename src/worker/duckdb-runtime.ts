@@ -12,75 +12,64 @@ export interface DuckDbRuntime {
 	close(): Promise<void>;
 }
 
-// Some browsers evict the large WASM response from their HTTP cache between
-// workspaces. Keep only the selected, content-hashed engine in Cache Storage.
-async function cachedModule(url: URL, variant: DuckDbRuntime["variant"]) {
+// One worker owns both speculative and on-demand loads. Share a Blob, never a
+// revocable URL, so concurrent consumers can finish independently.
+const loading = new Map<string, Promise<Blob>>();
+function loadModule(url: URL, variant: DuckDbRuntime["variant"]) {
+	const key = url.href;
+	const pending = loading.get(key);
+	if (pending) return pending;
+	const request = readModule(url, variant).finally(() => loading.delete(key));
+	loading.set(key, request);
+	return request;
+}
+
+async function readModule(url: URL, variant: DuckDbRuntime["variant"]) {
+	let cache: Cache | undefined;
 	try {
-		const cache = await caches.open(`kndataflow-duckdb-${variant}`);
+		cache = await caches.open(`kndataflow-duckdb-${variant}`);
 		const hit = await cache.match(url);
-		if (hit) return URL.createObjectURL(await hit.blob());
-		const response = await fetch(url);
-		if (
-			!response.ok ||
-			response.headers.get("content-type")?.split(";")[0] !== "application/wasm"
-		)
-			return url.href;
-		const blob = await response.blob();
+		if (hit) return await hit.blob();
+	} catch {
+		// Cache Storage can be unavailable in private browsing.
+	}
+	const response = await fetch(url);
+	if (
+		!response.ok ||
+		response.headers.get("content-type")?.split(";")[0] !== "application/wasm"
+	)
+		throw new Error("DuckDB module unavailable");
+	const blob = await response.blob();
+	if (cache) {
 		try {
 			await cache.put(
 				url,
 				new Response(blob, { headers: { "Content-Type": "application/wasm" } }),
 			);
-			for (const key of await cache.keys()) {
+			for (const key of await cache.keys())
 				if (key.url !== url.href) await cache.delete(key);
-			}
 		} catch {
-			// Quota or private mode can disallow persistence while the download is usable.
+			// Quota exhaustion must not discard a usable download.
 		}
-		return URL.createObjectURL(blob);
-	} catch {
-		return url.href;
 	}
+	return blob;
 }
 
-/**
- * Pre-warms only the local same-origin DuckDB-WASM module into Cache Storage during browser idle.
- * No-op if Cache Storage is blocked/unavailable or if module is already cached.
- */
-export async function warmDuckDbCache(): Promise<void> {
-	if (
-		typeof window === "undefined" ||
-		typeof caches === "undefined" ||
-		typeof WebAssembly === "undefined"
-	) {
+function selectLocalBundle() {
+	return duckdb.selectBundle({
+		mvp: { mainModule: mvpWasmUrl, mainWorker: mvpWorkerUrl },
+		eh: { mainModule: ehWasmUrl, mainWorker: ehWorkerUrl },
+	});
+}
+
+export async function warmDuckDbCache() {
+	if (typeof caches === "undefined" || typeof WebAssembly === "undefined")
 		return;
-	}
-	try {
-		const selected = await duckdb.selectBundle({
-			mvp: { mainModule: mvpWasmUrl, mainWorker: mvpWorkerUrl },
-			eh: { mainModule: ehWasmUrl, mainWorker: ehWorkerUrl },
-		});
-		if (!selected.mainModule) return;
-		const variant: DuckDbRuntime["variant"] =
-			selected.mainModule === ehWasmUrl ? "eh" : "mvp";
-		const url = new URL(selected.mainModule, window.location.origin);
-		const cache = await caches.open(`kndataflow-duckdb-${variant}`);
-		if (await cache.match(url)) return;
-		const response = await fetch(url);
-		if (
-			!response.ok ||
-			response.headers.get("content-type")?.split(";")[0] !== "application/wasm"
-		) {
-			return;
-		}
-		const blob = await response.blob();
-		await cache.put(
-			url,
-			new Response(blob, { headers: { "Content-Type": "application/wasm" } }),
-		);
-	} catch {
-		// Ignore quota/private-mode/offline errors during opportunistic idle pre-warm
-	}
+	const { mainModule } = await selectLocalBundle();
+	await loadModule(
+		new URL(mainModule, self.location.origin),
+		mainModule === ehWasmUrl ? "eh" : "mvp",
+	);
 }
 
 /**
@@ -96,18 +85,7 @@ export async function createLocalDuckDbRuntime(options?: {
 		);
 	}
 
-	const bundles: duckdb.DuckDBBundles = {
-		mvp: {
-			mainModule: mvpWasmUrl,
-			mainWorker: mvpWorkerUrl,
-		},
-		eh: {
-			mainModule: ehWasmUrl,
-			mainWorker: ehWorkerUrl,
-		},
-	};
-
-	const selected = await duckdb.selectBundle(bundles);
+	const selected = await selectLocalBundle();
 	if (!selected.mainWorker) {
 		throw new Error(
 			"BROWSER_UNSUPPORTED: No compatible local DuckDB-WASM worker bundle",
@@ -118,10 +96,13 @@ export async function createLocalDuckDbRuntime(options?: {
 	const logger = new duckdb.VoidLogger();
 	const db = new duckdb.AsyncDuckDB(logger, worker);
 	const variant = selected.mainModule === ehWasmUrl ? "eh" : "mvp";
-	const moduleUrl = await cachedModule(
-		new URL(selected.mainModule, self.location.origin),
-		variant,
-	);
+	const url = new URL(selected.mainModule, self.location.origin);
+	let moduleUrl = url.href;
+	try {
+		moduleUrl = URL.createObjectURL(await loadModule(url, variant));
+	} catch {
+		// Keep DuckDB's URL loader as a fallback after a failed speculative load.
+	}
 	try {
 		await db.instantiate(moduleUrl);
 	} catch (error) {
