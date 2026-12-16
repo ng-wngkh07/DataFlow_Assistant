@@ -617,7 +617,13 @@ export function ImportStage({ ws }: ImportStageProps) {
 				</section>
 
 				{/* Full-Width Source Data Preview */}
-				<section className="kn-surface p-4 flex flex-col gap-3">
+				<section
+					className="kn-surface p-4 flex flex-col gap-3"
+					aria-busy={ws.rawGrid.loading}
+					inert={
+						ws.rawGrid.loading || (!ws.profileReport && Boolean(ws.busyLabel))
+					}
+				>
 					<div className="flex items-center justify-between gap-2 flex-wrap">
 						<div className="flex items-center gap-2">
 							<h2 className="text-[14px] font-bold m-0">

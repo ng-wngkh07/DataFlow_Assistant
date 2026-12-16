@@ -75,7 +75,10 @@ if (HTMLScriptElement.supports?.("importmap")) {
   document.head.appendChild(map);
 }
 </script><script type="module">import "/assets/${entry[1]}"</script>`;
-	const page = html.replace(helper[0], "").replace(css[0], "")
+	// Keep favicon discovery from opening another stream during navigation.
+	const icon = await readFile(join(dir, "..", "favicon.svg"), "utf8");
+	const page = html.replace('href="/favicon.svg"', 'href="data:image/svg+xml,' + encodeURIComponent(icon) + '"')
+		.replace(helper[0], "").replace(css[0], "")
 		.replace(entry[0], () => startup + "<style>" + style + "</style>" + ui);
 	await writeFile(join(host, "funnel.html.br"), brotliCompressSync(page, {
 		params: { [constants.BROTLI_PARAM_QUALITY]: 11 },

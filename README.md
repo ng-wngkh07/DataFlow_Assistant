@@ -36,6 +36,10 @@ CSV từ 25.000 dòng hoặc 5 MiB đi theo luồng DuckDB. Trình duyệt chọ
 
 Trần đầu vào gồm 2 triệu dòng, 200 cột và 20 triệu ô, áp dụng đồng thời. CSV tối đa 200 MiB, JSON 100 MiB, XLSX 25 MiB trước giải nén. Xem [giới hạn đầy đủ](docs/product/requirements.md) trước khi lên kế hoạch xử lý hàng loạt. Dung lượng bộ nhớ thực tế phụ thuộc thiết bị và các bước trong kế hoạch.
 
+Ví dụ, bảng 10 cột chạm trần 20 triệu ô ở 2 triệu dòng. Với 100 cột, giới hạn tương ứng là 200.000 dòng. Tệp nhiều văn bản dài có thể chạm trần dung lượng sớm hơn. Khi vượt ngưỡng, chia tệp theo bản ghi và giữ tiêu đề ở mỗi phần. Nếu cần phát hiện trùng trên toàn bộ dữ liệu, hãy kiểm tra thêm các bản ghi trùng giữa các phần.
+
+Khi nhập bảng lớn, bạn có thể thấy những dòng đầu trong lúc ứng dụng vẫn đang phân tích. Hãy đối chiếu số dòng nguồn, đợi thông báo đã nạp và kiểm tra các cảnh báo trước khi làm sạch. Để đánh giá máy dùng trong triển khai, đo riêng thời gian hiện bảng và thời gian hoàn tất phân tích với tệp có số cột, độ dài văn bản và tỷ lệ trùng tương tự dữ liệu thực.
+
 ## Chạy từ mã nguồn
 
 Dùng Git, npm và Node.js hiện đại có hỗ trợ chạy TypeScript trực tiếp. CI dùng Node 24. Trên macOS Apple Silicon có Homebrew, chạy `export PATH="/opt/homebrew/bin:$PATH"` trước các lệnh nếu máy có nhiều bản Node.
