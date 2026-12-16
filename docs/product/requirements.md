@@ -4,6 +4,8 @@
 
 ## 1. Phạm vi, đầu vào và đầu ra
 
+DF-DOC01 mở thêm [nhánh tài liệu và ảnh](../algorithms/document-review.md). Cam kết ngoại tuyến áp dụng cho bảng tại máy. OCR máy chủ, đánh giá đoạn trích, gợi ý AI và đồng bộ riêng cần lựa chọn rõ ràng theo từng phạm vi chia sẻ. Không nhận tệp ZIP độc lập.
+
 Ứng dụng web Live URL dành cho người làm việc với bảng bán hàng, CRM, marketing, tài chính, kho và bảng tổng quát. Một lần nhập xử lý một bảng từ CSV UTF-8, một sheet hiển thị trong XLSX hoặc một mảng đối tượng JSON. Hệ thống hướng dẫn xác định cách đọc, chẩn đoán, tạo workflow làm sạch, xem tác động, duyệt, thực thi, kiểm chứng, phân tích và tải kết quả. Nguồn luôn truy được đến tọa độ ban đầu trong phiên.
 
 | ID | Yêu cầu bắt buộc |
@@ -81,7 +83,7 @@ Sau khi kiểm chứng, Kết quả mở nhật ký lần chạy và cho lọc t
 
 POST `/api/plan` hỗ trợ `AiGoalEnumSchema` đầy đủ (bao gồm `create_calculated_column` với `formulaSpec` tùy chọn dùng alias `p1..p40`, `extract_code_pattern`, `group_and_aggregate`, `filter_rows`, `rename_column`) trong một request logic. POST `/api/suggest` hỗ trợ hai nhánh `OUTLIER` và `PLAN_CHANGE` với schema phân biệt chặt chẽ sau consent. Điều hướng editor, micro-profiling, outlier preview và thực thi luôn ở máy. Prompt VI/EN được chuyển cục bộ sang intent hữu hạn và `FormulaExprAst`. Tên file, nhãn gốc, prompt nguyên văn, giá trị ô tùy ý, PII và phân phối chính xác giữ tại máy.
 
-Mẫu danh mục tùy chọn dùng token đại diện trong danh mục công khai do ứng dụng đăng ký. Xếp theo tần suất, dừng khi bao phủ ít nhất 95% số dòng không thiếu hoặc đủ 25 token/cột. Hiển thị coverage thực, xem chính xác payload và cho bỏ phần danh mục. Alias và giá trị hiếm vẫn được xét trên toàn phạm vi tại máy. Gateway đọc cache 24h theo canonical digest tối giản **trước** bước kiểm tra rate limit, bỏ dấu rào markdown trước `.strict()` Zod, định tuyến `GeminiProviderAdapter` → `GroqLlamaProviderAdapter` trong tổng hạn `12s` (`5,5s` + `4,5s`, `0` retry khi `429`), và chỉ trả đề xuất typed qua validation ở cả edge và worker. Luồng cục bộ 0-token tiếp tục liền mạch (kèm badge `origin`) khi AI lỗi, bận hoặc mất mạng. [Hợp đồng gateway](../contracts/interfaces.md) và [workflow AI](../algorithms/ai-assistance.md) mô tả chi tiết.
+Mẫu danh mục tùy chọn dùng token đại diện trong danh mục công khai do ứng dụng đăng ký. Xếp theo tần suất, dừng khi bao phủ ít nhất 95% số dòng không thiếu hoặc đủ 25 token/cột. Hiển thị coverage thực, xem chính xác payload và cho bỏ phần danh mục. Alias và giá trị hiếm vẫn được xét trên toàn phạm vi tại máy. Lượt hỏi AI đã xác nhận yêu cầu kết quả mới. Ưu tiên Gemini, sau đó Study-Agent MLX nội bộ nếu khả dụng. Quy tắc ngoại tuyến không được tính là mô hình. Xem [hợp đồng gateway](../contracts/interfaces.md).
 
 ## 7. Phát hành
 
@@ -94,3 +96,9 @@ Khi người dùng mở tài khoản cục bộ, mỗi lần xuất CSV hoặc X
 ## Làm sạch thể loại và tạo dashboard khi xuất
 
 Bước extract_code_pattern với chiến lược json_dict_array đọc trường name và sinh cột dẫn xuất. Mỗi dòng phim giữ nguyên cột nguồn và doanh thu. Người dùng duyệt yêu cầu AI trước khi gửi. Tại bước xuất, đề xuất biểu đồ gắn với lần chạy đã kiểm chứng. Worker tính các chuỗi số liệu trong máy và đưa biểu đồ vào báo cáo HTML mở được ngoại tuyến.
+
+### Đối chiếu, ngoại lệ và điều kiện xuất
+
+- Người dùng có thể [đối chiếu bản trích với CSV hoặc XLSX](../algorithms/document-review.md) bằng cặp khóa và giá trị, tải bằng chứng cục bộ và xem ô neo ảnh. Không tự ghi đè giá trị khi khóa lặp, mơ hồ hoặc cần OCR.
+- Kết quả lọc và loại trùng hiển thị nguyên nhân theo ngôn ngữ giao diện. CSV ngoại lệ luôn giữ mã máy đọc được và lời giải thích Việt, Anh. Không biến dòng bị loại theo quy tắc thành lỗi dữ liệu mặc định.
+- Chế độ yêu cầu AI khi xuất là tùy chọn theo phiên. Người dùng xác nhận gửi schema của lần chạy đã kiểm chứng. Chỉ phản hồi AI hợp lệ cho đúng lần chạy, kế hoạch và chính sách mới mở xuất. Tạo biểu đồ bằng quy tắc không đủ. Khi bật, xử lý từng bảng thay cho tải hàng loạt. Không cam kết AI xác minh từng giá trị.

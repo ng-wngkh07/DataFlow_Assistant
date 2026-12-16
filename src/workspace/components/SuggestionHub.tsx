@@ -658,7 +658,7 @@ export function SuggestionHub({
 									)}
 								</label>
 								<span className="kn-pill kn-pill-mint text-[10.5px]">
-									Offline · 0-token
+									{tr(ws.locale, "Quy tắc / AI", "Rules / AI")}
 								</span>
 							</div>
 

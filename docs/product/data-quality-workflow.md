@@ -1,10 +1,15 @@
 # Workflow tổng thể DataFlow Assistant
 
+[Nhánh tài liệu và ảnh](../algorithms/document-review.md) giữ bản trích tách khỏi dữ liệu bảng cho tới khi được chọn.
+
 [Đặc tả](requirements.md) và [giao thức worker](../contracts/worker-protocol.md) dùng chung cho mọi công đoạn. Mỗi công đoạn bàn giao DTO có version và trạng thái tiếp tục.
 
 ```mermaid
 flowchart TD
-    I["Nhập file"] --> G{"Qua cổng nhập"}
+    I["Chọn chế độ"] --> D["Tài liệu và ảnh"]
+    D --> E["Đối chiếu bản trích"]
+    E -->|Chọn chuyển sang bảng| G
+    I -->|Bảng| G{"Qua cổng nhập"}
     G -->|Cần lựa chọn| N["Xác nhận cách đọc"]
     N --> G
     G -->|Đạt| F["Hồ sơ và chẩn đoán"]

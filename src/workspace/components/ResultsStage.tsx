@@ -10,6 +10,7 @@ import {
 	TrendingUp,
 } from "lucide-react";
 import { describeStepHuman, evaluateQualityGate } from "../../domain/index.ts";
+import { rejectionReason } from "../../domain/rejection.ts";
 import type { WorkspaceController } from "../controller/useDataFlowWorkspace.ts";
 import { tr } from "../i18n.ts";
 import { DashboardPanel } from "./DashboardPanel.tsx";
@@ -377,6 +378,15 @@ export function ResultsStage({ ws }: ResultsStageProps) {
 												>
 													-{eff.removedRowCount.toLocaleString()}{" "}
 													{tr(ws.locale, "dòng bị loại", "removed")} ·{" "}
+													{eff.removedRowCount > 0 && (
+														<p>
+															{rejectionReason(
+																stepObj,
+																manifest.columns,
+																ws.locale,
+															)}
+														</p>
+													)}
 													{eff.flaggedCellCount.toLocaleString()}{" "}
 													{tr(ws.locale, "ô gắn cờ", "flagged")}
 												</div>

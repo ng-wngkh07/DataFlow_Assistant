@@ -15,11 +15,14 @@ import {
 	buildDiagnosticQuickFix,
 	UNIVERSAL_FILE_ACCEPT,
 } from "../../domain/index.ts";
-import { STUDY_BRIDGE_FILE_ACCEPT } from "../controller/study-agent-bridge.ts";
+import type { Review } from "../controller/document-reader.ts";
+import { isPdfOrImageFile } from "../controller/study-agent-bridge.ts";
 import type { WorkspaceController } from "../controller/useDataFlowWorkspace.ts";
 import { formatDiagnosticTitle, tr } from "../i18n.ts";
 import { OFFLINE_SAMPLES } from "../samples.ts";
 import { DataGrid } from "./DataGrid.tsx";
+import { DocumentReview } from "./DocumentReview.tsx";
+import { Reconcile } from "./Reconcile.tsx";
 
 export interface ImportStageProps {
 	ws: WorkspaceController;
@@ -28,10 +31,82 @@ export interface ImportStageProps {
 export function ImportStage({ ws }: ImportStageProps) {
 	const fileInputRef = useRef<HTMLInputElement | null>(null);
 	const dropZoneRef = useRef<HTMLDivElement | null>(null);
-	const importFileRef = useRef(ws.importFile);
-	importFileRef.current = ws.importFile;
+	const [documents, setDocuments] = useState(false);
+	const [review, setReview] = useState<Review | null>(null);
+	const [media, setMedia] = useState<(File & { anchors: string[] })[]>([]);
+	const [reading, setReading] = useState(false);
+	const [page, setPage] = useState("");
+	const [pending, setPending] = useState<File | null>(null);
+	const [book, setBook] = useState<File | null>(null);
+	const [source, setSource] = useState<File | null>(null);
+	const [offsets, setOffsets] = useState<number[]>([]);
+	const session = useRef(0);
+	const choose = async (file: File, confirmed = false, start = 0) => {
+		const id = ++session.current;
+		setReview(null);
+		setPending(null);
+		ws.setStatusBanner(null);
+		if (!confirmed) {
+			setBook(null);
+			setMedia([]);
+		}
+		try {
+			if (!documents && !confirmed) {
+				if (
+					isPdfOrImageFile(file) ||
+					!UNIVERSAL_FILE_ACCEPT.split(",").includes(
+						"." + file.name.split(".").pop()?.toLowerCase(),
+					)
+				)
+					throw new Error("TABLE_FORMAT_REQUIRED");
+				if (/\.xlsx$/i.test(file.name)) {
+					setReading(true);
+					const reader = await import("../controller/document-reader.ts");
+					const images = await reader.workbookMedia(file).catch(() => []);
+					if (session.current !== id) return;
+					if (images.length) {
+						setBook(file);
+						setMedia(images);
+						return;
+					}
+				}
+				await ws.importFile(file);
+				return;
+			}
+			if (!confirmed && isPdfOrImageFile(file)) {
+				setPage("");
+				setPending(file);
+				return;
+			}
+			setReading(true);
+			const reader = await import("../controller/document-reader.ts");
+			const result = await reader.readDocument(file, start);
+			if (session.current === id) {
+				setSource(file);
+				setOffsets((prev) => [...prev.filter((x) => x < start), start]);
+			}
+			if (session.current === id) setReview(result);
+		} catch (err) {
+			if (session.current === id)
+				ws.setStatusBanner({
+					kind: "error",
+					text:
+						tr(
+							ws.locale,
+							"Không đọc được tệp. Kiểm tra chế độ và định dạng.",
+							"Check the selected mode and file format.",
+						) +
+						" " +
+						(err instanceof Error ? err.message : ""),
+				});
+		} finally {
+			if (session.current === id) setReading(false);
+		}
+	};
+	const importFileRef = useRef(choose);
+	importFileRef.current = choose;
 	const busyRef = useRef(Boolean(ws.busyLabel));
-	busyRef.current = Boolean(ws.busyLabel);
+	busyRef.current = Boolean(ws.busyLabel) || reading;
 	const [dragOver, setDragOver] = useState(false);
 	const [quickGoal, setQuickGoal] = useState(ws.promptText);
 
@@ -77,13 +152,17 @@ export function ImportStage({ ws }: ImportStageProps) {
 		<input
 			ref={fileInputRef}
 			type="file"
-			accept={`${UNIVERSAL_FILE_ACCEPT},${STUDY_BRIDGE_FILE_ACCEPT}`}
+			accept={
+				documents
+					? ".pdf,.png,.jpg,.jpeg,.webp,.txt,.md,.markdown,.log,.srt,.vtt,.docx,.pptx"
+					: UNIVERSAL_FILE_ACCEPT
+			}
 			className="hidden"
 			data-testid="file-upload-input"
-			disabled={Boolean(ws.busyLabel)}
+			disabled={reading || Boolean(ws.busyLabel)}
 			onChange={(e) => {
 				const file = e.target.files?.[0];
-				if (file) void ws.importFile(file);
+				if (file) void choose(file);
 				e.currentTarget.value = "";
 			}}
 		/>
@@ -237,6 +316,35 @@ export function ImportStage({ ws }: ImportStageProps) {
 							</div>
 						</div>
 					) : null}
+					<fieldset
+						className="grid grid-cols-2 gap-2 border-0 p-0"
+						aria-label={tr(ws.locale, "Loại dữ liệu", "Input type")}
+					>
+						{[false, true].map((doc) => (
+							<button
+								type="button"
+								key={String(doc)}
+								disabled={reading || !!ws.busyLabel}
+								aria-pressed={documents === doc}
+								className={
+									"kn-btn py-3 " + (documents === doc ? "kn-btn-primary" : "")
+								}
+								onClick={() => {
+									setDocuments(doc);
+									setPending(null);
+									setBook(null);
+									setReview(null);
+									setMedia([]);
+									ws.setStatusBanner(null);
+									ws.setNeedsInput(null);
+								}}
+							>
+								{doc
+									? tr(ws.locale, "Tài liệu & ảnh", "Documents & images")
+									: tr(ws.locale, "Bảng dữ liệu", "Tables")}
+							</button>
+						))}
+					</fieldset>
 					{/* Hero Dropzone */}
 					<section
 						ref={dropZoneRef}
@@ -263,21 +371,33 @@ export function ImportStage({ ws }: ImportStageProps) {
 
 						<div className="flex flex-col gap-1.5 max-w-lg">
 							<h1 className="text-[20px] font-bold m-0 tracking-tight">
-								{tr(
-									ws.locale,
-									"Chọn tệp để kiểm tra và làm sạch",
-									"Choose a spreadsheet to inspect and clean",
-								)}
+								{documents
+									? tr(
+											ws.locale,
+											"Đọc và đối chiếu tài liệu",
+											"Review document content",
+										)
+									: tr(
+											ws.locale,
+											"Chọn tệp để kiểm tra và làm sạch",
+											"Choose a spreadsheet to inspect and clean",
+										)}
 							</h1>
 							<p
 								className="text-[13px] m-0"
 								style={{ color: "var(--color-text-secondary)" }}
 							>
-								{tr(
-									ws.locale,
-									"Kéo thả CSV, TSV, Excel, JSON hoặc bảng văn bản. PDF và ảnh sẽ được gửi tới dịch vụ OCR trên máy chủ khi chọn tệp.",
-									"Drop a CSV, TSV, Excel, JSON or text table. PDF and image files are sent to the server’s OCR service when selected.",
-								)}
+								{documents
+									? tr(
+											ws.locale,
+											"PDF, PNG, JPG, WebP qua Study-Agent sau khi xác nhận. Đọc tại máy phần chữ chính của DOCX, PPTX, TXT, Markdown, LOG, SRT và VTT. Bỏ qua ảnh, ghi chú và đầu trang Office. Không nhận ZIP.",
+											"PDF and images use Study-Agent after confirmation. DOCX/PPTX body text, TXT, Markdown, LOG, SRT and VTT stay local. Office notes, headers and media excluded. No ZIP.",
+										)
+									: tr(
+											ws.locale,
+											"CSV, Excel, JSON, Parquet và các bảng văn bản. Ảnh nhúng trong XLSX được xem riêng. Không nhận ZIP.",
+											"CSV, Excel, JSON, Parquet and text tables. Review embedded XLSX images separately. No ZIP.",
+										)}
 							</p>
 						</div>
 
@@ -286,7 +406,7 @@ export function ImportStage({ ws }: ImportStageProps) {
 								type="button"
 								className="kn-btn kn-btn-primary px-5 py-2.5"
 								data-testid="choose-file-btn"
-								disabled={Boolean(ws.busyLabel)}
+								disabled={reading || Boolean(ws.busyLabel)}
 								onClick={() => fileInputRef.current?.click()}
 							>
 								<FileSpreadsheet size={16} />
@@ -302,62 +422,236 @@ export function ImportStage({ ws }: ImportStageProps) {
 						</div>
 					</section>
 
-					{/* 2x2 Sample Datasets */}
-					<section className="flex flex-col gap-3">
-						<div className="flex items-center justify-between gap-2">
-							<h2 className="text-[14px] font-bold m-0">
+					{reading && (
+						<div role="status">
+							{tr(ws.locale, "Đang đọc nội dung…", "Reading content…")}
+						</div>
+					)}
+					{book && (
+						<section className="kn-card p-4 flex flex-wrap gap-3 items-center">
+							<strong>
+								{book.name} · {media.length}{" "}
 								{tr(
 									ws.locale,
-									"Hoặc dùng thử ngay với dữ liệu mẫu",
-									"Or try immediately with sample datasets",
+									"ảnh nhúng · ô neo chỉ vị trí ảnh",
+									"embedded images · anchors indicate position only",
 								)}
-							</h2>
-							<span
-								className="text-[12px]"
-								style={{ color: "var(--color-text-secondary)" }}
+							</strong>
+							<button
+								type="button"
+								className="kn-btn kn-btn-primary"
+								disabled={reading || !!ws.busyLabel}
+								onClick={() => void ws.importFile(book)}
 							>
-								{tr(ws.locale, "1 chạm nạp ngay", "1-click load")}
-							</span>
-						</div>
-
-						<div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-							{OFFLINE_SAMPLES.map((sample) => (
+								{tr(ws.locale, "Mở bảng gốc", "Open original table")}
+							</button>
+							{media.map((image) => (
 								<button
-									key={sample.id}
-									disabled={Boolean(ws.busyLabel)}
+									key={image.name}
 									type="button"
-									data-testid={`sample-btn-${sample.id}`}
+									className="kn-btn"
+									disabled={reading || !!ws.busyLabel}
 									onClick={() => {
-										void ws.loadOfflineSample(sample.id).then((ok) => {
-											if (ok) {
-												setQuickGoal(
-													ws.locale === "vi"
-														? sample.defaultGoalVi
-														: sample.defaultGoalEn,
-												);
-											}
-										});
+										setPage("");
+										setPending(image);
+										setReview(null);
 									}}
-									className="kn-card p-4 text-left flex flex-col gap-2 hover:border-[color:var(--color-accent)] transition-colors"
 								>
-									<div className="flex items-center justify-between gap-2">
-										<span className="font-bold text-[13.5px]">
-											{ws.locale === "vi" ? sample.titleVi : sample.titleEn}
-										</span>
-										<span className="kn-pill kn-pill-accent font-mono-code text-[11px] shrink-0">
-											{sample.format.toUpperCase()} · {sample.rowsHint}
-										</span>
-									</div>
-									<p
-										className="text-[12px] m-0 line-clamp-2"
-										style={{ color: "var(--color-text-secondary)" }}
-									>
-										{ws.locale === "vi" ? sample.descVi : sample.descEn}
-									</p>
+									{image.name} · {image.anchors.join(", ") || "?"} · OCR
 								</button>
 							))}
+						</section>
+					)}
+					{pending && (
+						<div className="kn-card p-4 flex flex-wrap gap-3 items-center">
+							<span>
+								{pending.name} ·{" "}
+								{tr(
+									ws.locale,
+									"Gửi toàn bộ tệp đến máy chủ Study-Agent để trích xuất?",
+									"Send the complete file to the Study-Agent server for extraction?",
+								)}
+							</span>
+							{/\.pdf$/i.test(pending.name) && (
+								<label>
+									{tr(ws.locale, "Chọn riêng một trang PDF", "Single PDF page")}{" "}
+									<input
+										data-testid="pdf-page"
+										inputMode="numeric"
+										className="kn-input"
+										placeholder={tr(ws.locale, "Mặc định 1–30", "Default 1–30")}
+										value={page}
+										onChange={(e) => setPage(e.target.value)}
+									/>
+								</label>
+							)}
+							<button
+								type="button"
+								className="kn-btn kn-btn-primary"
+								disabled={
+									!!ws.busyLabel ||
+									Boolean(page && !/^[1-9]\d{0,5}$/.test(page))
+								}
+								onClick={() => void choose(pending, true, Number(page))}
+							>
+								{tr(ws.locale, "Gửi và đọc", "Send and read")}
+							</button>
+							<button
+								type="button"
+								className="kn-btn"
+								onClick={() => setPending(null)}
+							>
+								{tr(ws.locale, "Hủy", "Cancel")}
+							</button>
 						</div>
-					</section>
+					)}
+					{review && (
+						<section
+							className="kn-card p-4 flex flex-col gap-3"
+							data-testid="document-review"
+						>
+							<strong>
+								{review.source}{" "}
+								{media.find((f) => f === source)?.anchors.join(", ")} ·{" "}
+								{review.details}
+							</strong>
+							<p>
+								{tr(
+									ws.locale,
+									"Đối chiếu bản trích với nguồn trước khi chuyển sang bảng. Xem trước tối đa 3.000 ký tự.",
+									"Compare the extract with its source before converting. Preview limited to 3,000 characters.",
+								)}
+							</p>
+							<pre className="text-xs overflow-auto max-h-56">
+								{review.preview}
+							</pre>
+							{source && (
+								<div className="flex gap-2">
+									{offsets.length > 1 && (
+										<button
+											type="button"
+											className="kn-btn"
+											onClick={() => void choose(source, true, offsets.at(-2))}
+										>
+											{tr(ws.locale, "Phần trước", "Previous part")}
+										</button>
+									)}
+									{review.nextByte && (
+										<button
+											className="kn-btn"
+											type="button"
+											onClick={() => void choose(source, true, review.nextByte)}
+										>
+											{tr(
+												ws.locale,
+												"Phần sau · chỉ xuất phần đang chọn",
+												"Next part · export current part only",
+											)}
+										</button>
+									)}
+								</div>
+							)}
+							{!review.flagged && (
+								<Reconcile
+									locale={ws.locale}
+									review={review}
+									book={book}
+									anchors={media.find((f) => f === source)?.anchors ?? []}
+								/>
+							)}
+							{!review.flagged && (
+								<DocumentReview
+									key={session.current}
+									excerpt={review.preview}
+									locale={ws.locale}
+								/>
+							)}
+							{review.flagged ? (
+								<strong role="alert">
+									{tr(
+										ws.locale,
+										"Phát hiện chỉ dẫn đáng ngờ. Đã chặn chuyển dữ liệu.",
+										"Suspicious instructions detected. Transfer blocked.",
+									)}
+								</strong>
+							) : (
+								<button
+									type="button"
+									className="kn-btn kn-btn-primary"
+									disabled={!!ws.busyLabel}
+									onClick={() => {
+										setDocuments(false);
+										void ws.importFile(review.file);
+									}}
+								>
+									{tr(
+										ws.locale,
+										"Kiểm tra bản trích dưới dạng bảng",
+										"Inspect extract as table",
+									)}
+								</button>
+							)}
+						</section>
+					)}
+					{!documents && !book && (
+						<>
+							<section className="flex flex-col gap-3">
+								<div className="flex items-center justify-between gap-2">
+									<h2 className="text-[14px] font-bold m-0">
+										{tr(
+											ws.locale,
+											"Hoặc dùng thử ngay với dữ liệu mẫu",
+											"Or try immediately with sample datasets",
+										)}
+									</h2>
+									<span
+										className="text-[12px]"
+										style={{ color: "var(--color-text-secondary)" }}
+									>
+										{tr(ws.locale, "1 chạm nạp ngay", "1-click load")}
+									</span>
+								</div>
+
+								<div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+									{OFFLINE_SAMPLES.map((sample) => (
+										<button
+											key={sample.id}
+											disabled={reading || Boolean(ws.busyLabel)}
+											type="button"
+											data-testid={`sample-btn-${sample.id}`}
+											onClick={() => {
+												void ws.loadOfflineSample(sample.id).then((ok) => {
+													if (ok) {
+														setQuickGoal(
+															ws.locale === "vi"
+																? sample.defaultGoalVi
+																: sample.defaultGoalEn,
+														);
+													}
+												});
+											}}
+											className="kn-card p-4 text-left flex flex-col gap-2 hover:border-[color:var(--color-accent)] transition-colors"
+										>
+											<div className="flex items-center justify-between gap-2">
+												<span className="font-bold text-[13.5px]">
+													{ws.locale === "vi" ? sample.titleVi : sample.titleEn}
+												</span>
+												<span className="kn-pill kn-pill-accent font-mono-code text-[11px] shrink-0">
+													{sample.format.toUpperCase()} · {sample.rowsHint}
+												</span>
+											</div>
+											<p
+												className="text-[12px] m-0 line-clamp-2"
+												style={{ color: "var(--color-text-secondary)" }}
+											>
+												{ws.locale === "vi" ? sample.descVi : sample.descEn}
+											</p>
+										</button>
+									))}
+								</div>
+							</section>
+						</>
+					)}
 				</div>
 			</div>
 		);
@@ -459,7 +753,7 @@ export function ImportStage({ ws }: ImportStageProps) {
 							type="button"
 							className="kn-btn kn-btn-sm w-full"
 							data-testid="choose-file-btn"
-							disabled={Boolean(ws.busyLabel)}
+							disabled={reading || Boolean(ws.busyLabel)}
 							onClick={() => fileInputRef.current?.click()}
 						>
 							<UploadCloud size={13} />
@@ -509,6 +803,21 @@ export function ImportStage({ ws }: ImportStageProps) {
 						<Wand2 size={14} />
 						{tr(ws.locale, "Tạo quy trình", "Create Plan")}
 						<ArrowRight size={14} />
+					</button>
+					<button
+						type="button"
+						data-testid="quick-ai"
+						className="kn-btn kn-btn-mint"
+						disabled={!!ws.busyLabel || ws.aiResult?.status === "pending"}
+						onClick={() => {
+							ws.setPromptText(quickGoal);
+							ws.setAdvisorTab("suggestions");
+							ws.setStage("plan");
+							void ws.openAiConsent(quickGoal);
+						}}
+					>
+						<Sparkles size={14} />
+						{tr(ws.locale, "Hỏi AI", "Ask AI")}
 					</button>
 				</section>
 

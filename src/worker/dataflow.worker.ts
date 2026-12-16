@@ -809,7 +809,7 @@ async function handleMessage(msg: Record<string, unknown>) {
 
 		const built = buildConsentPlanPayload({
 			language,
-			goals,
+			goals: goals.slice(0, 8),
 			columns: desc.columns,
 			rows: sampleRows,
 			includeCategorySampleFor,
@@ -1006,6 +1006,42 @@ async function handleMessage(msg: Record<string, unknown>) {
 		const options =
 			(payload.options as Record<string, unknown> | undefined) ?? {};
 
+		if (file) {
+			const head = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+			const archive =
+				/\.zip$/i.test(file.name.trim()) ||
+				(head[0] === 80 &&
+					head[1] === 75 &&
+					[3, 5, 7].includes(head[2] ?? 0) &&
+					format !== "xlsx");
+			let empty = !file.size;
+			if (!archive && ["csv", "tsv", "text"].includes(format)) {
+				empty = true;
+				for (let at = 0; at < file.size; at += 262144) {
+					const text = await file.slice(at, at + 262144).text();
+					if (/[^\s\p{P}\p{Cf}\uFFFD|]/u.test(text)) {
+						empty = false;
+						break;
+					}
+				}
+			}
+			if (archive || empty) {
+				self.postMessage({
+					v: 1,
+					requestId: String(msg.requestId ?? ""),
+					generation,
+					epoch: Number(msg.epoch ?? 1),
+					status: "ERROR",
+					error: createFault({
+						code: archive ? "INPUT_UNSUPPORTED" : "EMPTY_TABLE",
+						family: archive ? "IMP01" : "IMP03",
+						reason: archive ? "zip_forbidden" : "punctuation_or_blank",
+						phase: "IMPORT",
+					}),
+				});
+				return;
+			}
+		}
 		if (file && format === "parquet") {
 			if (!columnarSession) columnarSession = new DuckDbColumnarSession();
 			columnarSession.setReferenceTable(activeReferenceTable);

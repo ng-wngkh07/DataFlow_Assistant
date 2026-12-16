@@ -86,7 +86,7 @@ function sanitizeBridgeText(raw: string): {
 	redacted: number;
 } {
 	const cleaned = sanitizeUntrustedString(raw);
-	if (scanTextForPromptInjection(cleaned)) {
+	if (scanTextForPromptInjection(raw)) {
 		return { value: REDACTED_MARKER, redacted: 1 };
 	}
 	return { value: cleaned, redacted: 0 };
@@ -143,6 +143,7 @@ export async function checkStudyAgentBridgeHealth(
 export async function extractDocumentViaStudyAgent(
 	file: File,
 	fetchImpl: typeof fetch = fetch,
+	page?: number,
 ): Promise<StudyExtractOutcome> {
 	if (file.size > MAX_BRIDGE_BINARY_BYTES) {
 		return {
@@ -159,7 +160,12 @@ export async function extractDocumentViaStudyAgent(
 	try {
 		res = await fetchImpl("/api/bridge/study-agent/extract-document", {
 			method: "POST",
-			headers: { "Content-Type": "application/json" },
+			redirect: "error",
+			signal: AbortSignal.timeout(70000),
+			headers: {
+				"Content-Type": "application/json",
+				...(page ? { "X-DataFlow-Page": String(page) } : {}),
+			},
 			body: JSON.stringify({
 				filename: file.name,
 				content_base64: contentBase64,
@@ -199,7 +205,7 @@ export async function extractDocumentViaStudyAgent(
 		};
 	}
 
-	if (!body.csv_text.trim()) {
+	if (!body.csv_text.trim() || !body.row_count || body.row_count < 1) {
 		return {
 			ok: false,
 			code: "EMPTY_EXTRACTION",
@@ -208,9 +214,13 @@ export async function extractDocumentViaStudyAgent(
 	}
 
 	const stem = file.name.replace(/\.[^.]+$/, "") || "extracted_document";
-	const csvFile = new File([body.csv_text], `${stem}_ocr.csv`, {
-		type: "text/csv;charset=utf-8",
-	});
+	const csvFile = new File(
+		[body.csv_text],
+		`${stem}${page ? "_p" + page : ""}_ocr.csv`,
+		{
+			type: "text/csv;charset=utf-8",
+		},
+	);
 
 	return {
 		ok: true,
@@ -220,7 +230,12 @@ export async function extractDocumentViaStudyAgent(
 			docType: body.doc_type ?? "pdf",
 			totalPages: body.total_pages ?? 1,
 			ocrPages: body.ocr_pages ?? 0,
-			needsReview: Boolean(body.needs_review),
+			needsReview: Boolean(
+				body.needs_review ||
+					body.ocr_pages ||
+					(body.total_pages ?? 0) > 30 ||
+					body.row_count >= 1999,
+			),
 			ocrBackendUsed: body.ocr_backend_used ?? null,
 			rowCount: body.row_count ?? 0,
 		},
@@ -272,6 +287,8 @@ export async function syncVerifiedKnowledgeToStudyAgent(
 	try {
 		res = await fetchImpl("/api/bridge/study-agent/private-enrichment", {
 			method: "POST",
+			redirect: "error",
+			signal: AbortSignal.timeout(70000),
 			headers: { "Content-Type": "application/json" },
 			body: JSON.stringify({
 				title: safeTitle.value,
@@ -296,11 +313,21 @@ export async function syncVerifiedKnowledgeToStudyAgent(
 		code?: string;
 		detail?: string;
 		record_id?: string;
+		visibility?: string;
+		citable?: boolean;
 		chunk_count?: number;
 		row_count?: number;
 	};
 
-	if (!res.ok || !body.ok || !body.record_id) {
+	if (
+		!res.ok ||
+		!body.ok ||
+		!body.record_id ||
+		body.visibility !== "private_enrichment" ||
+		body.citable !== false ||
+		body.row_count !== input.rowCount ||
+		!body.chunk_count
+	) {
 		return {
 			ok: false,
 			code: body.code ?? `HTTP_${res.status}`,

@@ -271,21 +271,14 @@ function sheetCellToCanonical(
 function isSheetPopulated(sheet: XLSX.WorkSheet): boolean {
 	const ref = sheet["!ref"];
 	if (!ref) return false;
-	const range = XLSX.utils.decode_range(ref);
-	for (let r = range.s.r; r <= range.e.r; r++) {
-		for (let c = range.s.c; c <= range.e.c; c++) {
-			const addr = XLSX.utils.encode_cell({ r, c });
-			const cell = sheet[addr] as XLSX.CellObject | undefined;
-			if (!cell) continue;
-			if (
-				cell.f ||
-				(cell.v !== undefined &&
-					cell.v !== null &&
-					String(cell.v).trim().length > 0)
-			) {
-				return true;
-			}
-		}
+	for (const addr of Object.keys(sheet)) {
+		if (addr.startsWith("!")) continue;
+		const cell = sheet[addr] as XLSX.CellObject | undefined;
+		if (
+			cell?.f ||
+			(cell?.v != null && /[^\s\p{P}\p{Cf}|]/u.test(String(cell.v)))
+		)
+			return true;
 	}
 	return false;
 }

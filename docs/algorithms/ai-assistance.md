@@ -20,7 +20,7 @@ Nhận mục đích VI/EN, binding, policy chia sẻ và scope đang làm việc
 
 ## 3. Tích hợp phản hồi
 
-- Client điều phối trực tiếp `POST /api/plan` (suy ra `AiGoalEnum` từ prompt/chẩn đoán, hỗ trợ `formulaSpec` trên alias `p1..p40` và ánh xạ ngược qua `aliasToColumnId` cục bộ) và `POST /api/suggest` (`OUTLIER` & `PLAN_CHANGE`) từ Stage-2 Advisor (`Ask / Edit / Plan`) và `OutlierAdvisorPanel` sau `AiConsentModal` theo digest, trong tổng deadline `12s` (`GeminiProviderAdapter` → `GroqLlamaProviderAdapter`, cache-before-rate-limit, `0` retry khi `429`). Không tự động bắn request khi chỉnh graph hay chạy engine.
+- Hỏi AI gửi /api/plan sau xác nhận, kèm X-DataFlow-Fresh bằng 1. Dashboard dùng /api/dashboard. /api/suggest hỗ trợ OUTLIER và PLAN_CHANGE tại gateway. Đổi tab không tạo lượt gửi. Xem [hợp đồng](../contracts/interfaces.md) và [đánh giá đoạn trích](document-review.md).
 - Kiểm scope request, generation, epoch, revision, draft và schema phản hồi. Bảng Đề xuất hiển thị từng thao tác, nhãn cột ánh xạ tại máy, lý do và mục cần làm rõ của PLAN. Bảng Ngoại lệ hiển thị phương pháp gợi ý và lý do cho cột đã gửi. Nút **Thêm vào bản nháp** thêm từng đề xuất PLAN vào đúng cột đã ánh xạ. Mỗi lần chọn giữ lại các đề xuất khác và thu hồi preview/phê duyệt cũ. Các bước cần tham số được thêm ở trạng thái tắt để người dùng cấu hình trước khi bật. Các mục không có bước áp dụng được vẫn hiển thị lý do. Người dùng xem trước và duyệt theo quy trình hiện có.
 - Khi fetch/timeout/quota/schema lỗi (offline, `429`, `503`, `504`), phân loại theo [workflow lỗi](error-handling.md) và chuyển liền mạch về cố vấn cục bộ 0-token kèm badge `origin: "local_fallback"`. Đếm một lượt gateway trên dispatch và số phụ gọi ở edge. Retry do người dùng khởi tạo, xem và đồng ý cho đúng payload của lượt mới. Giữ bản nháp; không reset dataset.
 - Kiểm `T11`, `T15`, `T16`, `T20` và `NL-01`–`NL-10` qua gateway và đường offline thật.
@@ -28,3 +28,5 @@ Nhận mục đích VI/EN, binding, policy chia sẻ và scope đang làm việc
 ## Xác nhận gửi ở bước lập kế hoạch và xuất
 
 Sau khi người dùng xác nhận, client gửi DTO đã hiển thị đến POST /api/plan hoặc POST /api/dashboard. DTO dùng bí danh cột và thuộc tính cho phép. Client kiểm phản hồi trước khi ánh xạ đề xuất sang cột hiện hành. Kết quả cục bộ được ghi nguồn local_fallback.
+
+Gateway dùng TrainedModelClient của Study-Agent cho tuyến study-local trên máy Mac có DATAFLOW_STUDY_AGENT_ROOT. Mỗi yêu cầu dùng stdin riêng, không truyền khóa Gemini. Khi bật yêu cầu AI trước xuất, chỉ chấp nhận phản hồi dashboard có proposalId và ít nhất một lượt thử provider, kể cả danh sách biểu đồ rỗng hợp lệ. Kết quả quy tắc local_fallback không cấp quyền này. Đề xuất còn phải qua ánh xạ bí danh và phép tính trên dữ liệu đã kiểm chứng.

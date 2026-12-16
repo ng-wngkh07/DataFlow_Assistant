@@ -50,6 +50,7 @@ import {
 	profileDecision,
 	textRuleWarning,
 } from "../domain/normalization-warning.ts";
+import { rejectionReason } from "../domain/rejection.ts";
 import { classifyDateString } from "../profiler/profile.ts";
 import {
 	type ColumnarReadback,
@@ -3932,6 +3933,11 @@ export class DuckDbColumnarSession {
 				rejectedCsvColumns(before.report.columns),
 				"rejected_table",
 				checkCancelled,
+				{
+					_step_id: step.id,
+					_vi: rejectionReason(step, before.report.columns, "vi"),
+					_en: rejectionReason(step, before.report.columns, "en"),
+				},
 			);
 		} finally {
 			await rt.conn.query("DROP TABLE IF EXISTS rejected_table;");
@@ -3947,10 +3953,8 @@ export class DuckDbColumnarSession {
 		exportColumns?: readonly ColumnDescriptor[],
 		table: "verified_table" | "rejected_table" = "verified_table",
 		checkCancelled: () => void = () => {},
-	): Promise<{
-		bytes: Uint8Array;
-		writtenDataRows: number;
-	}> {
+		extra?: Record<string, string>,
+	): Promise<{ bytes: Uint8Array; writtenDataRows: number }> {
 		const rt = await this.ensureRuntime();
 		const desc = this.descriptor;
 		if (!desc) throw new Error("NO_COLUMNAR_TABLE");
@@ -3980,7 +3984,10 @@ export class DuckDbColumnarSession {
 			for (const r of arr) {
 				const obj = r.toJSON() as Record<string, unknown>;
 				const fields = cols.map((c) => {
-					const value = obj[c.columnId] == null ? "" : String(obj[c.columnId]);
+					const value =
+						(extra && Object.hasOwn(extra, c.columnId)
+							? extra[c.columnId]
+							: undefined) ?? String(obj[c.columnId] ?? "");
 					const numeric =
 						(c.inferredType === "integer" || c.inferredType === "decimal") &&
 						value.trim() !== "" &&

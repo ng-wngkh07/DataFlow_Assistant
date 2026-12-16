@@ -39,6 +39,10 @@ jobs:
             config/static-assets.mjs
             config/serve.mjs
             config/edge-api.mjs
+            config/admission.mjs
+            config/document-review.mjs
+            config/study_runtime.py
+            config/pdf_page.py
             config/study-bridge.mjs
             config/gemini.mjs
             config/groq.mjs
