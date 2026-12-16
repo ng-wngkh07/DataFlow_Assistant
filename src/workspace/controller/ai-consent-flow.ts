@@ -19,7 +19,7 @@ import {
 } from "../../domain/index.ts";
 import type { AiGatewayResultState, PendingAiConsentState } from "./types.ts";
 
-export const AI_CLIENT_DEADLINE_MS = 12_000;
+export const AI_CLIENT_DEADLINE_MS = 56_000;
 export const AI_MAX_PAYLOAD_BYTES = 16 * 1024;
 
 export interface LiveWorkspaceFence {
@@ -369,8 +369,8 @@ function formatFallbackNote(
 				: ` Retry after ${retryAfter}s.`
 			: "";
 	return locale === "vi"
-		? `AI Gateway không khả dụng (${errorCode}).${retryHint} Đang dùng đề xuất fallback cục bộ (0 dữ liệu qua mạng).`
-		: `AI Gateway unavailable (${errorCode}).${retryHint} Showing deterministic local fallback suggestions (0 network traffic).`;
+		? `AI Gateway không khả dụng (${errorCode}).${retryHint} Chỉ có gợi ý theo quy tắc. Chưa có kết quả AI hợp lệ.`
+		: `AI Gateway unavailable (${errorCode}).${retryHint} Rules only. No validated AI result.`;
 }
 
 export async function postConsentJsonWithDeadline(params: {
@@ -401,7 +401,8 @@ export async function postConsentJsonWithDeadline(params: {
 	try {
 		const res = await fetchFn(params.endpoint, {
 			method: "POST",
-			headers: { "Content-Type": "application/json" },
+			headers: { "Content-Type": "application/json", "X-DataFlow-Fresh": "1" },
+			redirect: "error",
 			body: JSON.stringify(params.body),
 			signal: deadlineController.signal,
 		});
@@ -565,6 +566,28 @@ export async function executeConsentedAiPlanRequest(params: {
 		};
 	}
 
+	const source =
+		validated.data.providerAttempts === 0
+			? "Cache"
+			: validated.data.origin === "fallback"
+				? "Study-Agent MLX"
+				: "Gemini";
+	const receipt =
+		source +
+		" · " +
+		validated.data.providerAttempts +
+		" × · " +
+		validated.data.requestId.slice(0, 8);
+	const columns = (consent.previewPayload as AiPlanRequest).columns;
+	validated.data.suggestions = validated.data.suggestions.filter((s) => {
+		const col = columns.find((c) => c.id === s.columnAlias);
+		if (!col) return false;
+		if (s.op === "handle_missing")
+			return col.missingBand !== "[0,0]" && col.role !== "id";
+		if (s.op === "fix_data_type")
+			return col.role === "currency" || col.role === "date";
+		return true;
+	});
 	if (validated.data.suggestions.length === 0) {
 		return {
 			stale: false,
@@ -574,10 +597,8 @@ export async function executeConsentedAiPlanRequest(params: {
 				proposalId: validated.data.proposalId,
 				suggestions: [],
 				clarifications: validated.data.clarifications,
-				noteVi:
-					"AI Gateway phản hồi hợp lệ nhưng trả về 0 đề xuất mới cho schema này.",
-				noteEn:
-					"AI Gateway responded successfully with 0 new suggestions for this schema.",
+				noteVi: receipt + " · Không có đề xuất mới.",
+				noteEn: receipt + " · No new suggestions.",
 			},
 		};
 	}
@@ -594,13 +615,13 @@ export async function executeConsentedAiPlanRequest(params: {
 	return {
 		stale: false,
 		result: {
-			status: "success",
+			status: materialized.length ? "success" : "empty",
 			origin: validated.data.origin,
 			proposalId: validated.data.proposalId,
 			suggestions: materialized,
 			clarifications: validated.data.clarifications,
-			noteVi: `AI Gateway (${validated.data.origin}) đề xuất ${materialized.length} thao tác từ DTO ẩn danh ${consent.byteLength}B.`,
-			noteEn: `AI Gateway (${validated.data.origin}) suggested ${materialized.length} action(s) from ${consent.byteLength}B anonymized DTO.`,
+			noteVi: `${receipt} đề xuất ${materialized.length} thao tác từ DTO ẩn danh ${consent.byteLength}B.`,
+			noteEn: `${receipt} suggested ${materialized.length} action(s) from ${consent.byteLength}B anonymized DTO.`,
 		},
 	};
 }
@@ -667,7 +688,7 @@ export async function executeConsentedDashboardRequest(params: {
 	}
 
 	const validated = AiDashboardResponseSchema.safeParse(httpRes.json);
-	if (!validated.success) {
+	if (!validated.success || !validated.data.providerAttempts) {
 		return {
 			stale: false,
 			status: "fallback",

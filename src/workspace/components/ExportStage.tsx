@@ -11,6 +11,7 @@ import {
 	ShieldCheck,
 } from "lucide-react";
 import { useEffect } from "react";
+import { rejectionReason } from "../../domain/rejection.ts";
 import type { ExportFormatId } from "../controller/types.ts";
 import type { WorkspaceController } from "../controller/useDataFlowWorkspace.ts";
 import { tr } from "../i18n.ts";
@@ -148,7 +149,27 @@ export function ExportStage({ ws }: ExportStageProps) {
 			data-export-source-format={primaryCard.format}
 		>
 			<div className="max-w-7xl mx-auto w-full flex flex-col gap-5">
-				{/* Summary Header */}
+				<label className="kn-surface flex items-center gap-2 p-3 text-sm">
+					<input
+						data-testid="require-ai"
+						type="checkbox"
+						checked={ws.requireAi}
+						disabled={!!ws.busyLabel}
+						onChange={(e) => ws.setRequireAi(e.target.checked)}
+					/>
+					{tr(
+						ws.locale,
+						"Chỉ xuất khi AI đã phân tích cấu trúc bảng và đề xuất biểu đồ cho lần chạy này. AI không xác minh từng ô.",
+						"Require AI chart analysis of this run’s schema before export. AI does not verify individual cells.",
+					)}
+					{ws.requireAi && (
+						<strong>
+							{ws.aiApproved
+								? tr(ws.locale, "Đã nhận phản hồi", "Response received")
+								: tr(ws.locale, "Chờ AI", "Awaiting AI")}
+						</strong>
+					)}
+				</label>
 				<section className="kn-card p-4 flex items-center justify-between gap-4 flex-wrap">
 					<div className="flex items-center gap-3">
 						<span
@@ -354,23 +375,35 @@ export function ExportStage({ ws }: ExportStageProps) {
 						<h2 className="text-[13.5px] font-bold m-0">
 							{tr(
 								ws.locale,
-								"Tải Các Dòng Bị Loại Theo Từng Bước (Split-Quarantine)",
-								"Rejected Rows Exports (Split-Quarantine)",
+								"Xuất ngoại lệ kèm lý do và cách sửa (VI / EN)",
+								"Export rejected rows with reasons and fixes (VI / EN)",
 							)}
 						</h2>
 						<div className="flex flex-wrap gap-2">
 							{rejectedSteps.map((eff) => (
-								<button
+								<div
 									key={eff.stepId}
-									type="button"
-									data-testid={`export-rejected-${eff.stepId}`}
-									className="kn-btn kn-btn-warn"
-									onClick={() => void ws.exportVerified("csv", eff.stepId)}
+									className="flex flex-col gap-2 items-start"
 								>
-									<Download size={13} />
-									{eff.op} ({eff.stepId}) · -{eff.removedRowCount}{" "}
-									{tr(ws.locale, "dòng bị loại", "rejected")}
-								</button>
+									<p className="text-sm break-words">
+										{rejectionReason(
+											ws.plan.steps.find((s) => s.id === eff.stepId),
+											manifest.columns,
+											ws.locale,
+										)}
+									</p>
+									<button
+										key={eff.stepId}
+										type="button"
+										data-testid={`export-rejected-${eff.stepId}`}
+										className="kn-btn kn-btn-warn"
+										onClick={() => void ws.exportVerified("csv", eff.stepId)}
+									>
+										<Download size={13} />
+										{eff.op} ({eff.stepId}) · -{eff.removedRowCount}{" "}
+										{tr(ws.locale, "dòng bị loại", "rejected")}
+									</button>
+								</div>
 							))}
 						</div>
 					</section>
@@ -459,8 +492,8 @@ export function ExportStage({ ws }: ExportStageProps) {
 							>
 								{tr(
 									ws.locale,
-									"Lưu bản tóm tắt dữ liệu đã làm sạch vào thư mục cách ly data/private_enrichment/ trên Study Agent để mở rộng câu trả lời nhưng tuyệt đối không hiển thị hoặc cho phép truy cập thành nguồn trích dẫn.",
-									"Store cleaned dataset summary in Study Agent's isolated data/private_enrichment/ folder to expand answers without ever exposing or linking it as an accessible citation.",
+									"Gửi tên tệp, tiêu đề cột, tóm tắt và tối đa 150 dòng mẫu đã kiểm chứng vào thư mục cách ly data/private_enrichment/ trên Study Agent để mở rộng câu trả lời nhưng tuyệt đối không hiển thị hoặc cho phép truy cập thành nguồn trích dẫn.",
+									"Send file name, column labels, summary and up to 150 verified sample rows in Study Agent's isolated data/private_enrichment/ folder to expand answers without ever exposing or linking it as an accessible citation.",
 								)}
 							</p>
 						</div>

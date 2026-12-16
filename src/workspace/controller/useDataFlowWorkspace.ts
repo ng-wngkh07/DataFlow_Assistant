@@ -441,6 +441,7 @@ export function useDataFlowWorkspace() {
 		aiPlanSeqRef.current += 1;
 		aiPlanAbortRef.current?.abort();
 		aiPlanAbortRef.current = null;
+		setAiResult((prev) => (prev?.status === "pending" ? null : prev));
 		aiDashSeqRef.current += 1;
 		aiDashAbortRef.current?.abort();
 		aiDashAbortRef.current = null;
@@ -659,6 +660,20 @@ export function useDataFlowWorkspace() {
 							: `Extracted PDF/OCR (${extracted.meta.totalPages} pages${extracted.meta.needsReview ? ", OCR review suggested" : ""}).`;
 				}
 
+				if (
+					/\.zip$/i.test(targetFile.name.trim()) ||
+					targetFile.size > BUDGET_LIMITS.maxCsvJsonBytes
+				) {
+					setStatusBanner({
+						kind: "error",
+						text:
+							locale === "vi"
+								? "Không nhận ZIP hoặc tệp vượt ngân sách."
+								: "ZIP or oversized file rejected.",
+					});
+					setBusyLabel(null);
+					return false;
+				}
 				const buf = new Uint8Array(await targetFile.arrayBuffer());
 				const res = await client.send("IMPORT", {
 					file: targetFile,
@@ -1152,6 +1167,7 @@ export function useDataFlowWorkspace() {
 				hasDictArrayColumn,
 			});
 			const wsStateBefore = client.getState();
+			const draftBefore = draftSeqRef.current;
 			const built = await client.buildAiConsentPayload({
 				language: locale,
 				goals,
@@ -1162,9 +1178,19 @@ export function useDataFlowWorkspace() {
 							.map((c) => c.columnId)
 					: [],
 			});
-			if (!built) return;
+			if (!built) {
+				setStatusBanner({
+					kind: "warning",
+					text:
+						locale === "vi"
+							? "Chưa tạo được dữ liệu gửi AI. Vui lòng thử lại sau khi phân tích xong."
+							: "AI preview unavailable. Retry after profiling.",
+				});
+				return;
+			}
 			const wsStateAfter = client.getState();
 			if (
+				draftBefore !== draftSeqRef.current ||
 				wsStateAfter.generation !== wsStateBefore.generation ||
 				wsStateAfter.epoch !== wsStateBefore.epoch ||
 				descriptorRef.current === null
@@ -1208,7 +1234,16 @@ export function useDataFlowWorkspace() {
 			runId: manifest.runId,
 			planSteps: plan.steps,
 		});
-		if (!built) return;
+		if (!built) {
+			setStatusBanner({
+				kind: "warning",
+				text:
+					locale === "vi"
+						? "Chưa tạo được dữ liệu gửi AI. Vui lòng thử lại sau khi phân tích xong."
+						: "AI preview unavailable. Retry after profiling.",
+			});
+			return;
+		}
 		const wsStateAfter = client.getState();
 		if (
 			wsStateAfter.generation !== wsStateBefore.generation ||
@@ -1333,6 +1368,7 @@ export function useDataFlowWorkspace() {
 			const controller = new AbortController();
 			aiDashAbortRef.current = controller;
 
+			setStatusBanner(null);
 			const targetRunId = consent.runId;
 			const targetPlanDigest = consent.planDigest ?? "";
 			const targetPolicyDigest = consent.policyDigest ?? "";
@@ -1439,7 +1475,11 @@ export function useDataFlowWorkspace() {
 		if (aiPlanAbortRef.current === controller) {
 			aiPlanAbortRef.current = null;
 		}
-		if (outcome.stale || aiPlanSeqRef.current !== seq) return;
+		if (aiPlanSeqRef.current !== seq) return;
+		if (outcome.stale) {
+			setAiResult(null);
+			return;
+		}
 		setAiResult(outcome.result);
 	}, [
 		pendingAiConsent,
@@ -1457,9 +1497,10 @@ export function useDataFlowWorkspace() {
 	const loadVerifiedRowsWindow = useCallback(async (runId: string) => {
 		const client = clientRef.current;
 		if (!client) return;
-		setVerifiedGrid((prev) => ({ ...prev, loading: true }));
+		setVerifiedGrid({ total: 0, rows: [], loading: true });
 		try {
 			const first = await client.getVerifiedPage(runId, 0, 200);
+			if (manifestRef.current?.runId !== runId) return;
 			if (!first) {
 				setVerifiedGrid({ total: 0, rows: [], loading: false });
 				return;
@@ -1475,9 +1516,11 @@ export function useDataFlowWorkspace() {
 				if (!next || next.rows.length === 0) break;
 				rows.push(...next.rows);
 			}
+			if (manifestRef.current?.runId !== runId) return;
 			setVerifiedGrid({ total: first.total, rows, loading: false });
 		} catch {
-			setVerifiedGrid((prev) => ({ ...prev, loading: false }));
+			if (manifestRef.current?.runId === runId)
+				setVerifiedGrid({ total: 0, rows: [], loading: false });
 		}
 	}, []);
 
@@ -1738,6 +1781,28 @@ export function useDataFlowWorkspace() {
 		],
 	);
 
+	const [requireAi, setRequireAi] = useState(false);
+	const aiApproved = Boolean(
+		manifest &&
+			exportDashboard?.proposalId &&
+			exportDashboard.origin !== "local_fallback" &&
+			(exportDashboard.status === "ready" ||
+				exportDashboard.status === "empty") &&
+			exportDashboard.runId === manifest.runId &&
+			exportDashboard.planDigest === manifest.planDigest &&
+			exportDashboard.policyDigest === manifest.policyDigest,
+	);
+	const allowExport = useCallback(() => {
+		if (!requireAi || aiApproved) return true;
+		setStatusBanner({
+			kind: "error",
+			text:
+				locale === "vi"
+					? "Hãy yêu cầu AI đề xuất biểu đồ cho lần chạy này và duyệt dữ liệu gửi đi. Chế độ ngoại tuyến không đáp ứng yêu cầu AI."
+					: "Request AI charts for this run and approve the outgoing data. Offline charts cannot satisfy the AI requirement.",
+		});
+		return false;
+	}, [requireAi, aiApproved, locale]);
 	const exportVerified = useCallback(
 		async (
 			format: ExportFormatId,
@@ -1745,7 +1810,12 @@ export function useDataFlowWorkspace() {
 			genreStepId?: string,
 		) => {
 			const client = clientRef.current;
-			if (!client || !manifest) return false;
+			if (!client || !manifest || !allowExport()) return false;
+			const context = rejectedStepId
+				? locale === "vi"
+					? `Không xuất được ngoại lệ tại bước ${rejectedStepId}. Kiểm tra số dòng bị loại và chạy lại kiểm chứng. `
+					: `Cannot export rejected rows for step ${rejectedStepId}. Check the removed count and rerun verification. `
+				: "";
 			setBusyLabel(
 				locale === "vi"
 					? `Đang xuất tệp .${format}...`
@@ -1809,13 +1879,27 @@ export function useDataFlowWorkspace() {
 				if (res.status !== "OK" || !res.data) {
 					setStatusBanner({
 						kind: "error",
-						text: res.error
-							? formatFaultMessage(res.error, locale)
-							: "Export failed",
+						text:
+							context +
+							(res.error
+								? formatFaultMessage(res.error, locale)
+								: locale === "vi"
+									? "Không nhận được tệp."
+									: "No file received."),
 					});
 					setBusyLabel(null);
 					return false;
 				}
+				if (
+					manifestRef.current?.runId !== manifest.runId ||
+					manifestRef.current?.planDigest !== manifest.planDigest ||
+					manifestRef.current?.policyDigest !== manifest.policyDigest
+				)
+					throw new Error(
+						locale === "vi"
+							? "Dữ liệu đã thay đổi. Hãy kiểm chứng lại trước khi tải."
+							: "Data changed. Verify again before downloading.",
+					);
 				const artifact = res.data as {
 					bytes: Uint8Array;
 					writtenDataRows?: number;
@@ -1876,21 +1960,29 @@ export function useDataFlowWorkspace() {
 				setStatusBanner({
 					kind: "error",
 					text:
-						err instanceof Error
+						context +
+						(err instanceof Error
 							? err.message
 							: locale === "vi"
 								? "Không thể hoàn tất xuất tệp."
-								: "Export failed.",
+								: "Export failed."),
 				});
 				setBusyLabel(null);
 				return false;
 			}
 		},
-		[manifest, locale, activeFileName, exportDashboard, plan.steps],
+		[
+			manifest,
+			locale,
+			activeFileName,
+			exportDashboard,
+			plan.steps,
+			allowExport,
+		],
 	);
 
 	const exportSqlScript = useCallback(() => {
-		if (!manifest) return false;
+		if (!manifest || !allowExport()) return false;
 		const fmt = descriptor?.format;
 		const inputFormat =
 			fmt === "parquet"
@@ -1928,7 +2020,15 @@ export function useDataFlowWorkspace() {
 					: `Exported DuckDB SQL script: ${outName}.`,
 		});
 		return true;
-	}, [manifest, descriptor?.format, plan, policy, activeFileName, locale]);
+	}, [
+		manifest,
+		descriptor?.format,
+		plan,
+		policy,
+		activeFileName,
+		locale,
+		allowExport,
+	]);
 
 	const refreshStudyBridgeHealth = useCallback(async () => {
 		setStudyBridgeHealth((prev) => ({
@@ -1957,6 +2057,20 @@ export function useDataFlowWorkspace() {
 
 	const syncVerifiedToStudyAgent = useCallback(async () => {
 		if (!manifest) return false;
+		if (
+			!verifiedGrid.rows.length ||
+			verifiedGrid.loading ||
+			manifest.columns.length > 120 ||
+			new Set(manifest.columns.map((c) => c.displayLabel || c.columnId))
+				.size !== manifest.columns.length
+		) {
+			setStudySyncState({
+				status: "error",
+				messageVi: "Cần mẫu đã kiểm chứng và tối đa 120 tiêu đề duy nhất.",
+				messageEn: "Verified sample and up to 120 unique headers required.",
+			});
+			return false;
+		}
 		setStudySyncState({
 			status: "pending",
 			messageVi: "Đang nạp tri thức sạch vào vùng riêng tư của Study Agent...",
@@ -1985,6 +2099,7 @@ export function useDataFlowWorkspace() {
 			datasetFingerprint: `${manifest.runId}:${manifest.planDigest}`,
 			rowCount: manifest.verifiedRowCount,
 		});
+		if (manifestRef.current?.runId !== manifest.runId) return false;
 		if (!res.ok) {
 			setStudySyncState({
 				status: "error",
@@ -2011,7 +2126,13 @@ export function useDataFlowWorkspace() {
 		});
 		void refreshStudyBridgeHealth();
 		return true;
-	}, [manifest, verifiedGrid.rows, activeFileName, refreshStudyBridgeHealth]);
+	}, [
+		manifest,
+		verifiedGrid.loading,
+		verifiedGrid.rows,
+		activeFileName,
+		refreshStudyBridgeHealth,
+	]);
 
 	const saveCurrentPlanAsRecipe = useCallback(
 		async (name: string) => {
@@ -2330,6 +2451,16 @@ export function useDataFlowWorkspace() {
 
 	const downloadBatchCsv = useCallback(
 		(idx: number) => {
+			if (requireAi) {
+				setStatusBanner({
+					kind: "error",
+					text:
+						locale === "vi"
+							? "Hãy mở và kiểm tra AI từng bảng trước khi xuất."
+							: "Open each table and request AI review before export.",
+				});
+				return;
+			}
 			const item = batchResults[idx];
 			if (!item?.cleanCsvBytes) return;
 			const base = item.filename.replace(/\.[^.]+$/, "");
@@ -2339,7 +2470,7 @@ export function useDataFlowWorkspace() {
 				"text/csv;charset=utf-8",
 			);
 		},
-		[batchResults],
+		[batchResults, requireAi, locale],
 	);
 
 	const deleteSavedRecipe = useCallback(async (recipeId: string) => {
@@ -2620,6 +2751,9 @@ export function useDataFlowWorkspace() {
 		confirmAiConsentAndSend,
 		approveAndRun,
 		refreshDefaultDashboardCharts,
+		requireAi,
+		setRequireAi,
+		aiApproved,
 		exportVerified,
 		exportSqlScript,
 		refreshStudyBridgeHealth,

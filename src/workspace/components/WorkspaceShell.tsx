@@ -60,8 +60,8 @@ function getContextualHint(ws: WorkspaceController): string {
 		if (!ws.descriptor) {
 			return tr(
 				ws.locale,
-				"Bước 1/4: Kéo thả tệp CSV, XLSX hoặc JSON vào khung bên dưới, hoặc chọn 1 bộ dữ liệu mẫu để trải nghiệm ngay.",
-				"Step 1/4: Drop a CSV, XLSX, or JSON file below, or pick a sample dataset to get started.",
+				"Bước 1/4 · Chọn Bảng dữ liệu hoặc Tài liệu & ảnh, rồi kéo thả tệp.",
+				"Step 1/4 · Choose Tables or Documents & images, then drop your file.",
 			);
 		}
 		return tr(
@@ -281,12 +281,12 @@ export function WorkspaceShell({ ws, children }: WorkspaceShellProps) {
 						data-testid="privacy-shield-badge"
 						title={tr(
 							ws.locale,
-							"Xử lý tại máy · Không gửi dữ liệu thô ra ngoài",
-							"Local-first · 0 raw data sent over network",
+							"Bảng xử lý tại máy. OCR, AI và đồng bộ có thể gửi dữ liệu sau khi xác nhận.",
+							"Local tables. OCR, AI and sync may send data after confirmation.",
 						)}
 					>
 						<ShieldCheck size={13} />
-						{tr(ws.locale, "Tại máy", "Local")}
+						{tr(ws.locale, "Quyền riêng tư", "Privacy")}
 					</span>
 				</div>
 			</header>

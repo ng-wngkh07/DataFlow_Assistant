@@ -86,7 +86,7 @@ export function AiConsentModal({ ws }: AiConsentModalProps) {
 							</h1>
 							<div className="flex flex-wrap gap-1.5 mt-1.5">
 								<span className="kn-pill kn-pill-mint">
-									0 Raw Data · Aliases p1..p40
+									Gemini → Study-Agent MLX
 								</span>
 								<span className="kn-pill font-mono-code">
 									POST {consent.endpoint}
@@ -122,8 +122,8 @@ export function AiConsentModal({ ws }: AiConsentModalProps) {
 				>
 					{tr(
 						ws.locale,
-						"Dữ liệu thô, tên tệp và tiêu đề cột gốc được thay bằng bí danh ẩn p1..p40. Dưới đây là chính xác DTO JSON sẽ gửi tới máy chủ biên:",
-						"Raw cells, file names and original column labels are stripped and replaced by p1..p40 aliases. Exact outbound JSON POST body:",
+						"Nếu Gemini không khả dụng, máy chủ có thể chuyển cùng dữ liệu cho model nội bộ. Hãy kiểm tra cả mẫu danh mục nếu đã bật.",
+						"If Gemini is unavailable, the server may use its local model. Review the exact data including optional category samples.",
 					)}
 				</p>
 

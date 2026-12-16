@@ -1,6 +1,7 @@
 import { Layers, X } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { describeStepHuman, describeStepSql } from "../../domain/index.ts";
+import { rejectionReason } from "../../domain/rejection.ts";
 import type { WorkspaceController } from "../controller/useDataFlowWorkspace.ts";
 import { tr } from "../i18n.ts";
 import { DataGrid } from "./DataGrid.tsx";
@@ -160,6 +161,9 @@ export function NodeInspectorDrawer({ ws }: NodeInspectorDrawerProps) {
 										<span className="kn-pill kn-pill-warn">
 											REJECTED ({bundle.rejectedTotalCount})
 										</span>
+										<p>
+											{rejectionReason(step, bundle.rejectedColumns, ws.locale)}
+										</p>
 										{step && ws.manifest ? (
 											<button
 												type="button"

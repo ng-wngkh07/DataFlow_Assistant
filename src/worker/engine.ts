@@ -11,6 +11,7 @@ import {
 	type StepEffectSummary,
 	UniversalFileFormatSchema,
 } from "../domain/index.ts";
+import { rejectionReason } from "../domain/rejection.ts";
 import {
 	buildPreviewReport,
 	validateAndNormalizePlan,
@@ -137,6 +138,8 @@ export function createDataFlowScheduler(options?: {
 						const kept = new Set(res.nextState.rows.map((row) => row.rid));
 						const reason =
 							step.op === "deduplicate" ? "duplicate_removed" : "filtered_out";
+						const vi = rejectionReason(step, state.columns, "vi"),
+							en = rejectionReason(step, state.columns, "en");
 						rejectedByStep[step.id] = {
 							columns: rejectedCsvColumns(state.columns),
 							rows: state.rows
@@ -146,6 +149,9 @@ export function createDataFlowScheduler(options?: {
 									cells: {
 										...row.cells,
 										_rid: { tag: "integer", value: String(row.rid) },
+										_step_id: { tag: "text", value: step.id },
+										_vi: { tag: "text", value: vi },
+										_en: { tag: "text", value: en },
 										_reason: { tag: "text", value: reason },
 									},
 								})),

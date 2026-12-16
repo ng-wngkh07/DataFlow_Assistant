@@ -45,6 +45,7 @@ export type AiGatewayHttpResult = {
 	body: Record<string, unknown>;
 	gatewayCalls: number;
 	providerAttempts: number;
+	route?: string;
 };
 
 export class ProviderRateLimitError extends Error {}
@@ -77,17 +78,17 @@ export const AI_GATEWAY_LIMITS = {
 	maxBodyBytes: 16 * 1024, // 16 KiB
 	perMinuteLimit: 5,
 	perDayLimit: 30,
-	primaryTimeoutMs: 5_500,
-	fallbackTimeoutMs: 4_500,
+	primaryTimeoutMs: 12_000,
+	fallbackTimeoutMs: 40_000,
 	minFallbackRemainingMs: 2_500,
-	clientTotalDeadlineMs: 12_000,
+	clientTotalDeadlineMs: 53_000,
 	cacheTtlMs: 24 * 60 * 60 * 1000, // 24 hours per interfaces.md §2
 	maxCacheEntries: 256,
 } as const;
 
 /**
  * Deterministic Model Routing configuration (Meta Blueprint #7 + interfaces.md §2-3):
- * Fast low-latency primary model within 5.5s, bounded single fallback within 4.5s inside 12s deadline.
+ * A primary request and one bounded fallback share a deadline.
  */
 export const MODEL_ROUTING_POLICY = {
 	providerVersion: "v1-2026-11",
@@ -501,6 +502,7 @@ export class AiGatewayService {
 		rawBodyBytes: Uint8Array;
 		clientKey: string;
 		requestId: string;
+		fresh?: boolean;
 		byokProvider?: EdgeProviderAdapter;
 	}): Promise<AiGatewayHttpResult> {
 		if (params.method.toUpperCase() !== "POST") {
@@ -590,9 +592,10 @@ export class AiGatewayService {
 				}
 			}
 
-			const cacheKey = params.byokProvider
-				? null
-				: this.getMinimalPlanCacheKey(dto.data);
+			const cacheKey =
+				params.fresh || params.byokProvider
+					? null
+					: this.getMinimalPlanCacheKey(dto.data);
 			const cached = await this.readCache(cacheKey);
 			if (cached) {
 				return {
@@ -643,9 +646,10 @@ export class AiGatewayService {
 				};
 			}
 
-			const cacheKey = params.byokProvider
-				? null
-				: this.getDashboardCacheKey(dto.data);
+			const cacheKey =
+				params.fresh || params.byokProvider
+					? null
+					: this.getDashboardCacheKey(dto.data);
 			const cached = await this.readCache(cacheKey);
 			if (cached) {
 				return {
@@ -737,6 +741,8 @@ export class AiGatewayService {
 	): Promise<AiGatewayHttpResult> {
 		const startMs = this.now();
 		let attempts = 0;
+		const route: string[] = [];
+		let throttled = false;
 
 		const tryProvider = async (
 			provider: EdgeProviderAdapter | undefined,
@@ -757,6 +763,7 @@ export class AiGatewayService {
 			if (origin === "fallback" && remaining < this.minFallbackRemainingMs)
 				return null;
 			attempts += 1;
+			route.push(provider.name);
 			try {
 				const validated = await this.runWithTimeout(
 					(sig) => invoke(provider, origin, attempts, sig),
@@ -774,16 +781,18 @@ export class AiGatewayService {
 					this.primaryConsecutiveFailures = 0;
 					this.primaryCircuitOpenUntilMs = 0;
 				}
-				await onSuccess?.(validated);
+				if (origin === "primary") await onSuccess?.(validated);
 				return {
 					status: 200,
 					body: validated,
+					route: route.join(","),
 					gatewayCalls: 1,
 					providerAttempts: attempts,
 				};
 			} catch (error) {
 				if (error instanceof ProviderRateLimitError) {
-					return upstreamRateLimitResult(attempts);
+					throttled = true;
+					return null;
 				}
 				if (!byokProvider && origin === "primary") this.recordPrimaryFailure();
 				return null;
@@ -794,9 +803,17 @@ export class AiGatewayService {
 			const byokRes = await tryProvider(
 				byokProvider,
 				"primary",
-				this.totalDeadlineMs,
+				this.primaryTimeoutMs,
 			);
 			if (byokRes) return byokRes;
+			if (this.fallback?.name === "study-local") {
+				const local = await tryProvider(
+					this.fallback,
+					"fallback",
+					this.fallbackTimeoutMs,
+				);
+				if (local) return local;
+			}
 		} else {
 			const primaryRes = await tryProvider(
 				this.primary,
@@ -813,9 +830,12 @@ export class AiGatewayService {
 			if (fallbackRes) return fallbackRes;
 		}
 
+		if (throttled)
+			return { ...upstreamRateLimitResult(attempts), route: route.join(",") };
 		const timedOut = this.now() - startMs >= this.totalDeadlineMs;
 		return {
 			status: timedOut ? 504 : 503,
+			route: route.join(","),
 			body: {
 				code: timedOut ? "AI_TIMEOUT" : "AI_UNAVAILABLE",
 				retryable: true,

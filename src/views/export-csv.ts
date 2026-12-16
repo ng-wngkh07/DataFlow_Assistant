@@ -178,6 +178,9 @@ export function rejectedCsvColumns(
 	return [
 		extra("_rid", "rid", "integer"),
 		extra("_reason", "reason", "text"),
+		extra("_step_id", "step_id", "text"),
+		extra("_vi", "reason_vi", "text"),
+		extra("_en", "reason_en", "text"),
 		...columns,
 	];
 }

@@ -21,6 +21,7 @@ function edgeApiMiddlewarePlugin(): Plugin {
 		middlewares.use((req, res, next) => {
 			const urlPath = (req.url ?? "/").split("?")[0] ?? "/";
 			if (
+				urlPath !== "/healthz" &&
 				urlPath !== "/api/plan" &&
 				urlPath !== "/api/suggest" &&
 				urlPath !== "/api/dashboard" &&
