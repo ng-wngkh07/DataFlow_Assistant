@@ -55,6 +55,37 @@ export async function indexCsvSourceLines(
 		for (;;) {
 			const chunk = await reader.read();
 			if (chunk.done) break;
+			// With no quotes, comments or CR in this chunk, only LF can end a
+			// record. Preserve fieldStart so a quote in the next chunk is handled.
+			const text = chunk.value;
+			if (
+				!quoted &&
+				!afterCR &&
+				!commented &&
+				!escaped &&
+				!afterQuote &&
+				!comment &&
+				!text.includes("\r") &&
+				(!quote || !text.includes(quote)) &&
+				text.length
+			) {
+				let pos = 0;
+				for (
+					let end = text.indexOf("\n");
+					end !== -1;
+					end = text.indexOf("\n", pos)
+				) {
+					content ||= end > pos;
+					finishRecord();
+					start = ++line;
+					pos = end + 1;
+				}
+				if (pos < text.length) {
+					content = true;
+					fieldStart = text[text.length - 1] === delimiter;
+				}
+				continue;
+			}
 			for (let i = 0; i < chunk.value.length; i++) {
 				const c = chunk.value[i];
 				if (afterCR) {

@@ -38,6 +38,10 @@ flowchart TD
 
 Trình duyệt có thể lưu binary DuckDB-WASM theo URL chứa hash trong Cache Storage. Cache chỉ chứa engine tĩnh. Khi hết quota hoặc storage bị chặn, worker vẫn khởi tạo trực tiếp từ tài nguyên cùng origin. Bản build tạo Brotli trước khi triển khai cho JS, CSS và WASM. Gateway gửi thời gian xử lý request qua header Server-Timing.
 
+Worker tái sử dụng bộ đệm CSV đã đọc khi phân luồng tệp nhỏ. Tệp lớn vẫn được đọc qua File. DuckDB đọc lược đồ trước, sau đó tạo trực tiếp bảng nguồn với tên cột nội bộ và mã dòng. Worker đếm toàn bộ dòng trước khi công bố bảng, hủy bảng rỗng hoặc vượt ngân sách. Chỉ mục dòng nguồn tìm ký tự LF trực tiếp trong khối văn bản đơn giản và giữ bộ phân tích theo phương ngữ cho các trường hợp có dấu nháy, chú thích hoặc CR.
+
+Khi một cột có số giá trị phân biệt không thiếu bằng đúng số dòng, hai dòng bất kỳ phải khác nhau ở cột đó. Bộ phân tích dùng kết quả đếm chính xác này để bỏ phép nhóm toàn bảng và lấy mẫu trực tiếp trên cột duy nhất. Nếu không có cột thỏa điều kiện, DuckDB vẫn đếm các bộ giá trị phân biệt trên toàn bộ cột.
+
 CSV lớn có header và các trường được bao nháy đồng nhất có thể được đếm theo luồng trước khi tải DuckDB. Worker chỉ từ chối khi số dòng và cột đã đếm vượt giới hạn. Ước lượng từ mẫu chỉ quyết định có chạy phép đếm. Với trường nhiều dòng, dialect khác hoặc không xác nhận được cấu trúc, worker chuyển sang parser chính.
 
 ### Khởi động worker và tải tài nguyên

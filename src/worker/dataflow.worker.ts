@@ -1172,6 +1172,7 @@ async function handleMessage(msg: Record<string, unknown>) {
 			const res = await columnarSession.importCsvFile(
 				file,
 				{
+					preReadBytes: preReadCsvBytes ?? undefined,
 					delimiter:
 						(options.delimiter as "," | ";" | "\t" | undefined) ??
 						(format === "tsv" ? "\t" : undefined),

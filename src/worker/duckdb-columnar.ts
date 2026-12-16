@@ -289,6 +289,7 @@ export class DuckDbColumnarSession {
 			delimiter?: "," | ";" | "\t";
 			hasHeader?: boolean;
 			headerRowIndex?: number;
+			preReadBytes?: Uint8Array;
 		} = {},
 		workspace: { generation: number; epoch: number },
 	): Promise<
@@ -373,12 +374,17 @@ export class DuckDbColumnarSession {
 		this.registeredFileName = vfile;
 
 		try {
-			await rt.db.registerFileHandle(
-				vfile,
-				file,
-				duckdb.DuckDBDataProtocol.BROWSER_FILEREADER,
-				true,
-			);
+			// DuckDB takes ownership of the small buffer already read for routing.
+			if (options.preReadBytes?.byteLength === file.size) {
+				await rt.db.registerFileBuffer(vfile, options.preReadBytes);
+			} else {
+				await rt.db.registerFileHandle(
+					vfile,
+					file,
+					duckdb.DuckDBDataProtocol.BROWSER_FILEREADER,
+					true,
+				);
+			}
 			const delimClause = options.delimiter
 				? `, delim=${quoteLiteral(options.delimiter)}`
 				: "";
@@ -393,12 +399,8 @@ export class DuckDbColumnarSession {
 			const headerClause =
 				options.hasHeader === false ? ", header=false" : ", header=true";
 
-			await rt.conn.query(`
-        CREATE OR REPLACE TABLE raw_stage AS
-        SELECT * FROM read_csv_auto(${quoteLiteral(vfile)}, all_varchar=true, ignore_errors=false${delimClause}${headerClause}${skipClause});
-      `);
-
-			const schemaRes = await rt.conn.query("DESCRIBE raw_stage;");
+			const scan = `read_csv_auto(${quoteLiteral(vfile)}, all_varchar=true, ignore_errors=false${delimClause}${headerClause}${skipClause})`;
+			const schemaRes = await rt.conn.query(`DESCRIBE SELECT * FROM ${scan};`);
 			const rawCols = schemaRes
 				.toArray()
 				.map((row) => String(row.toJSON().column_name ?? ""));
@@ -429,11 +431,22 @@ export class DuckDbColumnarSession {
 				};
 			}
 
+			// Project into canonical internal ASCII column names (c1..cN) with 1-based _rid
+			const selectCols = rawCols
+				.map((orig, idx) => `${quoteIdent(orig)} AS c${idx + 1}`)
+				.join(", ");
+			await rt.conn.query(`
+        CREATE OR REPLACE TABLE raw_table AS
+        SELECT row_number() OVER ()::BIGINT AS _rid, ${selectCols}
+        FROM ${scan};
+      `);
+
 			const countRes = await rt.conn.query(
-				"SELECT COUNT(*)::BIGINT AS cnt FROM raw_stage;",
+				"SELECT COUNT(*)::BIGINT AS cnt FROM raw_table;",
 			);
 			const rowCount = Number(countRes.toArray()[0]?.toJSON().cnt ?? 0);
 			if (rowCount === 0) {
+				await rt.conn.query("DROP TABLE raw_table;");
 				return {
 					kind: "error",
 					fault: createFault({
@@ -448,6 +461,7 @@ export class DuckDbColumnarSession {
 				rowCount > BUDGET_LIMITS.maxRows ||
 				rowCount * rawCols.length > BUDGET_LIMITS.maxLogicalCells
 			) {
+				await rt.conn.query("DROP TABLE raw_table;");
 				return {
 					kind: "error",
 					fault: createFault({
@@ -465,17 +479,6 @@ export class DuckDbColumnarSession {
 					}),
 				};
 			}
-
-			// Project into canonical internal ASCII column names (c1..cN) with 1-based _rid
-			const selectCols = rawCols
-				.map((orig, idx) => `${quoteIdent(orig)} AS c${idx + 1}`)
-				.join(", ");
-			await rt.conn.query(`
-        CREATE OR REPLACE TABLE raw_table AS
-        SELECT row_number() OVER ()::BIGINT AS _rid, ${selectCols}
-        FROM raw_stage;
-        DROP TABLE raw_stage;
-      `);
 
 			// Stratified sample up to 1,000 rows for type/role inference + full-table leading-zero evidence scan
 			const sampleSql =
@@ -1393,8 +1396,10 @@ export class DuckDbColumnarSession {
 					});
 				}
 
+				// Exact non-missing cardinality equal to the row count proves uniqueness.
+				const distinct = distinctCount === totalRows ? "" : "DISTINCT ";
 				const sampleRes = await rt.conn.query(
-					`SELECT DISTINCT ${cid} AS v FROM ${tableName} WHERE ${cid} IS NOT NULL AND TRIM(${cid}) <> '' LIMIT 5;`,
+					`SELECT ${distinct}${cid} AS v FROM ${tableName} WHERE ${cid} IS NOT NULL AND TRIM(${cid}) <> '' LIMIT 5;`,
 				);
 				const sampleValues = sampleRes
 					.toArray()
@@ -1555,17 +1560,19 @@ export class DuckDbColumnarSession {
 			}
 		}
 
-		// Whole-row distinct count via DuckDB vectorized hash aggregation
+		// A single fully unique column proves that every tuple is unique.
 		const colList = columns.map((c) => quoteIdent(c.columnId)).join(", ");
-		const uniqRes =
-			totalRows > 0 && columns.length > 0
-				? await rt.conn.query(
-						`SELECT COUNT(*)::BIGINT AS dcnt FROM (SELECT DISTINCT ${colList} FROM ${tableName});`,
-					)
-				: null;
-		const distinctRows = uniqRes
-			? Number(uniqRes.toArray()[0]?.toJSON().dcnt ?? totalRows)
-			: 0;
+		let distinctRows = 0;
+		if (totalRows > 0 && columns.length > 0) {
+			if (columnProfiles.some((col) => col.distinctCount === totalRows)) {
+				distinctRows = totalRows;
+			} else {
+				const uniqRes = await rt.conn.query(
+					`SELECT COUNT(*)::BIGINT AS dcnt FROM (SELECT DISTINCT ${colList} FROM ${tableName});`,
+				);
+				distinctRows = Number(uniqRes.toArray()[0]?.toJSON().dcnt ?? totalRows);
+			}
+		}
 		if (distinctRows < totalRows) {
 			diagnostics.push({
 				id: "col-txt07-wholerow",
